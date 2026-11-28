@@ -33,11 +33,13 @@ function isOriginAllowed(origin) {
 
 const KITCHEN_POLL_CACHE_TTL_MS = 25000;
 const KITCHEN_POLL_CACHE_HEADER = 'public, s-maxage=25, max-age=15';
-const STORE_SETTINGS_CACHE_TTL_MS = 3600000; // 1 hour cache (auto-invalidates immediately on admin settings save)
+const STORE_SETTINGS_CACHE_TTL_MS = 300000; // 5 min cache (auto-invalidates immediately on admin settings save)
 const ACTIVE_ORDER_LOOKBACK_MS = 2 * 60 * 60 * 1000;
 const SYNC_ORDERS_CACHE_TTL_MS = 20000;
 const RIDER_PROFILE_CACHE_TTL_MS = 45000;
 const RIDER_DUTY_POLL_CACHE_TTL_MS = 15000;
+const PENDING_CASHFREE_SWEEP_COOLDOWN_MS = 30000;
+const PENDING_CASHFREE_EMPTY_TTL_MS = 180000;
 
 const riderProfileCache = new Map();
 const riderDutyPollCache = new Map();
@@ -51,7 +53,7 @@ let syncOrdersCachedAt = 0;
 let syncOrdersCachedLimit = 0;
 let syncOrdersVersion = '0';
 let lastPendingCashfreeSweepAt = 0;
-const PENDING_CASHFREE_SWEEP_COOLDOWN_MS = 30000;
+let pendingCashfreeEmptyUntil = 0;
 
 const DEFAULT_RIDER_AVATAR_KEY = 'profile/male/3D_Cowboy_Male_Avatar_Icon___Minimalist_Round_Profile_Picture-removebg-preview.png';
 const DEFAULT_RIDER_AVATAR_URL = `/api/r2-image?key=${encodeURIComponent(DEFAULT_RIDER_AVATAR_KEY)}`;
@@ -135,19 +137,71 @@ function computeOrdersVersion(orders) {
 export function invalidateOrderActionMemoryCache(options = {}) {
   kitchenPollCachedAt = 0;
   kitchenPollCache = null;
-  kitchenPollStoreSettingsCachedAt = 0;
-  kitchenPollStoreSettingsCache = null;
+  if (options?.invalidateSettings === true) {
+    kitchenPollStoreSettingsCachedAt = 0;
+    kitchenPollStoreSettingsCache = null;
+  }
   syncOrdersCachedAt = 0;
   syncOrdersCache = null;
   syncOrdersCachedLimit = 0;
   syncOrdersVersion = '0';
   riderProfileCache.clear();
-  riderDutyPollCache.clear();
+  if (options?.invalidateRiderDuty === true) {
+    riderDutyPollCache.clear();
+  }
+  if (options?.invalidatePendingCashfree === true) {
+    pendingCashfreeEmptyUntil = 0;
+    lastPendingCashfreeSweepAt = 0;
+  }
   if (options?.markActiveOrder !== false) {
     lastActiveOrderSeenAt = Date.now();
   }
 }
 export const invalidateKitchenPollCache = invalidateOrderActionMemoryCache;
+
+export function invalidateKitchenStoreSettingsCache() {
+  kitchenPollStoreSettingsCachedAt = 0;
+  kitchenPollStoreSettingsCache = null;
+}
+
+export async function purgeKitchenStoreSettingsEdgeCache() {
+  invalidateKitchenStoreSettingsCache();
+}
+
+export function invalidateRiderDutyCache(riderPin = null) {
+  const cleanPin = String(riderPin || '').trim();
+  if (cleanPin) {
+    riderDutyPollCache.delete(cleanPin);
+  } else {
+    riderDutyPollCache.clear();
+  }
+}
+
+export async function purgeRiderDutyEdgeCache(_request, _context, riderPin = null) {
+  invalidateRiderDutyCache(riderPin);
+}
+
+export function invalidatePendingCashfreeSweepMemoryCache() {
+  pendingCashfreeEmptyUntil = 0;
+  lastPendingCashfreeSweepAt = 0;
+}
+
+export async function purgePendingCashfreeSweepCache() {
+  invalidatePendingCashfreeSweepMemoryCache();
+}
+
+function shouldSkipPendingCashfreeSweep(now = Date.now()) {
+  return now < pendingCashfreeEmptyUntil;
+}
+
+function recordPendingCashfreeSweepOutcome(sweep, now = Date.now()) {
+  if (!sweep || sweep.error) return;
+  if (sweep.hasActivePending === false) {
+    pendingCashfreeEmptyUntil = now + PENDING_CASHFREE_EMPTY_TTL_MS;
+  } else if (sweep.hasActivePending === true) {
+    pendingCashfreeEmptyUntil = 0;
+  }
+}
 
 async function isAuthenticatedRiderOffDuty(sb, auth, simulateRiderStatus = null) {
   if (!auth || !auth.valid || auth.payload?.role !== 'rider') return false;
@@ -1233,15 +1287,11 @@ export default async function handler(req, res) {
       case 'kitchen_poll': {
         const auth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
         const isStaff = auth && auth.valid;
+        const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
         const kitchenSecret = process.env?.KITCHEN_POLL_SECRET;
         const providedKey = req.headers['x-kitchen-poll-key'] || req.query?.key;
         const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
         const hasAuth = isStaff || isKeyValid || isTestEnv;
-
-        if (isStaff && auth.payload?.role === 'rider' && await isAuthenticatedRiderOffDuty(sb, auth)) {
-          res.setHeader('Cache-Control', 'private, no-store');
-          return res.status(200).json([]);
-        }
 
         const projectPollRows = (rows) => (rows || []).map(row => ({
           id: row.id,
@@ -1255,6 +1305,10 @@ export default async function handler(req, res) {
 
         const now = Date.now();
         if (kitchenPollCache && (now - kitchenPollCachedAt < KITCHEN_POLL_CACHE_TTL_MS)) {
+          if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth)) {
+            res.setHeader('Cache-Control', 'private, no-store');
+            return res.status(200).json([]);
+          }
           res.setHeader('Cache-Control', hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER);
           return res.status(200).json(projectPollRows(kitchenPollCache));
         }
@@ -1280,7 +1334,7 @@ export default async function handler(req, res) {
         }
 
         // Self-heal recent pending_payment orders settled at Cashfree even if webhook/client verification missed
-        if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS) {
+        if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS && !shouldSkipPendingCashfreeSweep(now)) {
           lastPendingCashfreeSweepAt = now;
           try {
             const sweep = await reconcilePendingCashfreeOrders({
@@ -1290,6 +1344,7 @@ export default async function handler(req, res) {
               cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
               maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
             });
+            recordPendingCashfreeSweepOutcome(sweep, now);
             if (sweep?.promotedIds?.length > 0) {
               invalidateOrderActionMemoryCache();
             }
@@ -1369,6 +1424,11 @@ export default async function handler(req, res) {
         kitchenPollCachedAt = now;
         updateActiveOrderTracker(kitchenPollCache, now);
 
+        if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth)) {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.status(200).json([]);
+        }
+
         res.setHeader('Cache-Control', hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER);
         return res.status(200).json(projectPollRows(kitchenPollCache));
       }
@@ -1390,7 +1450,7 @@ export default async function handler(req, res) {
           }
           sourceOrders = syncOrdersCache.slice(0, limit);
         } else {
-          if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS) {
+          if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS && !shouldSkipPendingCashfreeSweep(now)) {
             lastPendingCashfreeSweepAt = now;
             try {
               const sweep = await reconcilePendingCashfreeOrders({
@@ -1400,6 +1460,7 @@ export default async function handler(req, res) {
                 cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
                 maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
               });
+              recordPendingCashfreeSweepOutcome(sweep, now);
               if (sweep?.promotedIds?.length > 0) {
                 invalidateOrderActionMemoryCache();
               }

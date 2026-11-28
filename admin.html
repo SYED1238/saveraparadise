@@ -8,7 +8,7 @@
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- FontAwesome (with crossorigin and referrerpolicy) -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
@@ -26,7 +26,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon-admin-192.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-admin-apple-touch.png">
   <link rel="apple-touch-icon" href="/icon-admin-192.png">
-  <meta name="theme-color" content="#0F172A">
+  <meta name="theme-color" content="#F5F0E7">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -320,7 +320,7 @@
           <button type="button" class="btn btn-brand-primary btn-add-combo-trigger" id="btn-open-add-combo">
             <i class="fa-solid fa-layer-group"></i> + Add Combo
           </button>
-          <button type="button" class="btn btn-secondary" id="btn-open-edit-all-cat" style="display: inline-flex; align-items: center; gap: 6px; padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: 0.88rem; cursor: pointer; border: 1.5px solid rgba(234, 88, 12, 0.4); background: rgba(234, 88, 12, 0.12); color: #FB923C;">
+          <button type="button" class="btn btn-secondary btn-edit-all-photo" id="btn-open-edit-all-cat">
             <i class="fa-solid fa-camera"></i> Edit "All" Photo
           </button>
           <button class="btn btn-primary btn-add-cat-trigger" id="btn-open-add-cat">
@@ -347,12 +347,15 @@
       <!-- 1. CATEGORIES MANAGEMENT SECTION (OVERVIEW) -->
       <div class="admin-card-section categories-section" id="categories-overview-panel">
         <!-- Global Dish Search Across All Categories & Top Order View -->
-        <div class="menu-global-search-wrap" style="margin-bottom: 18px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-          <div class="cat-search-box" style="flex: 1; min-width: 240px; display: flex; align-items: center; background: #FFFFFF; border: 1.5px solid var(--admin-border); border-radius: 12px; padding: 0 14px; height: 46px; box-shadow: 0 1px 4px rgba(0,0,0,0.03);">
-            <i class="fa-solid fa-magnifying-glass" style="color: var(--admin-text-muted); margin-right: 10px; font-size: 0.95rem;"></i>
-            <input type="text" id="global-dish-search-input" placeholder="Search any food dish across all categories (e.g. Biryani, Crispy Chicken)..." style="flex: 1; border: none; outline: none; background: transparent; font-size: 0.92rem; color: var(--admin-text-main);">
-            <button type="button" class="clear-btn" id="btn-clear-global-dish-search" style="display: none; background: none; border: none; cursor: pointer; color: #9CA3AF; font-size: 1.1rem; padding: 4px;">✕</button>
+        <div class="menu-global-search-wrap">
+          <div class="cat-search-box">
+            <i class="fa-solid fa-magnifying-glass cat-search-icon" aria-hidden="true"></i>
+            <input type="text" id="global-dish-search-input" aria-label="Search food dishes across all categories" placeholder="Search any food dish across all categories (e.g. Biryani, Crispy Chicken)...">
+            <button type="button" class="clear-btn btn-clear-search" id="btn-clear-global-dish-search" aria-label="Clear menu search" style="display: none;">✕</button>
           </div>
+          <button type="button" class="btn-top-order-filter btn-out-of-stock-filter" id="btn-admin-out-of-stock-filter" title="View all currently Out-of-Stock dishes to quickly restock">
+            <i class="fa-solid fa-ban"></i> Out of Stock (<span id="admin-out-of-stock-count">0</span>)
+          </button>
           <button type="button" class="btn-top-order-filter" id="btn-admin-all-items-order" title="View & set which dishes show first in All Items">
             <i class="fa-solid fa-arrow-up-short-wide"></i> All Items Order
           </button>
@@ -534,7 +537,7 @@
           <button type="button" class="btn-all-orders-pill" id="btn-filter-all-orders" data-filter="all">
             All Orders (<span id="kpi-total-orders">0</span>)
           </button>
-          <button type="button" class="btn-refresh-orders" id="btn-refresh-orders-pill" title="Sync live orders from server" style="margin-left: 8px; background: #F3F4F6; color: var(--admin-text-main); border: 1px solid var(--admin-border); border-radius: 999px; padding: 6px 14px; font-size: 0.78rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
+          <button type="button" class="btn-refresh-orders" id="btn-refresh-orders-pill" title="Sync live orders from server">
             <i class="fa-solid fa-arrows-rotate" id="refresh-orders-icon"></i> Refresh
           </button>
         </div>
@@ -553,8 +556,11 @@
         </div>
 
         <div class="orders-search-input-wrap">
-          <i class="fa-solid fa-magnifying-glass"></i>
-          <input type="text" id="order-search-input" placeholder="Search by Order ID (#QB-..), customer, items, or COD/Online...">
+          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+          <input type="text" id="order-search-input" aria-label="Search orders by Order ID, customer, items, or payment mode" placeholder="Search by Order ID (#QB-..), customer, items, or COD/Online...">
+          <button type="button" id="btn-clear-admin-order-search" class="btn-clear-search" aria-label="Clear order search" title="Clear search" style="display: none;">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
         </div>
       </div>
 
@@ -789,22 +795,22 @@
               <div class="form-group">
                 <label for="input-open-time"><i class="fa-regular fa-clock"></i> Kitchen Opening Time</label>
                 <input type="text" id="input-open-time" value="11:00 AM" placeholder="e.g. 11:00 AM">
-                <div class="time-presets-pills" style="margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap;">
-                  <button type="button" class="btn-time-quick-open" data-time="10:00 AM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">10:00 AM</button>
-                  <button type="button" class="btn-time-quick-open" data-time="11:00 AM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">11:00 AM</button>
-                  <button type="button" class="btn-time-quick-open" data-time="11:30 AM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">11:30 AM</button>
-                  <button type="button" class="btn-time-quick-open" data-time="12:00 PM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">12:00 PM</button>
+                <div class="time-presets-pills">
+                  <button type="button" class="btn-time-quick-open" data-time="10:00 AM">10:00 AM</button>
+                  <button type="button" class="btn-time-quick-open" data-time="11:00 AM">11:00 AM</button>
+                  <button type="button" class="btn-time-quick-open" data-time="11:30 AM">11:30 AM</button>
+                  <button type="button" class="btn-time-quick-open" data-time="12:00 PM">12:00 PM</button>
                 </div>
               </div>
 
               <div class="form-group">
                 <label for="input-close-time"><i class="fa-solid fa-moon"></i> Kitchen Closing Time</label>
                 <input type="text" id="input-close-time" value="11:00 PM" placeholder="e.g. 11:00 PM">
-                <div class="time-presets-pills" style="margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap;">
-                  <button type="button" class="btn-time-quick-close" data-time="10:30 PM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">10:30 PM</button>
-                  <button type="button" class="btn-time-quick-close" data-time="11:00 PM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">11:00 PM</button>
-                  <button type="button" class="btn-time-quick-close" data-time="11:30 PM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">11:30 PM</button>
-                  <button type="button" class="btn-time-quick-close" data-time="12:00 AM" style="padding: 3px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid #D1D5DB; background: #F3F4F6; cursor: pointer; color: #374151;">12:00 AM</button>
+                <div class="time-presets-pills">
+                  <button type="button" class="btn-time-quick-close" data-time="10:30 PM">10:30 PM</button>
+                  <button type="button" class="btn-time-quick-close" data-time="11:00 PM">11:00 PM</button>
+                  <button type="button" class="btn-time-quick-close" data-time="11:30 PM">11:30 PM</button>
+                  <button type="button" class="btn-time-quick-close" data-time="12:00 AM">12:00 AM</button>
                 </div>
               </div>
             </div>

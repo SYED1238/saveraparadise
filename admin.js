@@ -23,6 +23,9 @@ import {
   startKitchenAlarmAudio,
   stopKitchenAlarmAudio,
   getKitchenAlarmAudio,
+  buildKitchenOrderSpeechText,
+  speakOrderSpeechText,
+  stopOrderSpeech,
   KITCHEN_ALARM_MODES
 } from './notificationService.js';
 import { createBackNavigationManager } from './navigationBackService.js';
@@ -117,8 +120,28 @@ const initAdminApp = () => {
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && adminMenuDropdown.style.display !== 'none') {
+      if (e.key !== 'Escape') return;
+      const alarmBanner = document.getElementById('kitchen-alarm-banner');
+      if (alarmBanner && alarmBanner.style.display === 'flex') return;
+      if (adminMenuDropdown.style.display !== 'none') {
         closeAdminMenuDropdown();
+        return;
+      }
+      const cancelModalEl = document.getElementById('modal-cancel-order-backdrop');
+      if (cancelModalEl && cancelModalEl.classList.contains('open')) {
+        closeCancelOrderModal();
+        return;
+      }
+      if (typeof modalOrderBackdrop !== 'undefined' && modalOrderBackdrop?.classList.contains('open')) {
+        closeOrderManageModal();
+        return;
+      }
+      if (typeof modalDishBackdrop !== 'undefined' && modalDishBackdrop?.classList.contains('open')) {
+        closeDishModal();
+        return;
+      }
+      if (typeof modalCategoryBackdrop !== 'undefined' && modalCategoryBackdrop?.classList.contains('open')) {
+        closeCategoryModal();
       }
     });
   }
@@ -281,6 +304,13 @@ const initAdminApp = () => {
     }
   }
 
+  let speakingOrderId = '';
+  function stopActiveOrderSpeech() {
+    speakingOrderId = '';
+    stopOrderSpeech();
+    if (typeof syncSpeakOrderButtons === 'function') syncSpeakOrderButtons();
+  }
+
   if (btnAdminLogout) {
     btnAdminLogout.addEventListener('click', () => {
       clearStaffSession('admin');
@@ -293,6 +323,7 @@ const initAdminApp = () => {
         stopKitchenAlarm(false);
       }
       if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+      stopActiveOrderSpeech();
       releaseWakeLock();
       if (adminLockOverlay) {
         adminLockOverlay.classList.remove('unlocked');
@@ -315,6 +346,7 @@ const initAdminApp = () => {
       stopKitchenAlarm(false);
     }
     if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+    stopActiveOrderSpeech();
     releaseWakeLock();
     if (adminLockOverlay) {
       adminLockOverlay.classList.remove('unlocked');
@@ -351,6 +383,7 @@ const initAdminApp = () => {
             stopKitchenAlarm(false);
           }
           if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+          stopActiveOrderSpeech();
           releaseWakeLock();
           if (adminLockOverlay) {
             adminLockOverlay.classList.remove('unlocked');
@@ -550,6 +583,8 @@ const initAdminApp = () => {
   // DOM Elements - Global Menu Dish Search Across All Categories
   const globalDishSearchInput = document.getElementById('global-dish-search-input');
   const btnClearGlobalDishSearch = document.getElementById('btn-clear-global-dish-search');
+  const btnAdminOutOfStockFilter = document.getElementById('btn-admin-out-of-stock-filter');
+  const adminOutOfStockCount = document.getElementById('admin-out-of-stock-count');
   const btnAdminAllItemsOrder = document.getElementById('btn-admin-all-items-order');
   const adminDailyRestockBar = document.getElementById('admin-daily-restock-bar');
   const btnAdminReturnStockDaily = document.getElementById('btn-admin-return-stock-daily');
@@ -565,6 +600,74 @@ const initAdminApp = () => {
   const categoriesAdminGrid = document.getElementById('categories-admin-grid');
   let globalDishSearchQuery = '';
   let showingAllItemsOrder = false;
+  let showingOutOfStockOnly = false;
+  const expandedOrderIds = new Set();
+
+  function syncSpeakOrderButtons() {
+    if (!ordersContainer) return;
+    ordersContainer.querySelectorAll('.btn-speak-order').forEach(btn => {
+      const btnNormId = String(btn.getAttribute('data-id') || '').trim().replace(/^#/, '');
+      const active = Boolean(speakingOrderId && btnNormId === speakingOrderId);
+      btn.classList.toggle('is-speaking', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.title = active ? 'Stop reading items' : 'Speak item names aloud';
+      const icon = btn.querySelector('i');
+      if (icon) {
+        icon.className = `fa-solid ${active ? 'fa-volume-xmark' : 'fa-volume-high'}`;
+      }
+    });
+  }
+
+  function toggleSpeakOrder(order) {
+    if (!order) return;
+    const normId = String(order.id || '').trim().replace(/^#/, '');
+    if (speakingOrderId && speakingOrderId === normId) {
+      speakingOrderId = '';
+      stopOrderSpeech();
+      syncSpeakOrderButtons();
+      return;
+    }
+
+    const speechText = buildKitchenOrderSpeechText(order, { resolveComboParts: resolveOrderItemComboItems });
+    if (!speechText) {
+      showToast('No items available to read aloud.', 'info');
+      return;
+    }
+
+    speakingOrderId = normId;
+    syncSpeakOrderButtons();
+
+    const started = speakOrderSpeechText(speechText, {
+      onEnd: () => {
+        if (speakingOrderId === normId) {
+          speakingOrderId = '';
+          syncSpeakOrderButtons();
+        }
+      },
+      onError: () => {
+        if (speakingOrderId === normId) {
+          speakingOrderId = '';
+          syncSpeakOrderButtons();
+        }
+      }
+    });
+
+    if (!started) {
+      speakingOrderId = '';
+      syncSpeakOrderButtons();
+      showToast('Voice readout is not supported on this browser.', 'info');
+    }
+  }
+
+  function syncOutOfStockBadgeCount(dishesList) {
+    const list = Array.isArray(dishesList) ? dishesList : (dataService.getDishes() || []);
+    const outCount = list.filter(d => d && d.inStock === false).length;
+    if (adminOutOfStockCount) adminOutOfStockCount.textContent = String(outCount);
+    if (btnAdminOutOfStockFilter) {
+      btnAdminOutOfStockFilter.classList.toggle('has-out-of-stock', outCount > 0);
+    }
+    return outCount;
+  }
 
   let currentOpenedCategorySlug = null;
   let catDishSearchQuery = '';
@@ -777,6 +880,7 @@ const initAdminApp = () => {
   function renderCategories() {
     const categories = dataService.getCategories();
     const dishes = dataService.getDishes();
+    syncOutOfStockBadgeCount(dishes);
 
     if (categoriesCountBadge) {
       categoriesCountBadge.textContent = `${categories.length} Categories`;
@@ -1365,6 +1469,131 @@ const initAdminApp = () => {
     backNav.removeStep('category-detail');
   }
 
+  function buildAdminDishCardHtml(dish, options = {}) {
+    const { showCategoryChip = false, posNumber = 0 } = options;
+    const isStock = dish.inStock !== false;
+    const safeId = escapeHtml(dish.id);
+    const safeName = escapeHtml(dish.name);
+    const safeImage = sanitizeUrl(dish.image, '/images/crispy-chicken.jpg');
+    const safeBadge = dish.badge ? escapeHtml(dish.badge) : '';
+    const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
+    const comboItemsArr = normalizeComboItems(dish.comboItems ?? dish.combo_items);
+    const safeCategory = escapeHtml(dish.categoryName || dish.category || 'Menu');
+    const safePrice = Math.round(parseFloat(dish.price) || 0);
+    const safeOrigPrice = (dish.originalPrice && parseFloat(dish.originalPrice) > safePrice) ? Math.round(parseFloat(dish.originalPrice)) : 0;
+
+    return `
+      <article class="dish-admin-card app-style-card ${!isStock ? 'sold-out' : ''}" data-id="${safeId}">
+        <div class="dish-card-inner">
+          <img src="${safeImage}" alt="${safeName}" class="dish-card-img img-is-ready" loading="lazy" onload="this.classList.add('img-is-ready')" onerror="this.src='/images/crispy-chicken.jpg'; this.classList.add('img-is-ready');">
+          <div class="dish-overlay"></div>
+
+          <!-- Top Bar: Left = 1-Tap Stock Toggle, Right = Edit & Delete Buttons (Zero Overlap) -->
+          <div class="dish-card-top-bar">
+            <button type="button" 
+                    class="btn-stock-toggle ${isStock ? 'in-stock' : 'out-of-stock'}" 
+                    data-id="${safeId}" 
+                    title="1-Tap: Click to mark ${isStock ? 'Out of Stock' : 'In Stock'}">
+              <span class="stock-toggle-dot"></span>
+              <span class="stock-toggle-label">${isStock ? 'In Stock' : 'Out of Stock'}</span>
+            </button>
+
+            <div class="dish-card-top-actions">
+              <button type="button" class="btn-dish-card-action btn-dish-card-edit btn-manage-dish-trigger" data-id="${safeId}" title="Edit ${safeName}" aria-label="Edit dish">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                </svg>
+              </button>
+              <button type="button" class="btn-dish-card-action btn-dish-card-delete btn-quick-remove-dish" data-id="${safeId}" title="Remove ${safeName} from menu" aria-label="Delete dish">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  <line x1="10" y1="11" x2="10" y2="17"></line>
+                  <line x1="14" y1="11" x2="14" y2="17"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Bottom Content Info -->
+          <div class="dish-bottom-info">
+            ${dishOrderNum ? `<div class="dish-top-order-chip">📌 #${dishOrderNum} Top</div>` : (posNumber ? `<div class="dish-category-badge-chip" style="background: rgba(15, 23, 42, 0.72); color: #FDE68A; font-weight: 700; margin-bottom: 4px;">Pos #${posNumber}</div>` : '')}
+            ${showCategoryChip ? `<div class="dish-category-badge-chip" style="background: rgba(0,0,0,0.55); backdrop-filter: blur(4px); color: #FFFFFF; font-weight: 600; margin-bottom: 4px;">📂 ${safeCategory}</div>` : ''}
+            ${safeBadge ? `<div class="dish-category-badge-chip">${safeBadge}</div>` : ''}
+            ${(dish.timeRestricted && dish.availableFrom && dish.availableTo) ? `<div class="dish-schedule-badge time-badge"><i class="fa-regular fa-clock"></i> ${formatTime12h(dish.availableFrom)} - ${formatTime12h(dish.availableTo)}</div>` : ''}
+            ${(Array.isArray(dish.availableDays) && dish.availableDays.length < 7) ? `<div class="dish-schedule-badge days-badge"><i class="fa-regular fa-calendar-day"></i> ${dish.availableDays.map(d => d.slice(0,3).toUpperCase()).join(', ')}</div>` : ''}
+            <h3 class="dish-title" title="${safeName}">${safeName}</h3>
+            ${comboItemsArr.length > 0 ? `<div class="dish-combo-items-count-badge">🍱 ${comboItemsArr.length} combo item${comboItemsArr.length === 1 ? '' : 's'}</div>` : ''}
+            <div class="dish-meta-sub">
+              <span class="meta-price">₹${safePrice}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
+              ${!isStock ? '<span class="meta-dot">•</span><span class="meta-sold-tag">Sold Out</span>' : ''}
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function bindAdminDishGridEvents(gridEl, { verboseStockToast = false } = {}) {
+    if (!gridEl) return;
+
+    gridEl.querySelectorAll('.dish-admin-card').forEach(card => {
+      card.addEventListener('click', () => {
+        const id = card.getAttribute('data-id');
+        if (id) openEditDishModal(id);
+      });
+    });
+
+    gridEl.querySelectorAll('.btn-stock-toggle').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (!id) return;
+        btn.disabled = true;
+        try {
+          const updatedDish = await dataService.toggleDishStock(id);
+          if (updatedDish) {
+            const isNowInStock = updatedDish.inStock !== false;
+            if (verboseStockToast) {
+              showToast(
+                isNowInStock
+                  ? `✅ "${updatedDish.name}" is now Back in Stock!`
+                  : `⚠️ "${updatedDish.name}" marked Out of Stock!`,
+                isNowInStock ? 'success' : 'info'
+              );
+            } else {
+              showToast(`${updatedDish.name} marked ${isNowInStock ? 'In Stock' : 'Out of Stock'}!`, isNowInStock ? 'success' : 'info');
+            }
+            if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
+            if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
+            renderCategories();
+          }
+        } catch (err) {
+          showToast(`Error toggling stock: ${err?.message || err}`, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    gridEl.querySelectorAll('.btn-manage-dish-trigger').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (id) openEditDishModal(id);
+      });
+    });
+
+    gridEl.querySelectorAll('.btn-quick-remove-dish').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (id) deleteDishPrompt(id);
+      });
+    });
+  }
+
   function renderCategoryDishes() {
     if (!currentOpenedCategorySlug) return;
     const categories = dataService.getCategories();
@@ -1421,130 +1650,17 @@ const initAdminApp = () => {
 
     if (catDishesEmptyState) catDishesEmptyState.style.display = 'none';
 
-    categoryDishesGrid.innerHTML = filteredDishes.map(dish => {
-      const isStock = dish.inStock !== false;
-      const ratingVal = dish.rating ? dish.rating.split(' ')[0].replace(/[^0-9.]/g, '') : '4.9';
-      const safeId = escapeHtml(dish.id);
-      const safeName = escapeHtml(dish.name);
-      const safeImage = sanitizeUrl(dish.image, '/images/crispy-chicken.jpg');
-      const safeBadge = dish.badge ? escapeHtml(dish.badge) : '';
-      const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
-      const comboItemsArr = normalizeComboItems(dish.comboItems ?? dish.combo_items);
-      const safePrice = Math.round(parseFloat(dish.price) || 0);
-      const safeOrigPrice = (dish.originalPrice && parseFloat(dish.originalPrice) > safePrice) ? Math.round(parseFloat(dish.originalPrice)) : 0;
-
-      return `
-        <article class="dish-admin-card app-style-card ${!isStock ? 'sold-out' : ''}" data-id="${safeId}">
-          <div class="dish-card-inner">
-            <img src="${safeImage}" alt="${safeName}" class="dish-card-img img-is-ready" loading="lazy" onload="this.classList.add('img-is-ready')" onerror="this.src='/images/crispy-chicken.jpg'; this.classList.add('img-is-ready');">
-            <div class="dish-overlay"></div>
-
-            <!-- Top Bar: Left = 1-Tap Stock Toggle, Right = Edit & Delete Buttons (Zero Overlap) -->
-            <div class="dish-card-top-bar">
-              <button type="button" 
-                      class="btn-stock-toggle ${isStock ? 'in-stock' : 'out-of-stock'}" 
-                      data-id="${safeId}" 
-                      title="1-Tap: Click to mark ${isStock ? 'Out of Stock' : 'In Stock'}">
-                <span class="stock-toggle-dot"></span>
-                <span class="stock-toggle-label">${isStock ? 'In Stock' : 'Out of Stock'}</span>
-              </button>
-
-              <div class="dish-card-top-actions">
-                <button type="button" class="btn-dish-card-action btn-dish-card-edit btn-manage-dish-trigger" data-id="${safeId}" title="Edit ${safeName}" aria-label="Edit dish">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-                  </svg>
-                </button>
-                <button type="button" class="btn-dish-card-action btn-dish-card-delete btn-quick-remove-dish" data-id="${safeId}" title="Remove ${safeName} from category" aria-label="Delete dish">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    <line x1="10" y1="11" x2="10" y2="17"></line>
-                    <line x1="14" y1="11" x2="14" y2="17"></line>
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            <!-- Bottom Content Info -->
-            <div class="dish-bottom-info">
-              ${dishOrderNum ? `<div class="dish-top-order-chip">📌 #${dishOrderNum} Top</div>` : ''}
-              ${safeBadge ? `<div class="dish-category-badge-chip">${safeBadge}</div>` : ''}
-              ${(dish.timeRestricted && dish.availableFrom && dish.availableTo) ? `<div class="dish-schedule-badge time-badge"><i class="fa-regular fa-clock"></i> ${formatTime12h(dish.availableFrom)} - ${formatTime12h(dish.availableTo)}</div>` : ''}
-              ${(Array.isArray(dish.availableDays) && dish.availableDays.length < 7) ? `<div class="dish-schedule-badge days-badge"><i class="fa-regular fa-calendar-day"></i> ${dish.availableDays.map(d => d.slice(0,3).toUpperCase()).join(', ')}</div>` : ''}
-              <h3 class="dish-title" title="${safeName}">${safeName}</h3>
-              ${comboItemsArr.length > 0 ? `<div class="dish-combo-items-count-badge">🍱 ${comboItemsArr.length} combo item${comboItemsArr.length === 1 ? '' : 's'}</div>` : ''}
-              <div class="dish-meta-sub">
-                <span class="meta-price">₹${safePrice}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
-                ${!isStock ? '<span class="meta-dot">•</span><span class="meta-sold-tag">Sold Out</span>' : ''}
-              </div>
-            </div>
-          </div>
-        </article>
-      `;
-    }).join('');
-
-    // Attach Dish Event Listeners
-    categoryDishesGrid.querySelectorAll('.dish-admin-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const id = card.getAttribute('data-id');
-        openEditDishModal(id);
-      });
-    });
-
-    // 1-Tap Quick In-Stock / Out-of-Stock Toggle
-    categoryDishesGrid.querySelectorAll('.btn-stock-toggle').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-id');
-        if (!id) return;
-        btn.disabled = true;
-        try {
-          const updatedDish = await dataService.toggleDishStock(id);
-          if (updatedDish) {
-            const isNowInStock = updatedDish.inStock !== false;
-            showToast(
-              isNowInStock 
-                ? `✅ "${updatedDish.name}" is now Back in Stock!` 
-                : `⚠️ "${updatedDish.name}" marked Out of Stock!`,
-              isNowInStock ? 'success' : 'info'
-            );
-            renderCategoryDishes();
-            if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
-            renderCategories();
-          }
-        } catch (err) {
-          showToast(`Error toggling stock: ${err?.message || err}`, 'error');
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-
-    categoryDishesGrid.querySelectorAll('.btn-manage-dish-trigger').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-id');
-        if (id) openEditDishModal(id);
-      });
-    });
-
-    categoryDishesGrid.querySelectorAll('.btn-quick-remove-dish').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-id');
-        if (id) deleteDishPrompt(id);
-      });
-    });
+    categoryDishesGrid.innerHTML = filteredDishes.map(dish => buildAdminDishCardHtml(dish)).join('');
+    bindAdminDishGridEvents(categoryDishesGrid, { verboseStockToast: true });
   }
 
   // Safe wrapper for global render calls
   function renderDishes() {
+    syncOutOfStockBadgeCount();
     if (currentOpenedCategorySlug) {
       renderCategoryDishes();
     }
-    if ((globalDishSearchQuery || showingAllItemsOrder) && typeof renderGlobalDishes === 'function') {
+    if ((globalDishSearchQuery || showingAllItemsOrder || showingOutOfStockOnly) && typeof renderGlobalDishes === 'function') {
       renderGlobalDishes();
     }
   }
@@ -2285,20 +2401,22 @@ const initAdminApp = () => {
     });
   }
 
-  // Global Menu Search & All Items Display Order Controller
+  // Global Menu Search, Out-of-Stock & All Items Display Order Controller
   function renderGlobalDishes() {
     if (!globalDishesResultsGrid || !globalDishSearchResultsPanel) return;
-    if (!globalDishSearchQuery && !showingAllItemsOrder) {
+    const allDishes = dataService.getDishes() || [];
+    syncOutOfStockBadgeCount(allDishes);
+
+    if (!globalDishSearchQuery && !showingAllItemsOrder && !showingOutOfStockOnly) {
       globalDishSearchResultsPanel.style.display = 'none';
       if (categoriesGridTitleBar) categoriesGridTitleBar.style.display = 'flex';
       if (categoriesAdminGrid) categoriesAdminGrid.style.display = 'grid';
       return;
     }
 
-    const allDishes = dataService.getDishes() || [];
     const allPosMap = new Map(allDishes.map((d, i) => [d.id, i + 1]));
     const tokens = globalDishSearchQuery ? globalDishSearchQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
-    const matched = tokens.length > 0
+    let matched = tokens.length > 0
       ? allDishes.filter(d => {
           const comboStr = Array.isArray(d.comboItems) ? d.comboItems.join(' ') : '';
           const fullText = `${d.name || ''} ${d.categoryName || ''} ${d.category || ''} ${d.desc || ''} ${comboStr} ${d.badge || ''}`.toLowerCase();
@@ -2306,16 +2424,32 @@ const initAdminApp = () => {
         })
       : allDishes;
 
+    if (showingOutOfStockOnly) {
+      matched = matched.filter(d => d && d.inStock === false);
+    }
+
     if (categoriesGridTitleBar) categoriesGridTitleBar.style.display = 'none';
     if (categoriesAdminGrid) categoriesAdminGrid.style.display = 'none';
     globalDishSearchResultsPanel.style.display = 'block';
 
-    if (globalResultsIcon) globalResultsIcon.textContent = tokens.length > 0 ? '🔍' : '📌';
-    if (globalResultsTitle) globalResultsTitle.textContent = tokens.length > 0 ? 'Menu Search Results' : 'All Items Display Order';
+    if (globalResultsIcon) {
+      globalResultsIcon.textContent = showingOutOfStockOnly ? '🚫' : (tokens.length > 0 ? '🔍' : '📌');
+    }
+    if (globalResultsTitle) {
+      if (showingOutOfStockOnly) {
+        globalResultsTitle.textContent = tokens.length > 0 ? 'Out-of-Stock Search Results' : 'Out-of-Stock (86\'d) Dishes';
+      } else {
+        globalResultsTitle.textContent = tokens.length > 0 ? 'Menu Search Results' : 'All Items Display Order';
+      }
+    }
     if (globalResultsHint) {
-      globalResultsHint.textContent = tokens.length > 0
-        ? 'Instant 1-tap in-stock toggle or edit dish'
-        : 'Shown in exact storefront "All" order — tap any item to set Position #';
+      if (showingOutOfStockOnly) {
+        globalResultsHint.textContent = '1-tap In Stock to restore any item back onto your live storefront';
+      } else {
+        globalResultsHint.textContent = tokens.length > 0
+          ? 'Instant 1-tap in-stock toggle or edit dish'
+          : 'Shown in exact storefront "All" order — tap any item to set Position #';
+      }
     }
 
     if (globalSearchCountBadge) {
@@ -2323,134 +2457,37 @@ const initAdminApp = () => {
     }
 
     if (matched.length === 0) {
+      const emptyIcon = showingOutOfStockOnly ? '🎉' : '🔍';
+      const emptyHeading = showingOutOfStockOnly
+        ? (tokens.length > 0 ? `No out-of-stock dishes match "${escapeHtml(globalDishSearchQuery)}"` : 'All dishes are currently In Stock!')
+        : `No dishes match "${escapeHtml(globalDishSearchQuery)}"`;
+      const emptyDesc = showingOutOfStockOnly
+        ? 'Every dish on your menu is currently available for customers.'
+        : 'Check your spelling or search by another keyword.';
       globalDishesResultsGrid.innerHTML = `
-        <div style="grid-column: 1 / -1; text-align: center; padding: 32px 16px; background: #FFFFFF; border-radius: 14px; border: 1.5px dashed var(--admin-border);">
-          <div style="font-size: 2rem; margin-bottom: 8px;">🔍</div>
-          <h3 style="margin: 0 0 6px; font-size: 1.1rem; color: var(--admin-text-main);">No dishes match "${escapeHtml(globalDishSearchQuery)}"</h3>
-          <p style="margin: 0; font-size: 0.88rem; color: var(--admin-text-muted);">Check your spelling or search by another keyword.</p>
+        <div style="grid-column: 1 / -1; text-align: center; padding: 32px 16px; background: #FFFFFF; border-radius: 14px; border: 1.5px dashed #E5DCCB;">
+          <div style="font-size: 2rem; margin-bottom: 8px;">${emptyIcon}</div>
+          <h3 style="margin: 0 0 6px; font-size: 1.1rem; color: var(--admin-text-main);">${emptyHeading}</h3>
+          <p style="margin: 0; font-size: 0.88rem; color: var(--admin-text-muted);">${emptyDesc}</p>
         </div>
       `;
       return;
     }
 
     globalDishesResultsGrid.innerHTML = matched.map((dish, idx) => {
-      const isStock = dish.inStock !== false;
-      const safeId = escapeHtml(dish.id);
-      const safeName = escapeHtml(dish.name);
-      const safeImage = sanitizeUrl(dish.image, '/images/crispy-chicken.jpg');
-      const safeBadge = dish.badge ? escapeHtml(dish.badge) : '';
       const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
-      const comboItemsArr = normalizeComboItems(dish.comboItems ?? dish.combo_items);
-      const safeCategory = escapeHtml(dish.categoryName || dish.category || 'Menu');
-      const safePrice = Math.round(parseFloat(dish.price) || 0);
-      const safeOrigPrice = (dish.originalPrice && parseFloat(dish.originalPrice) > safePrice) ? Math.round(parseFloat(dish.originalPrice)) : 0;
-
-      return `
-        <article class="dish-admin-card app-style-card ${!isStock ? 'sold-out' : ''}" data-id="${safeId}">
-          <div class="dish-card-inner">
-            <img src="${safeImage}" alt="${safeName}" class="dish-card-img img-is-ready" loading="lazy" onerror="this.src='/images/crispy-chicken.jpg';">
-            <div class="dish-overlay"></div>
-
-            <div class="dish-card-top-bar">
-              <button type="button" 
-                      class="btn-stock-toggle ${isStock ? 'in-stock' : 'out-of-stock'}" 
-                      data-id="${safeId}" 
-                      title="1-Tap: Click to mark ${isStock ? 'Out of Stock' : 'In Stock'}">
-                <span class="stock-toggle-dot"></span>
-                <span class="stock-toggle-label">${isStock ? 'In Stock' : 'Out of Stock'}</span>
-              </button>
-
-              <div class="dish-card-top-actions">
-                <button type="button" class="btn-dish-card-action btn-dish-card-edit btn-manage-dish-trigger" data-id="${safeId}" title="Edit ${safeName}" aria-label="Edit dish">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-                  </svg>
-                </button>
-                <button type="button" class="btn-dish-card-action btn-dish-card-delete btn-quick-remove-dish" data-id="${safeId}" title="Remove ${safeName} from menu" aria-label="Delete dish">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    <line x1="10" y1="11" x2="10" y2="17"></line>
-                    <line x1="14" y1="11" x2="14" y2="17"></line>
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            <div class="dish-bottom-info">
-              ${dishOrderNum ? `<div class="dish-top-order-chip">📌 #${dishOrderNum} Top</div>` : (showingAllItemsOrder ? `<div class="dish-category-badge-chip" style="background: rgba(15, 23, 42, 0.72); color: #FDE68A; font-weight: 700; margin-bottom: 4px;">Pos #${allPosMap.get(dish.id) ?? (idx + 1)}</div>` : '')}
-              <div class="dish-category-badge-chip" style="background: rgba(0,0,0,0.55); backdrop-filter: blur(4px); color: #FFFFFF; font-weight: 600; margin-bottom: 4px;">
-                📂 ${safeCategory}
-              </div>
-              ${safeBadge ? `<div class="dish-category-badge-chip">${safeBadge}</div>` : ''}
-              ${(dish.timeRestricted && dish.availableFrom && dish.availableTo) ? `<div class="dish-schedule-badge time-badge"><i class="fa-regular fa-clock"></i> ${formatTime12h(dish.availableFrom)} - ${formatTime12h(dish.availableTo)}</div>` : ''}
-              ${(Array.isArray(dish.availableDays) && dish.availableDays.length < 7) ? `<div class="dish-schedule-badge days-badge"><i class="fa-regular fa-calendar-day"></i> ${dish.availableDays.map(d => d.slice(0,3).toUpperCase()).join(', ')}</div>` : ''}
-              <h3 class="dish-title" title="${safeName}">${safeName}</h3>
-              ${comboItemsArr.length > 0 ? `<div class="dish-combo-items-count-badge">🍱 ${comboItemsArr.length} combo item${comboItemsArr.length === 1 ? '' : 's'}</div>` : ''}
-              <div class="dish-meta-sub">
-                <span class="meta-price">₹${safePrice}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
-                ${!isStock ? '<span class="meta-dot">•</span><span class="meta-sold-tag">Sold Out</span>' : ''}
-              </div>
-            </div>
-          </div>
-        </article>
-      `;
+      const posNumber = (!dishOrderNum && showingAllItemsOrder) ? (allPosMap.get(dish.id) ?? (idx + 1)) : 0;
+      return buildAdminDishCardHtml(dish, { showCategoryChip: true, posNumber });
     }).join('');
 
-    // Attach 1-Tap Stock Toggle in Global Search Results
-    globalDishesResultsGrid.querySelectorAll('.btn-stock-toggle').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-id');
-        if (id) {
-          btn.disabled = true;
-          try {
-            const updated = await dataService.toggleDishStock(id);
-            if (updated) {
-              showToast(`${updated.name} marked ${updated.inStock ? 'In Stock' : 'Out of Stock'}!`, 'info');
-              renderGlobalDishes();
-              if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
-              renderCategories();
-            }
-          } catch (err) {
-            showToast(`Error toggling stock: ${err?.message || err}`, 'error');
-          } finally {
-            btn.disabled = false;
-          }
-        }
-      });
-    });
-
-    globalDishesResultsGrid.querySelectorAll('.btn-manage-dish-trigger').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-id');
-        if (id) openEditDishModal(id);
-      });
-    });
-
-    globalDishesResultsGrid.querySelectorAll('.btn-quick-remove-dish').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-id');
-        if (id) deleteDishPrompt(id);
-      });
-    });
-
-    globalDishesResultsGrid.querySelectorAll('.dish-admin-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const id = card.getAttribute('data-id');
-        if (id) openEditDishModal(id);
-      });
-    });
+    bindAdminDishGridEvents(globalDishesResultsGrid);
   }
 
   if (globalDishSearchInput) {
     globalDishSearchInput.addEventListener('input', (e) => {
       globalDishSearchQuery = e.target.value.toLowerCase().trim();
       if (btnClearGlobalDishSearch) {
-        btnClearGlobalDishSearch.style.display = globalDishSearchQuery.length > 0 ? 'block' : 'none';
+        btnClearGlobalDishSearch.style.display = globalDishSearchQuery.length > 0 ? 'inline-flex' : 'none';
       }
       renderGlobalDishes();
     });
@@ -2464,9 +2501,24 @@ const initAdminApp = () => {
       renderGlobalDishes();
     });
   }
+  if (btnAdminOutOfStockFilter) {
+    btnAdminOutOfStockFilter.addEventListener('click', () => {
+      showingOutOfStockOnly = !showingOutOfStockOnly;
+      if (showingOutOfStockOnly && showingAllItemsOrder) {
+        showingAllItemsOrder = false;
+        if (btnAdminAllItemsOrder) btnAdminAllItemsOrder.classList.remove('active');
+      }
+      btnAdminOutOfStockFilter.classList.toggle('active', showingOutOfStockOnly);
+      renderGlobalDishes();
+    });
+  }
   if (btnAdminAllItemsOrder) {
     btnAdminAllItemsOrder.addEventListener('click', () => {
       showingAllItemsOrder = !showingAllItemsOrder;
+      if (showingAllItemsOrder && showingOutOfStockOnly) {
+        showingOutOfStockOnly = false;
+        if (btnAdminOutOfStockFilter) btnAdminOutOfStockFilter.classList.remove('active');
+      }
       btnAdminAllItemsOrder.classList.toggle('active', showingAllItemsOrder);
       renderGlobalDishes();
     });
@@ -3094,6 +3146,8 @@ const initAdminApp = () => {
               if (!staleId) return;
               orderSearchQuery = staleId.toLowerCase();
               if (orderSearchInput) orderSearchInput.value = staleId;
+              const clearAdminSearchBtn = document.getElementById('btn-clear-admin-order-search');
+              if (clearAdminSearchBtn) clearAdminSearchBtn.style.display = 'inline-flex';
               if (typeof setActiveOrderFilter === 'function') {
                 setActiveOrderFilter('all');
               } else {
@@ -3138,7 +3192,8 @@ const initAdminApp = () => {
         if (!o) return false;
         const oid = String(o.id || '').toLowerCase();
         const dispId = formatDisplayOrderId(o.id, o.pickupCode).toLowerCase();
-        const items = String(o.itemsSummary || '').toLowerCase();
+        const itemsFromArr = Array.isArray(o.items) ? o.items.map(it => it?.name || '').join(' ').toLowerCase() : '';
+        const items = `${String(o.itemsSummary || '').toLowerCase()} ${itemsFromArr}`;
         const cname = String(o.customerName || '').toLowerCase();
         const cphone = String(o.customerPhone || o.phone || '').toLowerCase();
         const pcode = String(o.pickupCode || '').toLowerCase();
@@ -3284,16 +3339,26 @@ const initAdminApp = () => {
       const whatsappText = `Hello ${order.customerName || 'Customer'}, regarding your Savera Paradise order ${order.id}.`;
       const whatsappUrl = hasRealPhone ? `https://wa.me/91${dialerPhone}?text=${encodeURIComponent(whatsappText)}` : '#';
 
+      const isTerminalOrder = order.status === 'delivered' || order.status === 'cancelled' || order.status === 'undelivered';
+      const isCardExpanded = expandedOrderIds.has(String(order.id || ''));
+
       let riderTagHtml = '';
       if (order.assignedRiderName) {
-        const isGoingToStore = typeof dataService.isOrderGoingToRestaurant === 'function' && dataService.isOrderGoingToRestaurant(order);
-        const stageText = isGoingToStore
-          ? `Going to Restaurant to Pick Up Bag #${escapeHtml(bagCode)}`
-          : (order.status === 'on_the_way' ? 'On the Way to Customer' : 'Assigned Rider');
+        const isGoingToStore = !isTerminalOrder && typeof dataService.isOrderGoingToRestaurant === 'function' && dataService.isOrderGoingToRestaurant(order);
+        let stageText = 'Assigned Rider';
+        if (isTerminalOrder) {
+          stageText = order.status === 'delivered'
+            ? 'Delivered by Rider'
+            : (order.status === 'cancelled' ? 'Order Cancelled' : 'Returned to Kitchen');
+        } else if (isGoingToStore) {
+          stageText = `Going to Restaurant to Pick Up Bag #${escapeHtml(bagCode)}`;
+        } else if (order.status === 'on_the_way') {
+          stageText = 'On the Way to Customer';
+        }
 
         const assignedAt = Number(order.riderAssignedAt || order.rider_assigned_at || (order.addressDetails && order.addressDetails.riderAssignedAt) || 0);
         let waitText = '';
-        if (assignedAt > 0) {
+        if (!isTerminalOrder && assignedAt > 0) {
           const waitMins = Math.max(1, Math.floor((Date.now() - assignedAt) / 60000));
           waitText = ` <span class="rider-wait-badge" title="Rider claimed ${waitMins}m ago">⏳ ${waitMins}m wait</span>`;
         }
@@ -3357,7 +3422,7 @@ const initAdminApp = () => {
       const doorstepWaitingBadgeHtml = isDoorstepWaiting ? `
         <div class="badge-doorstep-waiting" style="background:#FFFBEB; border:1.5px solid #FDE68A; color:#92400E; padding:8px 12px; border-radius:8px; margin:8px 0; font-size:0.82rem; font-weight:700; display:flex; align-items:center; justify-content:space-between; gap:8px;">
           <span><i class="fa-solid fa-hourglass-half fa-spin" style="color:#D97706; margin-right:4px;"></i> ⚠️ Rider Waiting at Doorstep (Customer Unreachable)</span>
-          ${hasRealPhone ? `<a href="tel:${dialerPhone}" class="btn-kitchen-call-cust" style="background:#D97706; color:#FFF; padding:4px 10px; border-radius:6px; text-decoration:none; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px;"><i class="fa-solid fa-phone"></i> Call Customer</a>` : ''}
+          ${hasRealPhone ? `<a href="tel:${dialerPhone}" class="btn-kitchen-call-cust" onclick="event.stopPropagation();" style="background:#D97706; color:#FFF; padding:4px 10px; border-radius:6px; text-decoration:none; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px;"><i class="fa-solid fa-phone"></i> Call Customer</a>` : ''}
         </div>
       ` : '';
 
@@ -3445,21 +3510,144 @@ const initAdminApp = () => {
         }
       }
 
-      return `
-        <div class="order-card-admin ${cardOverdueClass}" data-id="${safeOrderId}">
-          <div class="order-card-header">
-            <div>
-              <div class="order-id-label">${escapeHtml(displayOrderId)}</div>
-              <div class="order-pickup-code-badge" title="Write this 4-digit token on the food delivery bag/box">
-                <i class="fa-solid fa-tag"></i> <span>Write on Bag:</span> <strong>#${escapeHtml(String(bagCode))}</strong>
+      const compactPayLabel = isPaidOnline
+        ? 'Paid Online'
+        : (isDoorstepUpiCard ? 'Doorstep UPI' : 'Cash (COD)');
+      const compactPayClass = isPaidOnline
+        ? 'is-online'
+        : (isDoorstepUpiCard ? 'is-doorstep-upi' : 'is-cod');
+
+      const displayEndsWithBag = bagCode && String(displayOrderId || '').endsWith(String(bagCode));
+      const compactBagBadgeHtml = (isTerminalOrder || displayEndsWithBag)
+        ? ''
+        : `<span class="order-pickup-code-badge compact-bag-badge" title="Write this 4-digit token on the food delivery bag/box"><i class="fa-solid fa-tag"></i> <strong>#${escapeHtml(String(bagCode))}</strong></span>`;
+
+      const isGoingToStoreCompact = !isTerminalOrder && typeof dataService.isOrderGoingToRestaurant === 'function' && dataService.isOrderGoingToRestaurant(order);
+      const compactAssignedAt = Number(order.riderAssignedAt || order.rider_assigned_at || (order.addressDetails && order.addressDetails.riderAssignedAt) || 0);
+      const compactWaitMins = (!isTerminalOrder && compactAssignedAt > 0) ? Math.max(1, Math.floor((Date.now() - compactAssignedAt) / 60000)) : 0;
+
+      const compactTerminalRiderPillHtml = (isTerminalOrder && order.assignedRiderName) ? `
+        <span class="compact-meta-pill compact-rider-pill">
+          <i class="fa-solid fa-motorcycle"></i>
+          <span>${escapeHtml(order.assignedRiderName)}</span>
+        </span>
+      ` : '';
+
+      const compactActiveRiderRowHtml = (!isTerminalOrder && order.assignedRiderName) ? `
+        <div class="compact-rider-row ${isGoingToStoreCompact ? 'is-going-store' : ''}">
+          <div class="compact-rider-info">
+            <i class="fa-solid ${isGoingToStoreCompact ? 'fa-store' : 'fa-motorcycle'}"></i>
+            <strong>${escapeHtml(order.assignedRiderName)}</strong>
+            ${isGoingToStoreCompact ? '<span class="compact-rider-stage">• Going to Pickup</span>' : (order.status === 'on_the_way' ? '<span class="compact-rider-stage">• On the Way</span>' : '')}
+            ${compactWaitMins > 0 ? `<span class="rider-wait-badge">⏳ ${compactWaitMins}m wait</span>` : ''}
+          </div>
+          ${order.status === 'ready_for_pickup' ? `
+            <button type="button" class="btn-release-rider btn-compact-release" data-id="${safeOrderId}" data-rider-name="${escapeHtml(order.assignedRiderName || 'Rider')}" title="Release rider from this order and return to broadcast pool">
+              <i class="fa-solid fa-user-xmark"></i> Release Rider
+            </button>
+          ` : ''}
+        </div>
+      ` : '';
+
+      const compactChefNoteHtml = customerNotes ? `
+        <div class="compact-chef-note">
+          <i class="fa-solid fa-bell-concierge"></i> <span>"${escapeHtml(customerNotes)}"</span>
+        </div>
+      ` : '';
+
+      const normSpeakId = String(order.id || '').trim().replace(/^#/, '');
+      const isSpeakingThisOrder = Boolean(speakingOrderId && speakingOrderId === normSpeakId);
+      const speakOrderBtnHtml = `<button type="button" class="btn-speak-order ${isSpeakingThisOrder ? 'is-speaking' : ''}" data-id="${safeOrderId}" title="${isSpeakingThisOrder ? 'Stop reading items' : 'Speak item names aloud'}" aria-label="Speak items for ${escapeHtml(displayOrderId)}" aria-pressed="${isSpeakingThisOrder ? 'true' : 'false'}"><i class="fa-solid ${isSpeakingThisOrder ? 'fa-volume-xmark' : 'fa-volume-high'}"></i></button>`;
+
+      if (!isCardExpanded) {
+        return `
+          <div class="order-card-admin ${cardOverdueClass} ${isTerminalOrder ? 'is-terminal-order' : 'is-active-order'} is-collapsed ${statusClass}" data-id="${safeOrderId}">
+            <div class="order-terminal-compact-row">
+              <div class="order-terminal-compact-left">
+                <div class="order-terminal-top-meta">
+                  <span class="order-id-label">${escapeHtml(displayOrderId)}</span>
+                  ${compactBagBadgeHtml}
+                  <span class="order-status-badge ${statusClass}">
+                    <span class="status-pulse-dot"></span>
+                    ${safeStatusLabel}
+                  </span>
+                  <span class="${timeClass}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</span>
+                </div>
+                ${overdueBadgeHtml}
               </div>
+              <div class="order-terminal-compact-actions">
+                <div class="compact-actions-top">
+                  ${speakOrderBtnHtml}
+                  <button type="button" class="btn-toggle-order-expand" data-id="${safeOrderId}" aria-expanded="false" aria-label="Expand order ${escapeHtml(displayOrderId)}" title="Expand full order details">
+                    <i class="fa-solid fa-chevron-down"></i>
+                  </button>
+                </div>
+                ${hasRealPhone ? `
+                  <a href="tel:${dialerPhone}" class="btn-admin-call btn-terminal-call" title="Call Customer (${displayPhone})" onclick="event.stopPropagation();">
+                    <i class="fa-solid fa-phone"></i> Call
+                  </a>
+                ` : ''}
+              </div>
+            </div>
+
+            <div class="order-terminal-summary-line">
+              <div class="compact-summary-left">
+                <span class="terminal-customer-name">${safeCustomerName}</span>
+                <span class="compact-meta-pill ${compactPayClass}">${compactPayLabel}</span>
+                ${compactTerminalRiderPillHtml}
+              </div>
+              <span class="terminal-total-amount">${safeTotal}</span>
+            </div>
+
+            ${compactActiveRiderRowHtml}
+            ${doorstepWaitingBadgeHtml}
+            ${undeliveredReasonHtml}
+
+            <div class="order-items-scroll-box compact-items-scroll-box">
+              ${itemsHtml}
+            </div>
+
+            ${compactChefNoteHtml}
+
+            ${!isTerminalOrder ? `
+              <div class="compact-order-actions">
+                <button type="button" class="btn-quick-kot btn-compact-kot" data-id="${safeOrderId}" title="Print Kitchen Order Ticket (KOT)">
+                  <i class="fa-solid fa-print"></i> KOT
+                </button>
+                <div class="compact-primary-action-wrap">
+                  ${nextActionBtn}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      const terminalCardClass = isTerminalOrder ? 'is-terminal-order is-expanded' : 'is-active-order is-expanded';
+      const bagBadgeHtml = isTerminalOrder
+        ? `<div class="order-pickup-code-badge is-terminal-bag" title="Order Bag Tag #${escapeHtml(String(bagCode))}"><i class="fa-solid fa-tag"></i> <span>Bag</span> <strong>#${escapeHtml(String(bagCode))}</strong></div>`
+        : `<div class="order-pickup-code-badge" title="Write this 4-digit token on the food delivery bag/box"><i class="fa-solid fa-tag"></i> <span>Write on Bag:</span> <strong>#${escapeHtml(String(bagCode))}</strong></div>`;
+      const collapseToggleHtml = `<button type="button" class="btn-toggle-order-expand is-expanded" data-id="${safeOrderId}" aria-expanded="true" aria-label="Collapse order ${escapeHtml(displayOrderId)}" title="Collapse card"><i class="fa-solid fa-chevron-up"></i></button>`;
+
+      return `
+        <div class="order-card-admin ${cardOverdueClass} ${terminalCardClass}" data-id="${safeOrderId}">
+          <div class="order-card-header">
+            <div class="order-card-header-left">
+              <div class="order-id-label">${escapeHtml(displayOrderId)}</div>
+              ${bagBadgeHtml}
               <div class="${timeClass}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</div>
               ${overdueBadgeHtml}
             </div>
-            <span class="order-status-badge ${statusClass}">
-              <span class="status-pulse-dot"></span>
-              ${safeStatusLabel}
-            </span>
+            <div class="order-card-header-right">
+              <span class="order-status-badge ${statusClass}">
+                <span class="status-pulse-dot"></span>
+                ${safeStatusLabel}
+              </span>
+              <div class="expanded-header-tools">
+                ${speakOrderBtnHtml}
+                ${collapseToggleHtml}
+              </div>
+            </div>
           </div>
 
           ${riderTagHtml}
@@ -3480,7 +3668,7 @@ const initAdminApp = () => {
                 </div>
               ` : `<span class="no-phone-tag">No phone</span>`}
             </div>
-            ${hasRealPhone ? `<div style="font-size:0.75rem; color:#4B5563; font-weight:600; margin-bottom:2px;"><i class="fa-solid fa-phone"></i> ${escapeHtml(displayPhone)}</div>` : ''}
+            ${hasRealPhone ? `<div class="customer-phone-line"><i class="fa-solid fa-phone"></i> ${escapeHtml(displayPhone)}</div>` : ''}
             <span>📍 ${safeAddress}${distanceBadgeHtml}</span>
           </div>
 
@@ -3524,10 +3712,40 @@ const initAdminApp = () => {
     }).join('');
 
     // Attach Order Event Listeners
-    // 1. Entire card or Manage button triggers Bottom Sheet Edit Modal
+    // 0. Collapsible order card expand/collapse & tap-to-speak items buttons
+    ordersContainer.querySelectorAll('.btn-speak-order').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        const order = (dataService.getOrderById ? dataService.getOrderById(id) : null) || dataService.getOrders().find(o => o.id === id);
+        if (order) toggleSpeakOrder(order);
+      });
+    });
+
+    ordersContainer.querySelectorAll('.btn-toggle-order-expand').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (!id) return;
+        if (expandedOrderIds.has(id)) {
+          expandedOrderIds.delete(id);
+        } else {
+          expandedOrderIds.add(id);
+        }
+        renderOrders();
+      });
+    });
+
+    // 1. Collapsed cards expand in-place; expanded cards open Bottom Sheet Receipt Modal
     ordersContainer.querySelectorAll('.order-card-admin').forEach(card => {
       card.addEventListener('click', () => {
         const id = card.getAttribute('data-id');
+        if (!id) return;
+        if (card.classList.contains('is-collapsed')) {
+          expandedOrderIds.add(id);
+          renderOrders();
+          return;
+        }
         openOrderManageModal(id);
       });
     });
@@ -3633,15 +3851,15 @@ const initAdminApp = () => {
 
     paginationEl.style.display = 'block';
     paginationEl.innerHTML = `
-      <div class="admin-pagination-bar" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:18px; padding:12px 18px; background:#FFFFFF; border:1px solid #E5E7EB; border-radius:12px; font-size:0.85rem; color:#4B5563; box-shadow:0 1px 3px rgba(0,0,0,0.05);">
+      <div class="admin-pagination-bar">
         <div>
           Showing <strong>${startIndex + 1}–${endIndex}</strong> of <strong>${totalOrders}</strong> orders
         </div>
-        <div style="display:flex; align-items:center; gap:8px;">
+        <div class="admin-pagination-actions">
           <button type="button" id="btn-admin-prev-page" class="btn-admin-pagination" ${currentPage <= 1 ? 'disabled style="opacity:0.4; cursor:not-allowed;"' : 'style="cursor:pointer;"'}>
             <i class="fa-solid fa-chevron-left"></i> Prev
           </button>
-          <span style="font-weight:700; color:#111827; padding:0 6px;">Page ${currentPage} of ${totalPages}</span>
+          <span class="admin-pagination-page-label">Page ${currentPage} of ${totalPages}</span>
           <button type="button" id="btn-admin-next-page" class="btn-admin-pagination" ${currentPage >= totalPages ? 'disabled style="opacity:0.4; cursor:not-allowed;"' : 'style="cursor:pointer;"'}>
             Next <i class="fa-solid fa-chevron-right"></i>
           </button>
@@ -4517,11 +4735,30 @@ const initAdminApp = () => {
     }, { passive: false });
   }
 
-  orderSearchInput.addEventListener('input', (e) => {
-    orderSearchQuery = e.target.value.toLowerCase().trim();
-    adminOrdersPage = 1;
-    renderOrders();
-  });
+  const btnClearAdminOrderSearch = document.getElementById('btn-clear-admin-order-search');
+  if (orderSearchInput) {
+    const syncClearOrderSearchBtn = () => {
+      if (btnClearAdminOrderSearch) {
+        btnClearAdminOrderSearch.style.display = (orderSearchInput.value || '').length > 0 ? 'inline-flex' : 'none';
+      }
+    };
+    orderSearchInput.addEventListener('input', (e) => {
+      orderSearchQuery = (e.target.value || '').toLowerCase().trim();
+      adminOrdersPage = 1;
+      syncClearOrderSearchBtn();
+      renderOrders();
+    });
+    if (btnClearAdminOrderSearch) {
+      btnClearAdminOrderSearch.addEventListener('click', () => {
+        orderSearchInput.value = '';
+        orderSearchQuery = '';
+        adminOrdersPage = 1;
+        syncClearOrderSearchBtn();
+        renderOrders();
+        orderSearchInput.focus();
+      });
+    }
+  }
 
   const refreshOrderButtons = document.querySelectorAll('#btn-refresh-orders, #btn-refresh-orders-pill, .btn-refresh-orders');
   if (refreshOrderButtons.length > 0) {

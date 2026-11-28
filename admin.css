@@ -1,25 +1,38 @@
 /* ==========================================================================
    QuickBite Admin Portal Stylesheet
-   Modern, responsive, high-end design system tailored for restaurant management
+   FoodBliz Editorial Hospitality Design System (Synced with Rider & Owner)
    ========================================================================== */
 
 :root {
-  --admin-bg: #F8F9FA;
-  --admin-surface: #FFFFFF;
-  --admin-border: #E5E7EB;
-  --admin-border-focus: #FF5A26;
-  --admin-text-main: #181512;
-  --admin-text-muted: #6B7280;
-  --admin-text-light: #9CA3AF;
-  --admin-accent: #FF5A26;
-  --admin-accent-hover: #E44816;
-  --admin-accent-soft: #FFF7ED;
-  --admin-success: #10B981;
-  --admin-warning: #F59E0B;
-  --admin-danger: #EF4444;
-  --admin-info: #3B82F6;
-  --admin-card-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
-  --admin-card-hover-shadow: 0 10px 30px rgba(255, 90, 38, 0.12);
+  --admin-bg: #F5F0E7;
+  --admin-surface: #FAF7F1;
+  --admin-border: #E5DCCB;
+  --admin-border-focus: #E66B50;
+  --admin-text-main: #191817;
+  --admin-text-muted: #5C544D;
+  --admin-text-light: #82786F;
+  --admin-accent: #E66B50;
+  --admin-accent-hover: #D4583D;
+  --admin-accent-soft: #FFF6EE;
+  --admin-success: #059669;
+  --admin-warning: #D9822B;
+  --admin-danger: #DC2626;
+  --admin-info: #2563EB;
+  --admin-card-shadow: 0 6px 24px rgba(25, 24, 23, 0.05);
+  --admin-card-hover-shadow: 0 12px 32px rgba(230, 107, 80, 0.14);
+
+  /* FoodBliz Tokens */
+  --fb-ivory: #F5F0E7;
+  --fb-ivory-elevated: #FAF7F1;
+  --fb-cream: #EDE5D8;
+  --fb-silk: #FCF9F4;
+  --fb-coral: #E66B50;
+  --fb-coral-hover: #D4583D;
+  --fb-amber: #F3B34F;
+  --fb-charcoal: #191817;
+  --fb-ink: #24211E;
+  --fb-ink-muted: #5C544D;
+  --fb-border: #DFD5C5;
 }
 
 .admin-body {
@@ -533,7 +546,7 @@
 }
 
 .btn-dish-card-delete svg {
-  stroke: #DC2626;
+  stroke: #FFFFFF;
 }
 
 .cat-card-touch-indicator svg {
@@ -763,18 +776,23 @@
   transform: scale(0.92);
 }
 
-/* Quick Delete Button (Vibrant Ruby Red) */
+/* Quick Delete Button (Vibrant Ruby Red with Crisp White Icon) */
 .btn-dish-card-delete {
-  background: rgba(239, 68, 68, 0.92);
+  background: rgba(220, 38, 38, 0.94);
   color: #FFFFFF;
-  box-shadow: 0 4px 10px rgba(239, 68, 68, 0.38);
+  border-color: rgba(255, 255, 255, 0.65);
+  box-shadow: 0 4px 10px rgba(220, 38, 38, 0.42);
+}
+
+.btn-dish-card-delete svg {
+  stroke: #FFFFFF;
 }
 
 .btn-dish-card-delete:hover {
-  background: #DC2626;
+  background: #B91C1C;
   color: #FFFFFF;
   transform: scale(1.1);
-  box-shadow: 0 6px 14px rgba(220, 38, 38, 0.45);
+  box-shadow: 0 6px 14px rgba(185, 28, 28, 0.48);
 }
 
 .btn-dish-card-delete:active {
@@ -8341,4 +8359,1172 @@ html, body, .admin-body {
   padding: 3px 8px;
   font-size: 0.78rem;
   font-weight: 700;
+}
+
+/* ==========================================================================
+   FOODBLIZ EDITORIAL HOSPITALITY — KITCHEN ADMIN UPGRADE
+   Synced Visual System with Savera Rider & Executive Owner Portals
+   ========================================================================== */
+
+body.admin-body {
+  background:
+    radial-gradient(620px 320px at 8% -4%, rgba(243, 179, 79, 0.12) 0%, transparent 72%),
+    radial-gradient(560px 300px at 94% 2%, rgba(230, 107, 80, 0.08) 0%, transparent 72%),
+    var(--fb-ivory);
+  color: var(--fb-charcoal);
+  font-family: 'Plus Jakarta Sans', 'Outfit', system-ui, -apple-system, sans-serif;
+}
+
+/* Crisp Inter Tabular Numerals Across Kitchen KPIs, Prices & Totals */
+body.admin-body .orders-kpi-grid .kpi-value,
+body.admin-body .revenue-overview-value,
+body.admin-body #kpi-alltime-revenue,
+body.admin-body .order-total-val,
+body.admin-body .item-subtotal,
+body.admin-body .dish-price,
+body.admin-body .offer-summary-chip,
+body.admin-body .count-pill,
+body.admin-body .capsule-badge-pill,
+body.admin-body #order-detail-total {
+  font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1, "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1;
+}
+
+/* Accessible Focus Rings */
+body.admin-body button:focus-visible,
+body.admin-body input:focus-visible,
+body.admin-body select:focus-visible,
+body.admin-body textarea:focus-visible,
+body.admin-body a:focus-visible {
+  outline: 2px solid var(--fb-coral);
+  outline-offset: 2px;
+}
+
+/* 1. Frosted Ivory Header & Actions Dropdown */
+body.admin-body .admin-header {
+  background: rgba(250, 247, 241, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-bottom: 1.5px solid var(--fb-border);
+  box-shadow: 0 4px 20px rgba(25, 24, 23, 0.05);
+}
+
+body.admin-body .admin-logo {
+  font-family: 'Plus Jakarta Sans', 'Outfit', sans-serif;
+  color: var(--fb-charcoal);
+  letter-spacing: -0.025em;
+}
+
+body.admin-body .logo-text-accent {
+  color: var(--fb-coral-hover);
+}
+
+body.admin-body .logo-icon-bubble {
+  border: 1.5px solid var(--fb-border);
+  box-shadow: 0 4px 12px rgba(25, 24, 23, 0.08);
+}
+
+body.admin-body .store-status-pill {
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #047857;
+  font-weight: 700;
+}
+
+body.admin-body .btn-admin-menu-toggle {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1.5px solid var(--fb-border);
+  color: var(--fb-charcoal);
+  box-shadow: 0 2px 8px rgba(25, 24, 23, 0.05);
+}
+
+body.admin-body .btn-admin-menu-toggle:hover {
+  background: #FFFBF4;
+  border-color: var(--fb-coral);
+  color: var(--fb-coral);
+}
+
+body.admin-body .btn-admin-menu-toggle.active {
+  background: var(--fb-charcoal);
+  border-color: var(--fb-charcoal);
+  color: var(--fb-amber);
+}
+
+body.admin-body .admin-menu-dropdown {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid var(--fb-border);
+  border-radius: 22px;
+  box-shadow: 0 22px 48px rgba(25, 24, 23, 0.16);
+}
+
+body.admin-body .admin-menu-dropdown-header {
+  background: linear-gradient(135deg, #FAF7F1 0%, #FFF6E6 100%);
+  border-bottom: 1.5px solid var(--fb-border);
+}
+
+body.admin-body .amd-badge {
+  background: var(--fb-charcoal);
+  color: var(--fb-amber);
+  border: 1px solid rgba(243, 179, 79, 0.4);
+}
+
+body.admin-body .admin-dropdown-item {
+  border-radius: 14px;
+  min-height: 50px;
+}
+
+body.admin-body .admin-dropdown-item:hover {
+  background: #FFFFFF;
+}
+
+/* 2. Dark-Obsidian-to-Terracotta Shift Revenue Hero Card */
+body.admin-body .revenue-overview-card {
+  background:
+    radial-gradient(280px 160px at 90% 8%, rgba(243, 179, 79, 0.24) 0%, transparent 72%),
+    linear-gradient(110deg, #191817 0%, #281E1A 42%, #9E3E29 84%, #D4583D 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 22px;
+  padding: 18px 20px;
+  box-shadow: 0 16px 38px rgba(25, 24, 23, 0.20);
+  color: var(--fb-ivory-elevated);
+}
+
+body.admin-body .revenue-overview-icon {
+  background: rgba(243, 179, 79, 0.18);
+  border: 1.5px solid rgba(243, 179, 79, 0.45);
+  color: var(--fb-amber);
+  border-radius: 14px;
+}
+
+body.admin-body .revenue-overview-label {
+  color: rgba(243, 179, 79, 0.94);
+  letter-spacing: 0.08em;
+}
+
+body.admin-body .revenue-overview-value {
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 1.85rem;
+  letter-spacing: -0.025em;
+}
+
+body.admin-body #kpi-alltime-revenue {
+  color: rgba(250, 247, 241, 0.78) !important;
+  font-weight: 600;
+}
+
+body.admin-body .revenue-overview-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.admin-body .btn-all-orders-pill,
+body.admin-body .btn-refresh-orders {
+  background: rgba(250, 247, 241, 0.14);
+  border: 1px solid rgba(250, 247, 241, 0.24);
+  color: var(--fb-ivory-elevated);
+  border-radius: 9999px;
+  padding: 8px 15px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  transition: background 0.16s ease, transform 0.14s ease, border-color 0.16s ease;
+}
+
+body.admin-body .btn-all-orders-pill:hover,
+body.admin-body .btn-refresh-orders:hover {
+  background: rgba(250, 247, 241, 0.24);
+  border-color: rgba(250, 247, 241, 0.42);
+}
+
+body.admin-body .btn-all-orders-pill.active {
+  background: var(--fb-amber) !important;
+  border-color: var(--fb-amber) !important;
+  color: var(--fb-charcoal) !important;
+  box-shadow: 0 4px 14px rgba(243, 179, 79, 0.35);
+}
+
+/* 3. View Headers, 3-Layer Depth & KPI Pipeline Grid */
+body.admin-body .admin-view-title {
+  font-family: 'Plus Jakarta Sans', 'Outfit', sans-serif;
+  color: var(--fb-charcoal);
+  letter-spacing: -0.025em;
+}
+
+body.admin-body .admin-view-sub {
+  color: var(--fb-ink-muted);
+}
+
+body.admin-body .orders-kpi-grid .kpi-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E7DEC9;
+  border-radius: 18px;
+  box-shadow: 0 4px 14px rgba(25, 24, 23, 0.04);
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+body.admin-body .orders-kpi-grid .kpi-card:hover {
+  border-color: var(--fb-coral);
+  transform: translateY(-2px);
+}
+
+body.admin-body .orders-kpi-grid .kpi-card.active {
+  background: linear-gradient(135deg, #FFFFFF 0%, #FFF6EE 100%);
+  border: 2px solid var(--fb-coral) !important;
+  box-shadow: 0 8px 20px rgba(230, 107, 80, 0.16) !important;
+}
+
+body.admin-body .orders-kpi-grid .kpi-value {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+body.admin-body .admin-card-section,
+body.admin-body .offer-settings-section,
+body.admin-body .categories-section,
+body.admin-body .category-detail-panel {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid #E5DCCB;
+  border-radius: 22px;
+  box-shadow: var(--admin-card-shadow);
+}
+
+/* 4. Unified Search Box with Clear Button & Section Cards */
+body.admin-body .orders-search-input-wrap {
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+  border-radius: 14px;
+  min-height: 44px;
+  padding: 0 10px 0 38px;
+  box-sizing: border-box;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+body.admin-body .orders-search-input-wrap > i {
+  color: var(--fb-coral);
+  left: 14px;
+}
+
+body.admin-body .orders-search-input-wrap input {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 10px 6px 10px 0 !important;
+  border-radius: 0 !important;
+  flex: 1;
+  min-width: 0;
+  color: var(--fb-charcoal);
+}
+
+body.admin-body .orders-search-input-wrap:focus-within {
+  border-color: var(--fb-coral);
+  box-shadow: 0 0 0 3px rgba(230, 107, 80, 0.14);
+}
+
+body.admin-body .btn-clear-search {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: var(--fb-cream);
+  color: var(--fb-charcoal);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 0.76rem;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+body.admin-body .btn-clear-search:hover {
+  background: var(--fb-coral);
+  color: #FFFFFF;
+}
+
+body.admin-body .cat-search-box {
+  border-color: #E5DCCB !important;
+  border-radius: 14px !important;
+}
+
+body.admin-body .cat-search-box:focus-within {
+  border-color: var(--fb-coral) !important;
+  box-shadow: 0 0 0 3px rgba(230, 107, 80, 0.14) !important;
+}
+
+/* 5. Harmonized Kitchen Order Cards & Menu / Settings Inner Cards */
+body.admin-body .order-card-admin,
+body.admin-body .category-admin-card,
+body.admin-body .dish-admin-card,
+body.admin-body .admin-daily-restock-bar,
+body.admin-body .offer-preview-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E7DEC9;
+  border-radius: 22px;
+  box-shadow: 0 6px 20px rgba(25, 24, 23, 0.05);
+}
+
+body.admin-body .order-card-admin:hover,
+body.admin-body .category-admin-card:hover,
+body.admin-body .dish-admin-card:hover {
+  border-color: var(--fb-coral);
+  box-shadow: 0 12px 28px rgba(230, 107, 80, 0.12);
+}
+
+body.admin-body .order-card-header {
+  border-bottom-color: #EFE6D5;
+}
+
+body.admin-body .order-id-label {
+  display: inline-flex;
+  background: var(--fb-charcoal);
+  color: var(--fb-amber);
+  padding: 3px 10px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+body.admin-body .order-pickup-code-badge {
+  background: #FFF6E6;
+  border: 1px solid #F3D19C;
+  color: #9A5513;
+  border-radius: 8px;
+}
+
+body.admin-body .order-customer-box,
+body.admin-body .order-items-scroll-box,
+body.admin-body .order-item-combo-breakdown {
+  background: var(--fb-silk);
+  border: 1px solid #EFE6D5;
+  border-radius: 14px;
+}
+
+body.admin-body .order-items-scroll-box {
+  padding: 10px 12px;
+}
+
+body.admin-body .order-total-row {
+  background: var(--fb-silk);
+  border: 1px solid #EFE6D5;
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+body.admin-body .order-total-val {
+  color: var(--fb-charcoal);
+  font-weight: 700;
+}
+
+body.admin-body .btn-admin-call {
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #047857 !important;
+  border-radius: 8px;
+  padding: 5px 11px;
+}
+
+body.admin-body .btn-admin-call:hover {
+  background: #D1FAE5;
+  color: #065F46 !important;
+}
+
+body.admin-body .btn-admin-wa {
+  background: #16A34A;
+  border: 1px solid #15803D;
+  color: #FFFFFF !important;
+  border-radius: 8px;
+  padding: 5px 11px;
+}
+
+body.admin-body .btn-admin-wa:hover {
+  background: #15803D;
+  color: #FFFFFF !important;
+}
+
+body.admin-body .btn-manage-order,
+body.admin-body .btn-quick-kot {
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+  color: var(--fb-charcoal);
+  border-radius: 12px;
+}
+
+body.admin-body .btn-manage-order:hover,
+body.admin-body .btn-quick-kot:hover {
+  background: var(--fb-silk);
+  border-color: var(--fb-coral);
+  color: var(--fb-coral-hover);
+}
+
+body.admin-body .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept),
+body.admin-body .btn-brand-primary,
+body.admin-body .btn-primary {
+  background: linear-gradient(135deg, var(--fb-coral) 0%, var(--fb-coral-hover) 100%);
+  border: none;
+  color: #FFFFFF !important;
+  border-radius: 12px;
+  box-shadow: 0 6px 16px rgba(230, 107, 80, 0.25);
+}
+
+body.admin-body .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept):hover,
+body.admin-body .btn-brand-primary:hover,
+body.admin-body .btn-primary:hover {
+  background: linear-gradient(135deg, var(--fb-coral-hover) 0%, #B84229 100%);
+  color: #FFFFFF !important;
+}
+
+body.admin-body .btn-advance-status.rider-only-pill {
+  background: #FFF6E6;
+  border: 1px solid #F3D19C;
+  color: #9A5513 !important;
+  border-radius: 12px;
+}
+
+/* 6. Floating Capsule Navigation Sync (Desktop Dock + Mobile Bottom Pill) */
+@media (min-width: 1024px) {
+  body.admin-body .admin-floating-bar .floating-capsule,
+  body.admin-body .admin-floating-bar .admin-five-btn-capsule {
+    background: rgba(250, 247, 241, 0.96) !important;
+    border: 1.5px solid var(--fb-border) !important;
+    box-shadow: 0 20px 48px -10px rgba(25, 24, 23, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+  }
+
+  body.admin-body .admin-floating-bar .capsule-icon-bubble {
+    background: var(--fb-cream) !important;
+    color: var(--fb-ink-muted) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn:hover .capsule-icon-bubble {
+    background: #E3D8C6 !important;
+    color: var(--fb-charcoal) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-icon-bubble {
+    background: linear-gradient(135deg, #191817 0%, #2C221D 68%, #6D3425 100%) !important;
+    color: var(--fb-amber) !important;
+    box-shadow: 0 8px 18px -6px rgba(25, 24, 23, 0.52) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-label {
+    color: var(--fb-coral-hover) !important;
+    font-weight: 800 !important;
+  }
+}
+
+@media (max-width: 1023px) {
+  body.admin-body .admin-floating-bar {
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    width: calc(100vw - 16px);
+    max-width: 520px;
+  }
+
+  body.admin-body .admin-floating-bar .floating-capsule,
+  body.admin-body .admin-floating-bar .admin-five-btn-capsule {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 62px !important;
+    padding: 4px 5px !important;
+    gap: 2px !important;
+    background: rgba(250, 247, 241, 0.96) !important;
+    border: 1.5px solid var(--fb-border) !important;
+    border-radius: 9999px !important;
+    justify-content: space-between;
+    overflow: hidden;
+    box-shadow: 0 18px 40px -12px rgba(25, 24, 23, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    height: 52px !important;
+    padding: 4px 2px !important;
+    border-radius: 9999px !important;
+    color: var(--fb-ink-muted);
+    gap: 2px;
+    transition: transform 0.15s ease, background 0.2s ease, color 0.2s ease;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active {
+    background: linear-gradient(135deg, #191817 0%, #2C221D 68%, #6D3425 100%) !important;
+    color: var(--fb-ivory-elevated) !important;
+    box-shadow: 0 8px 18px -6px rgba(25, 24, 23, 0.56);
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-icon-bubble,
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-svg {
+    color: var(--fb-amber) !important;
+  }
+
+  body.admin-body .admin-floating-bar .capsule-label {
+    font-size: 0.64rem !important;
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+    color: inherit !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-label {
+    color: var(--fb-ivory-elevated) !important;
+    font-weight: 800 !important;
+  }
+}
+
+/* 7. Modals & Mobile Bottom-Sheet Ergonomics */
+body.admin-body .admin-modal-card {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid var(--fb-border);
+  border-radius: 24px;
+  box-shadow: 0 24px 60px rgba(25, 24, 23, 0.24);
+}
+
+@media (max-width: 640px) {
+  body.admin-body .admin-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  body.admin-body .admin-modal-card {
+    width: 100%;
+    max-width: 100%;
+    max-height: 92vh;
+    border-radius: 26px 26px 0 0;
+    border-bottom: none;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* 8. Menu Controls, Cook Prep Tally Strip & Collapsible Terminal Cards */
+body.admin-body .btn-edit-all-photo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 0.86rem;
+  cursor: pointer;
+  border: 1.5px solid #F3D19C;
+  background: #FFF6E6;
+  color: #9A5513;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+body.admin-body .btn-edit-all-photo:hover {
+  background: #FDEBD0;
+  border-color: var(--fb-coral);
+  color: #7C2D12;
+}
+
+body.admin-body .menu-global-search-wrap {
+  margin-bottom: 18px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+body.admin-body .cat-search-box {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+  border-radius: 14px;
+  padding: 0 12px 0 14px;
+  height: 46px;
+  box-shadow: 0 2px 8px rgba(25, 24, 23, 0.04);
+}
+
+body.admin-body .cat-search-box .cat-search-icon {
+  color: var(--fb-ink-muted);
+  font-size: 0.95rem;
+  flex-shrink: 0;
+}
+
+body.admin-body .cat-search-box input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 0.92rem;
+  font-family: inherit;
+  color: var(--fb-charcoal);
+}
+
+body.admin-body .btn-top-order-filter {
+  height: 46px;
+  padding: 0 15px;
+  border-radius: 14px;
+  border: 1.5px solid #E5DCCB;
+  background: #FFFFFF;
+  color: var(--fb-charcoal);
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(25, 24, 23, 0.04);
+}
+
+body.admin-body .btn-out-of-stock-filter.has-out-of-stock:not(.active) {
+  background: #FFF6E6;
+  border-color: #F3D19C;
+  color: #9A5513;
+}
+
+body.admin-body .btn-top-order-filter.active {
+  background: linear-gradient(135deg, #191817 0%, #2C221D 70%, #6D3425 100%);
+  border-color: transparent;
+  color: var(--fb-amber);
+  box-shadow: 0 8px 18px -6px rgba(25, 24, 23, 0.4);
+}
+
+body.admin-body .time-presets-pills {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+body.admin-body .time-presets-pills .btn-time-quick-open,
+body.admin-body .time-presets-pills .btn-time-quick-close {
+  padding: 4px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  border-radius: 8px;
+  border: 1px solid #E5DCCB;
+  background: var(--fb-silk);
+  color: var(--fb-charcoal);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+body.admin-body .time-presets-pills .btn-time-quick-open:hover,
+body.admin-body .time-presets-pills .btn-time-quick-close:hover {
+  background: #FFF0EA;
+  border-color: var(--fb-coral);
+  color: var(--fb-coral-hover);
+}
+
+/* Collapsible Order Cards (Clean Editorial Layout + Direct Prep/Dispatch Actions) */
+body.admin-body .orders-cards-container {
+  align-items: start;
+  gap: 14px;
+}
+
+body.admin-body .order-card-admin.is-collapsed {
+  align-self: start;
+  padding: 14px 15px;
+  cursor: pointer;
+  border-radius: 18px;
+  gap: 0;
+  box-shadow: 0 4px 14px rgba(25, 24, 23, 0.05);
+}
+
+body.admin-body .order-card-admin.is-active-order.is-collapsed {
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+}
+
+body.admin-body .order-card-admin.is-active-order.is-collapsed:hover {
+  border-color: var(--fb-coral);
+  box-shadow: 0 8px 22px rgba(230, 107, 80, 0.11);
+}
+
+body.admin-body .order-card-admin.is-terminal-order {
+  background: #FCF9F4;
+  border-color: #E5DCCB;
+  box-shadow: 0 3px 12px rgba(25, 24, 23, 0.04);
+}
+
+body.admin-body .order-card-admin.is-terminal-order:hover {
+  border-color: #C8B99E;
+  box-shadow: 0 6px 18px rgba(25, 24, 23, 0.08);
+}
+
+body.admin-body .order-card-admin.is-terminal-order.is-expanded {
+  background: #FFFFFF;
+}
+
+body.admin-body .order-terminal-compact-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+body.admin-body .order-terminal-compact-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+body.admin-body .order-terminal-top-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+body.admin-body .order-card-admin.is-collapsed .order-id-label {
+  font-size: 0.78rem;
+  padding: 3px 8px;
+  border-radius: 7px;
+  letter-spacing: -0.01em;
+}
+
+body.admin-body .order-card-admin.is-collapsed .order-status-badge {
+  font-size: 0.72rem;
+  padding: 3px 9px;
+}
+
+body.admin-body .order-card-admin.is-collapsed .order-time-tag {
+  font-size: 0.73rem;
+  margin-top: 0;
+  color: var(--fb-ink-muted);
+}
+
+body.admin-body .compact-bag-badge {
+  margin: 0 !important;
+  padding: 2px 7px;
+  font-size: 0.7rem;
+}
+
+body.admin-body .order-terminal-compact-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+body.admin-body .compact-actions-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+body.admin-body .order-terminal-compact-actions .btn-speak-order,
+body.admin-body .order-terminal-compact-actions .btn-toggle-order-expand {
+  width: 38px;
+  height: 38px;
+}
+
+body.admin-body .btn-terminal-call {
+  width: 100%;
+  justify-content: center;
+  padding: 5px 10px !important;
+  font-size: 0.77rem !important;
+  border-radius: 9px !important;
+  box-sizing: border-box;
+}
+
+body.admin-body .order-terminal-summary-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed #EFE6D5;
+  font-size: 0.84rem;
+  color: var(--fb-ink-muted);
+}
+
+body.admin-body .compact-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+body.admin-body .terminal-customer-name {
+  font-weight: 800;
+  font-size: 0.88rem;
+  color: var(--fb-charcoal);
+  white-space: normal;
+  word-break: break-word;
+}
+
+body.admin-body .terminal-total-amount {
+  font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
+  font-size: 0.96rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--fb-charcoal);
+  flex-shrink: 0;
+}
+
+body.admin-body .compact-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: var(--fb-cream);
+  border: 1px solid #E5DCCB;
+  color: var(--fb-ink-muted);
+}
+
+body.admin-body .compact-meta-pill.is-online {
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+  color: #065F46;
+}
+
+body.admin-body .compact-meta-pill.is-doorstep-upi {
+  background: #FFF6E6;
+  border-color: #F3D19C;
+  color: #9A5513;
+}
+
+body.admin-body .compact-rider-pill {
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+  color: #065F46;
+}
+
+body.admin-body .compact-rider-pill.is-going-store {
+  background: #FFF6E6;
+  border-color: #F3D19C;
+  color: #9A5513;
+}
+
+body.admin-body .btn-release-rider,
+body.admin-body .btn-compact-release {
+  background: #FEE2E2;
+  color: #B91C1C;
+  border: 1.5px solid #FCA5A5;
+  border-radius: 9px;
+  padding: 5px 11px;
+  font-size: 0.77rem;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.12);
+}
+
+body.admin-body .btn-release-rider:hover,
+body.admin-body .btn-compact-release:hover {
+  background: #FECACA;
+  border-color: #F87171;
+  color: #991B1B;
+}
+
+body.admin-body .rider-wait-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+body.admin-body .compact-rider-row {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+body.admin-body .compact-rider-row.is-going-store {
+  background: #FFF6E6;
+  border-color: #F3D19C;
+}
+
+body.admin-body .compact-rider-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+  font-size: 0.79rem;
+  font-weight: 700;
+  color: #065F46;
+}
+
+body.admin-body .compact-rider-row.is-going-store .compact-rider-info {
+  color: #9A5513;
+}
+
+body.admin-body .compact-rider-stage {
+  font-weight: 600;
+  opacity: 0.88;
+}
+
+body.admin-body .order-items-scroll-box.compact-items-scroll-box {
+  flex: none;
+  margin-top: 9px;
+  margin-bottom: 0;
+  padding: 9px 11px;
+  gap: 7px;
+  max-height: none;
+  overflow: visible;
+}
+
+body.admin-body .order-items-scroll-box.compact-items-scroll-box .item-qty-name {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--fb-charcoal);
+}
+
+body.admin-body .order-items-scroll-box.compact-items-scroll-box .item-subtotal {
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: var(--fb-ink-muted);
+}
+
+body.admin-body .order-items-scroll-box.compact-items-scroll-box .order-item-combo-breakdown {
+  background: #FFFDF9;
+  border: 1px solid #EFE6D5;
+  border-radius: 12px;
+  padding: 7px 10px;
+  margin-left: 0;
+}
+
+body.admin-body .order-items-scroll-box.compact-items-scroll-box .combo-breakdown-head {
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: #C2410C;
+  margin-bottom: 5px;
+}
+
+body.admin-body .order-items-scroll-box.compact-items-scroll-box .combo-breakdown-chip {
+  background: #FFFFFF;
+  border: 1px solid #FDBA74;
+  border-radius: 7px;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--fb-charcoal);
+}
+
+body.admin-body .compact-chef-note {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #FFF6E6;
+  border: 1px solid #F3D19C;
+  color: #9A5513;
+  font-size: 0.77rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+body.admin-body .compact-order-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+body.admin-body .btn-compact-kot {
+  flex: 0 0 auto;
+  width: auto !important;
+  min-height: 39px;
+  padding: 8px 13px !important;
+  font-size: 0.8rem !important;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  border-radius: 11px !important;
+}
+
+body.admin-body .compact-primary-action-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+body.admin-body .compact-primary-action-wrap .btn-advance-status {
+  width: 100%;
+  min-height: 39px;
+  height: auto;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  line-height: 1.2;
+  border-radius: 11px !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+}
+
+body.admin-body .order-card-header {
+  gap: 10px;
+  align-items: flex-start;
+}
+
+body.admin-body .order-card-header-left {
+  flex: 1;
+  min-width: 0;
+}
+
+body.admin-body .order-card-header .order-pickup-code-badge {
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  padding: 4px 10px;
+  gap: 6px;
+  max-width: 100%;
+}
+
+body.admin-body .order-card-header-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+body.admin-body .expanded-header-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+body.admin-body .expanded-header-tools .btn-speak-order,
+body.admin-body .expanded-header-tools .btn-toggle-order-expand {
+  width: 36px;
+  height: 36px;
+  font-size: 0.94rem;
+}
+
+body.admin-body .btn-toggle-order-expand {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid #E5DCCB;
+  background: var(--fb-cream);
+  color: var(--fb-charcoal);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+body.admin-body .btn-toggle-order-expand:hover {
+  background: #E3D8C6;
+  border-color: #C8B99E;
+}
+
+body.admin-body .btn-speak-order {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px solid #F3D19C;
+  background: #FFF6E6;
+  color: #9A5513;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.04rem;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(154, 85, 19, 0.12);
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+
+body.admin-body .btn-speak-order:hover {
+  background: #FDEBD0;
+  border-color: var(--fb-coral);
+  color: var(--fb-coral-hover);
+  transform: translateY(-1px);
+}
+
+body.admin-body .btn-speak-order.is-speaking {
+  background: linear-gradient(135deg, var(--fb-coral) 0%, var(--fb-coral-hover) 100%);
+  border-color: transparent;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 3px rgba(230, 107, 80, 0.25);
+}
+
+body.admin-body .order-pickup-code-badge.is-terminal-bag {
+  background: var(--fb-cream);
+  border-color: #E5DCCB;
+  color: var(--fb-ink-muted);
+}
+
+body.admin-body .customer-phone-line {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--fb-ink-muted);
+  margin-bottom: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+body.admin-body .admin-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 12px 18px;
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+  border-radius: 16px;
+  font-size: 0.85rem;
+  color: var(--fb-ink-muted);
+  box-shadow: 0 4px 14px rgba(25, 24, 23, 0.05);
+}
+
+body.admin-body .admin-pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+body.admin-body .admin-pagination-page-label {
+  font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--fb-charcoal);
+  padding: 0 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.admin-body *,
+  body.admin-body *::before,
+  body.admin-body *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

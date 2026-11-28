@@ -3,7 +3,12 @@
  * POST /api/admin-store
  */
 import { verifyAdminToken } from './_auth.js';
-import { invalidateKitchenPollCache, invalidateOrderActionMemoryCache } from './order-action.js';
+import {
+  invalidateKitchenPollCache,
+  invalidateOrderActionMemoryCache,
+  invalidateKitchenStoreSettingsCache,
+  invalidateRiderDutyCache
+} from './order-action.js';
 
 const RIDERS_CACHE_TTL_MS = 30000;
 let ridersListCache = null;
@@ -691,6 +696,7 @@ export default async function handler(req, res) {
         ], { onConflict: 'id' }).select();
         if (error) throw error;
         invalidateOrderActionMemoryCache();
+        invalidateKitchenStoreSettingsCache();
         invalidateAdminStoreSettingsCache();
         return res.status(200).json({ success: true, data });
       }
@@ -760,6 +766,7 @@ export default async function handler(req, res) {
             .eq('assigned_rider_pin', originalPin);
           await sb.from('riders').delete().eq('pin', originalPin);
           invalidateOrderActionMemoryCache();
+          invalidateRiderDutyCache(originalPin);
         } else if (userRole !== 'rider' && existingRow && existingRow.name !== name) {
           await sb.from('orders')
             .update({ assigned_rider_name: name })
@@ -846,6 +853,10 @@ export default async function handler(req, res) {
         };
         invalidateOrderActionMemoryCache();
         invalidateRidersListCache();
+        if (originalPin && originalPin !== pin) {
+          invalidateRiderDutyCache(originalPin);
+        }
+        invalidateRiderDutyCache(pin);
         return res.status(200).json({ success: true, rider: returnRider });
       }
 
@@ -858,6 +869,7 @@ export default async function handler(req, res) {
         if (error) throw error;
         invalidateOrderActionMemoryCache();
         invalidateRidersListCache();
+        invalidateRiderDutyCache(pin);
         return res.status(200).json({ success: true, pin });
       }
 
@@ -871,6 +883,7 @@ export default async function handler(req, res) {
         if (error) throw error;
         invalidateOrderActionMemoryCache();
         invalidateRidersListCache();
+        invalidateRiderDutyCache(pin);
         return res.status(200).json({ success: true, rider: data && data.length > 0 ? data[0] : null });
       }
 
@@ -932,6 +945,7 @@ export default async function handler(req, res) {
         }
         invalidateOrderActionMemoryCache();
         invalidateKitchenPollCache();
+        invalidateKitchenStoreSettingsCache();
         return res.status(200).json({ success: true, message: 'Store reset successfully', deletedCount: data || 0 });
       }
 

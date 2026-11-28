@@ -404,13 +404,14 @@ const initDeliveryApp = () => {
       } else {
         requestWakeLock();
         restoreRiderGpsState();
-        initRiderLiveGeolocation(true);
         if (getSystemNotificationPermission() === 'default') {
           requestSystemNotificationPermission().catch(() => {});
         } else if (getSystemNotificationPermission() === 'denied') {
           showToast('🔕 Order alerts are disabled! Allow notifications in phone Settings so new order alarms ring.', 'warning');
         }
-        checkAndHandlePendingGpsResync();
+        if (!checkAndHandlePendingGpsResync()) {
+          initRiderLiveGeolocation(true);
+        }
       }
       showToast(`🛵 Welcome back, ${rider.name}!`, 'success');
       (async () => {
@@ -489,8 +490,9 @@ const initDeliveryApp = () => {
         if (restoreRiderGpsState()) {
           updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
         }
-        initRiderLiveGeolocation(true);
-        checkAndHandlePendingGpsResync();
+        if (!checkAndHandlePendingGpsResync()) {
+          initRiderLiveGeolocation(true);
+        }
       }
       renderPortal();
       (async () => {
@@ -548,6 +550,11 @@ const initDeliveryApp = () => {
     }
     stopGpsAutoRetryLoop();
     pendingGpsSyncCallback = null;
+    pendingNativeResolutionCallback = null;
+    isGpsProbeInFlight = false;
+    isManualGpsSyncInFlight = false;
+    shouldRestartGpsWatch = false;
+    gpsProbeSeq += 1;
     gpsLastFailureReason = 'none';
     riderLiveLocation.hasGps = false;
     riderLiveLocation.lastUpdated = 0;
@@ -852,9 +859,15 @@ const initDeliveryApp = () => {
   let lastGpsBroadcastTime = 0;
   let lastGpsBroadcastLat = 0;
   let lastGpsBroadcastLng = 0;
-  let gpsLastFailureReason = 'none'; // 'none' | 'gps_off' | 'permission_denied'
+  let gpsLastFailureReason = 'none'; // 'none' | 'gps_off' | 'permission_denied' | 'acquiring'
   let gpsAutoRetryTimer = null;
   let pendingGpsSyncCallback = null;
+  let pendingNativeResolutionCallback = null;
+  let isGpsProbeInFlight = false;
+  let isManualGpsSyncInFlight = false;
+  let lastGpsProbeAt = 0;
+  let shouldRestartGpsWatch = false;
+  let gpsProbeSeq = 0;
 
   function stopGpsAutoRetryLoop() {
     if (gpsAutoRetryTimer !== null) {
@@ -880,8 +893,9 @@ const initDeliveryApp = () => {
       }
       if (typeof document !== 'undefined' && document.hidden) return;
       if (!isStaffSessionActive('rider')) return;
+      if (isGpsProbeInFlight || isManualGpsSyncInFlight) return;
       initRiderLiveGeolocation(true);
-    }, 3000);
+    }, 10000);
   }
 
   function isNativeAndroidBridgeAvailable() {
@@ -902,6 +916,9 @@ const initDeliveryApp = () => {
   }
 
   async function classifyGeolocationFailure(err) {
+    const code = err && typeof err.code === 'number' ? err.code : 0;
+    const msg = String((err && err.message) || '').toLowerCase();
+
     if (isNativeAndroidBridgeAvailable()) {
       try {
         if (
@@ -916,11 +933,16 @@ const initDeliveryApp = () => {
         ) {
           return 'gps_off';
         }
+        if (
+          typeof window.AndroidNative.hasLocationPermission === 'function' &&
+          window.AndroidNative.hasLocationPermission() &&
+          typeof window.AndroidNative.isLocationEnabled === 'function' &&
+          window.AndroidNative.isLocationEnabled()
+        ) {
+          return 'acquiring';
+        }
       } catch {}
     }
-
-    const code = err && typeof err.code === 'number' ? err.code : 0;
-    const msg = String((err && err.message) || '').toLowerCase();
 
     // Code 2 (POSITION_UNAVAILABLE) or Code 3 (TIMEOUT) means device GPS/Location switch is OFF or acquiring lock
     if (code === 2 || code === 3) {
@@ -952,9 +974,35 @@ const initDeliveryApp = () => {
     window.__onNativeGpsEnabled = () => {
       if (isRiderBreakSilenceActive()) {
         pendingGpsSyncCallback = null;
+        pendingNativeResolutionCallback = null;
         return;
       }
+      if (isManualGpsSyncInFlight) {
+        shouldRestartGpsWatch = true;
+        ensureRiderGpsWatch();
+      }
+      if (isManualGpsSyncInFlight || isGpsProbeInFlight) {
+        return;
+      }
+      if (
+        !pendingGpsSyncCallback &&
+        !pendingNativeResolutionCallback &&
+        riderLiveLocation.hasGps &&
+        isRiderGpsSyncedAndFresh() &&
+        activeGpsWatchId !== null &&
+        (Date.now() - (riderLiveLocation.lastUpdated || 0) < 15000)
+      ) {
+        return;
+      }
+      if (!pendingGpsSyncCallback && pendingNativeResolutionCallback) {
+        const deferred = pendingNativeResolutionCallback;
+        pendingNativeResolutionCallback = null;
+        if (deferred && typeof deferred.fn === 'function' && Date.now() <= deferred.expiresAt) {
+          pendingGpsSyncCallback = deferred.fn;
+        }
+      }
       gpsLastFailureReason = 'none';
+      shouldRestartGpsWatch = true;
       updateGpsStatusBadge('inactive', '📍 Acquiring GPS lock...');
       if (pendingGpsSyncCallback) {
         const cb = pendingGpsSyncCallback;
@@ -976,6 +1024,50 @@ const initDeliveryApp = () => {
     }
   }
 
+  function acceptPositionFix(pos) {
+    if (!pos || !pos.coords) return false;
+    const accuracy = Number(pos.coords.accuracy || 0);
+    if (!accuracy || accuracy <= 150) {
+      handleGpsPosition(pos);
+      return true;
+    }
+    if (!riderLiveLocation.hasGps && accuracy <= 500) {
+      const prevGpsReady = isRiderGpsSyncedAndFresh();
+      const prevWithinZone = isRiderWithinRestaurantPickupRadius();
+
+      gpsLastFailureReason = 'none';
+      pendingNativeResolutionCallback = null;
+      stopGpsAutoRetryLoop();
+
+      riderLiveLocation.lat = pos.coords.latitude;
+      riderLiveLocation.lng = pos.coords.longitude;
+      riderLiveLocation.accuracy = Math.round(accuracy);
+      riderLiveLocation.hasGps = true;
+      riderLiveLocation.lastUpdated = Date.now();
+      persistRiderGpsState();
+
+      updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+      updatePickupGpsGateUI();
+      updateLivePositionsOnMiniMaps();
+
+      if (typeof pendingGpsSyncCallback === 'function') {
+        const cb = pendingGpsSyncCallback;
+        pendingGpsSyncCallback = null;
+        try { cb(); } catch (e) { console.warn('[Rider GPS] Pending sync callback error:', e); }
+      }
+
+      if (
+        activeTab === 'ready' &&
+        (prevGpsReady !== isRiderGpsSyncedAndFresh() ||
+          prevWithinZone !== isRiderWithinRestaurantPickupRadius())
+      ) {
+        renderPortal();
+      }
+      return true;
+    }
+    return false;
+  }
+
   function handleGpsPosition(pos) {
     if (pos.coords && pos.coords.accuracy && pos.coords.accuracy > 150) {
       // Discard excessively coarse GPS fixes (>150m) to prevent erratic tracker map jitter
@@ -985,6 +1077,7 @@ const initDeliveryApp = () => {
     const prevWithinZone = isRiderWithinRestaurantPickupRadius();
 
     gpsLastFailureReason = 'none';
+    pendingNativeResolutionCallback = null;
     stopGpsAutoRetryLoop();
 
     riderLiveLocation.lat = pos.coords.latitude;
@@ -1075,14 +1168,53 @@ const initDeliveryApp = () => {
       clearPersistedRiderGpsState();
       updateGpsStatusBadge('error', '⚠️ GPS Permission Blocked');
       startGpsAutoRetryLoop();
+    } else if (reason === 'acquiring') {
+      // Device Location & permissions are ON, just waiting on weak/cold GPS signal
+      if (!riderLiveLocation.hasGps) {
+        updateGpsStatusBadge('inactive', '📍 Acquiring GPS...');
+      } else if (isRiderGpsSyncedAndFresh()) {
+        updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+      }
+      startGpsAutoRetryLoop();
     } else {
       // 'gps_off': Device GPS switch is turned off or signal is temporarily unavailable — do NOT show Permission Blocked!
       if (!riderLiveLocation.hasGps) {
         updateGpsStatusBadge('inactive', '📍 GPS Off — Tap to Turn On');
+      } else if (isRiderGpsSyncedAndFresh()) {
+        updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
       }
       startGpsAutoRetryLoop();
     }
     updatePickupGpsGateUI();
+  }
+
+  function ensureRiderGpsWatch() {
+    if (!('geolocation' in navigator)) return;
+    if (activeGpsWatchId !== null && !shouldRestartGpsWatch) return;
+    shouldRestartGpsWatch = false;
+    if (activeGpsWatchId !== null && 'geolocation' in navigator) {
+      navigator.geolocation.clearWatch(activeGpsWatchId);
+      activeGpsWatchId = null;
+    }
+    try {
+      activeGpsWatchId = navigator.geolocation.watchPosition(
+        (pos) => acceptPositionFix(pos),
+        async (err) => {
+          console.warn('[Rider GPS] Watch update error:', err.message);
+          if (err && (err.code === 1 || err.code === 2)) {
+            shouldRestartGpsWatch = true;
+          }
+          if (isManualGpsSyncInFlight || isGpsProbeInFlight) {
+            return;
+          }
+          if (!riderLiveLocation.hasGps) {
+            const reason = await classifyGeolocationFailure(err);
+            applyGpsFailureState(reason);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
+      );
+    } catch {}
   }
 
   function initRiderLiveGeolocation(forceRetry = false) {
@@ -1095,15 +1227,34 @@ const initDeliveryApp = () => {
       return;
     }
 
-    if (activeGpsWatchId !== null && 'geolocation' in navigator) {
-      try { navigator.geolocation.clearWatch(activeGpsWatchId); } catch {}
-      activeGpsWatchId = null;
+    ensureRiderGpsWatch();
+
+    const now = Date.now();
+    if (isGpsProbeInFlight) {
+      return;
     }
+    if (
+      forceRetry &&
+      riderLiveLocation.hasGps &&
+      isRiderGpsSyncedAndFresh() &&
+      activeGpsWatchId !== null &&
+      (now - (riderLiveLocation.lastUpdated || 0) < 15000)
+    ) {
+      return;
+    }
+    if (forceRetry && activeGpsWatchId !== null && (now - lastGpsProbeAt < 2500)) {
+      return;
+    }
+    isGpsProbeInFlight = true;
+    lastGpsProbeAt = now;
+    const probeSeq = ++gpsProbeSeq;
 
     if (riderLiveLocation.hasGps) {
       updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
     } else if (gpsLastFailureReason === 'gps_off') {
       updateGpsStatusBadge('inactive', '📍 GPS Off — Tap to Turn On');
+    } else if (gpsLastFailureReason === 'acquiring') {
+      updateGpsStatusBadge('inactive', '📍 Acquiring GPS...');
     } else {
       updateGpsStatusBadge('inactive', '📍 Waiting for GPS...');
     }
@@ -1114,54 +1265,55 @@ const initDeliveryApp = () => {
       if (!riderLiveLocation.hasGps) {
         updateGpsStatusBadge(
           'inactive',
-          gpsLastFailureReason === 'gps_off' ? '📍 GPS Off — Tap to Turn On' : '📍 Waiting for GPS...'
+          gpsLastFailureReason === 'gps_off'
+            ? '📍 GPS Off — Tap to Turn On'
+            : (gpsLastFailureReason === 'acquiring' ? '📍 Acquiring GPS...' : '📍 Waiting for GPS...')
         );
       }
     }, 2000);
 
-    // Attempt high accuracy position first
+    // Attempt high accuracy position first (allowing recent OS cache so cold WebView doesn't stall)
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (probeSeq !== gpsProbeSeq) return;
+        isGpsProbeInFlight = false;
         clearTimeout(gpsFallbackTimeout);
-        handleGpsPosition(pos);
+        if (isRiderBreakSilenceActive()) return;
+        acceptPositionFix(pos);
       },
       (err) => {
+        if (probeSeq !== gpsProbeSeq) return;
         console.warn('[Rider GPS] High-accuracy fix standby:', err.message);
+        if (isRiderBreakSilenceActive()) {
+          isGpsProbeInFlight = false;
+          clearTimeout(gpsFallbackTimeout);
+          return;
+        }
         // Fallback attempt: low accuracy (resolves via network/Wi-Fi or confirms GPS state)
         navigator.geolocation.getCurrentPosition(
-          (pos) => {
+          async (pos) => {
+            if (probeSeq !== gpsProbeSeq) return;
+            isGpsProbeInFlight = false;
             clearTimeout(gpsFallbackTimeout);
-            handleGpsPosition(pos);
+            if (isRiderBreakSilenceActive()) return;
+            if (!acceptPositionFix(pos)) {
+              // Coordinates were returned, so device Location & permission are ON — just too coarse (>500m)
+              applyGpsFailureState('acquiring');
+            }
           },
           async (fallbackErr) => {
+            if (probeSeq !== gpsProbeSeq) return;
+            isGpsProbeInFlight = false;
             clearTimeout(gpsFallbackTimeout);
+            if (isRiderBreakSilenceActive()) return;
             const reason = await classifyGeolocationFailure(fallbackErr || err);
             applyGpsFailureState(reason);
           },
-          { enableHighAccuracy: false, timeout: 2500, maximumAge: forceRetry ? 0 : 60000 }
+          { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 3000, maximumAge: forceRetry ? 0 : 10000 }
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
     );
-
-    // Watch position continuously as rider moves
-    if (activeGpsWatchId !== null && 'geolocation' in navigator) {
-      navigator.geolocation.clearWatch(activeGpsWatchId);
-      activeGpsWatchId = null;
-    }
-    try {
-      activeGpsWatchId = navigator.geolocation.watchPosition(
-        (pos) => handleGpsPosition(pos),
-        async (err) => {
-          console.warn('[Rider GPS] Watch update error:', err.message);
-          if (!riderLiveLocation.hasGps) {
-            const reason = await classifyGeolocationFailure(err);
-            applyGpsFailureState(reason);
-          }
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
-      );
-    } catch {}
   }
 
   // Auto refresh GPS fix on tab visibility resume (e.g. returning from Google Maps)
@@ -1289,6 +1441,11 @@ const initDeliveryApp = () => {
       activeGpsWatchId = null;
     }
     pendingGpsSyncCallback = null;
+    pendingNativeResolutionCallback = null;
+    isGpsProbeInFlight = false;
+    isManualGpsSyncInFlight = false;
+    shouldRestartGpsWatch = false;
+    gpsProbeSeq += 1;
     gpsLastFailureReason = 'none';
     releaseWakeLock();
     if (riderGpsPill && gpsStatusText) {
@@ -1586,6 +1743,10 @@ const initDeliveryApp = () => {
         gateText.textContent = 'Location blocked — Allow GPS';
         if (gateBtnLabel) gateBtnLabel.textContent = 'Allow Location';
         if (fullProfileGps) fullProfileGps.textContent = 'Location permission blocked in browser/app';
+      } else if (gpsLastFailureReason === 'acquiring') {
+        gateText.textContent = 'Weak GPS — Move to open area';
+        if (gateBtnLabel) gateBtnLabel.textContent = 'Retry GPS';
+        if (fullProfileGps) fullProfileGps.textContent = 'Location ON — waiting for stronger GPS lock...';
       } else {
         gateText.textContent = 'Turn on GPS within 3 km';
         if (gateBtnLabel) gateBtnLabel.textContent = 'Sync Live GPS';
@@ -1684,12 +1845,16 @@ const initDeliveryApp = () => {
     } catch {}
 
     if (hasPending) {
+      // Clear restored cache flag so explicit Re-Sync failure doesn't masquerade as freshly synced
+      riderLiveLocation.hasGps = false;
+      riderLiveLocation.lastUpdated = 0;
       showToast('📍 App refreshed! Acquiring live GPS...', 'info');
       updateGpsStatusBadge('inactive', '📍 Syncing GPS...');
       setTimeout(() => {
         requestLiveGpsSyncForPickup();
       }, 250);
     }
+    return hasPending;
   }
 
   function requestLiveGpsSyncForPickup(onSynced, options = {}) {
@@ -1698,11 +1863,22 @@ const initDeliveryApp = () => {
       return;
     }
 
-    if (typeof onSynced === 'function') {
+    const hadOnSyncedCallback = typeof onSynced === 'function';
+    if (hadOnSyncedCallback) {
       pendingGpsSyncCallback = onSynced;
     }
+    pendingNativeResolutionCallback = null;
+
+    if (isManualGpsSyncInFlight) {
+      return;
+    }
+    isManualGpsSyncInFlight = true;
+    stopGpsAutoRetryLoop();
+    const syncStartedAt = Date.now();
+    ensureRiderGpsWatch();
 
     // If inside the Native Android Rider APK and OS GPS or permission is off, immediately trigger the native system Turn-On-Location popup
+    let nativePromptTriggered = false;
     if (!options.skipNativePrompt && isNativeAndroidBridgeAvailable()) {
       try {
         const hasPerm = typeof window.AndroidNative.hasLocationPermission === 'function'
@@ -1712,7 +1888,7 @@ const initDeliveryApp = () => {
           ? Boolean(window.AndroidNative.isLocationEnabled())
           : true;
         if (!hasPerm || !gpsOn) {
-          triggerNativeGpsResolutionPrompt();
+          nativePromptTriggered = triggerNativeGpsResolutionPrompt();
         }
       } catch {}
     }
@@ -1721,15 +1897,18 @@ const initDeliveryApp = () => {
     updateGpsStatusBadge('inactive', '📍 Requesting GPS...');
 
     const handleSuccess = (pos) => {
+      isManualGpsSyncInFlight = false;
       gpsLastFailureReason = 'none';
+      pendingNativeResolutionCallback = null;
       stopGpsAutoRetryLoop();
+      const cb = pendingGpsSyncCallback;
       pendingGpsSyncCallback = null;
 
-      // Accept explicit user sync even if coarse up to 500m, preferring handleGpsPosition when accurate
+      // Accept explicit user sync even if coarse up to 1000m, preferring handleGpsPosition when accurate
       if (pos?.coords) {
         if (!pos.coords.accuracy || pos.coords.accuracy <= 150) {
           handleGpsPosition(pos);
-        } else {
+        } else if (pos.coords.accuracy <= 1000) {
           riderLiveLocation.lat = pos.coords.latitude;
           riderLiveLocation.lng = pos.coords.longitude;
           riderLiveLocation.accuracy = Math.round(pos.coords.accuracy);
@@ -1738,20 +1917,24 @@ const initDeliveryApp = () => {
           persistRiderGpsState();
           updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
           updatePickupGpsGateUI();
+          updateLivePositionsOnMiniMaps();
+        } else {
+          ensureRiderGpsWatch();
+          applyGpsFailureState('acquiring');
+          showToast('📡 GPS signal weak: Still acquiring lock in background — step toward an open area and try again.', 'warning');
+          return;
         }
       }
-      if (activeGpsWatchId === null) {
-        initRiderLiveGeolocation(false);
-      }
+      ensureRiderGpsWatch();
       renderPortal();
       try {
         dataService.syncOrdersFromSupabase(true).then(() => {
           renderPortal();
         });
       } catch {}
-      if (typeof onSynced === 'function') {
-        onSynced();
-      } else {
+      if (typeof cb === 'function') {
+        cb();
+      } else if (!hadOnSyncedCallback) {
         const distMeters = getRiderDistanceFromRestaurantMeters();
         const distLabel = Number.isFinite(distMeters)
           ? (distMeters >= 1000 ? `${(distMeters / 1000).toFixed(2)} km` : `${distMeters}m`)
@@ -1765,7 +1948,34 @@ const initDeliveryApp = () => {
     };
 
     const handleFailure = async (err) => {
+      isManualGpsSyncInFlight = false;
+      pendingGpsSyncCallback = null;
+      if (
+        riderLiveLocation.hasGps &&
+        isRiderGpsSyncedAndFresh() &&
+        (riderLiveLocation.lastUpdated || 0) >= syncStartedAt
+      ) {
+        gpsLastFailureReason = 'none';
+        pendingNativeResolutionCallback = null;
+        stopGpsAutoRetryLoop();
+        updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+        updatePickupGpsGateUI();
+        renderPortal();
+        if (!hadOnSyncedCallback) {
+          const distMeters = getRiderDistanceFromRestaurantMeters();
+          const distLabel = Number.isFinite(distMeters)
+            ? (distMeters >= 1000 ? `${(distMeters / 1000).toFixed(2)} km` : `${distMeters}m`)
+            : '--';
+          if (isRiderWithinRestaurantPickupRadius()) {
+            showToast(`✅ Live GPS synced (${distLabel} from Savera Paradise — within 3 km zone).`, 'success');
+          } else {
+            showToast(`📍 GPS synced (${distLabel} away) — Move within 3 km of Savera Paradise to pick an order.`, 'warning');
+          }
+        }
+        return;
+      }
       const reason = await classifyGeolocationFailure(err);
+      ensureRiderGpsWatch();
       applyGpsFailureState(reason);
 
       if (reason === 'permission_denied') {
@@ -1773,10 +1983,17 @@ const initDeliveryApp = () => {
           triggerNativeGpsResolutionPrompt();
         }
         showToast('⚠️ Location Permission Blocked: Please allow Location access in your browser or app settings.', 'error');
+      } else if (reason === 'acquiring') {
+        // Location & permission are already ON; do not bounce into Play Services resolution dialog
+        showToast('📡 GPS signal weak: Still acquiring lock in background — step toward an open area and try again.', 'warning');
       } else {
-        // Device GPS hardware toggle is OFF (or acquiring satellites) — prompt system dialog & auto-retry every 3s
-        if (!options.skipNativePrompt) {
-          triggerNativeGpsResolutionPrompt();
+        // Device GPS hardware toggle is OFF — prompt system dialog & preserve deferred callback for native OK
+        let prompted = nativePromptTriggered;
+        if (!options.skipNativePrompt && !prompted) {
+          prompted = triggerNativeGpsResolutionPrompt();
+        }
+        if (hadOnSyncedCallback && prompted) {
+          pendingNativeResolutionCallback = { fn: onSynced, expiresAt: Date.now() + 20000 };
         }
         showToast('📍 Device GPS is OFF: Please turn on Location in the system popup or top settings shade — retrying automatically...', 'warning');
       }
@@ -1789,10 +2006,10 @@ const initDeliveryApp = () => {
         navigator.geolocation.getCurrentPosition(
           handleSuccess,
           (fallbackErr) => handleFailure(fallbackErr || err),
-          { enableHighAccuracy: false, timeout: 4000, maximumAge: 0 }
+          { enableHighAccuracy: false, timeout: 6000, maximumAge: 30000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
     );
   }
 

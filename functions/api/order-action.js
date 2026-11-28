@@ -13,11 +13,16 @@ import { invalidateRidersListCache } from './admin-store.js';
 
 const KITCHEN_POLL_CACHE_TTL_MS = 25000;
 const KITCHEN_POLL_CACHE_HEADER = 'public, s-maxage=25, max-age=15';
-const STORE_SETTINGS_CACHE_TTL_MS = 3600000; // 1 hour cache (auto-invalidates immediately on admin settings save)
+const STORE_SETTINGS_CACHE_TTL_MS = 300000; // 5 min fallback cache (edge cache auto-purges immediately on admin settings save)
 const ACTIVE_ORDER_LOOKBACK_MS = 2 * 60 * 60 * 1000;
 const SYNC_ORDERS_CACHE_TTL_MS = 20000;
 const RIDER_PROFILE_CACHE_TTL_MS = 45000;
 const RIDER_DUTY_POLL_CACHE_TTL_MS = 15000;
+const RIDER_DUTY_EDGE_CACHE_HEADER = 'public, s-maxage=60, max-age=60';
+const KITCHEN_STORE_SETTINGS_EDGE_CACHE_HEADER = 'public, s-maxage=600, max-age=600';
+const PENDING_CASHFREE_SWEEP_COOLDOWN_MS = 30000;
+const PENDING_CASHFREE_EMPTY_TTL_MS = 180000;
+const PENDING_CASHFREE_EMPTY_EDGE_CACHE_HEADER = 'public, s-maxage=180, max-age=180';
 
 const riderProfileCache = new Map();
 const riderDutyPollCache = new Map();
@@ -31,7 +36,7 @@ let syncOrdersCachedAt = 0;
 let syncOrdersCachedLimit = 0;
 let syncOrdersVersion = '0';
 let lastPendingCashfreeSweepAt = 0;
-const PENDING_CASHFREE_SWEEP_COOLDOWN_MS = 30000;
+let pendingCashfreeEmptyUntil = 0;
 
 const DEFAULT_RIDER_AVATAR_KEY = 'profile/male/3D_Cowboy_Male_Avatar_Icon___Minimalist_Round_Profile_Picture-removebg-preview.png';
 const DEFAULT_RIDER_AVATAR_URL = `/api/r2-image?key=${encodeURIComponent(DEFAULT_RIDER_AVATAR_KEY)}`;
@@ -115,30 +120,210 @@ function computeOrdersVersion(orders) {
 export function invalidateOrderActionMemoryCache(options = {}) {
   kitchenPollCachedAt = 0;
   kitchenPollCache = null;
-  kitchenPollStoreSettingsCachedAt = 0;
-  kitchenPollStoreSettingsCache = null;
+  if (options?.invalidateSettings === true) {
+    kitchenPollStoreSettingsCachedAt = 0;
+    kitchenPollStoreSettingsCache = null;
+  }
   syncOrdersCachedAt = 0;
   syncOrdersCache = null;
   syncOrdersCachedLimit = 0;
   syncOrdersVersion = '0';
   riderProfileCache.clear();
-  riderDutyPollCache.clear();
+  if (options?.invalidateRiderDuty === true) {
+    riderDutyPollCache.clear();
+  }
+  if (options?.invalidatePendingCashfree === true) {
+    pendingCashfreeEmptyUntil = 0;
+    lastPendingCashfreeSweepAt = 0;
+  }
   if (options?.markActiveOrder !== false) {
     lastActiveOrderSeenAt = Date.now();
   }
 }
 export const invalidateKitchenPollCache = invalidateOrderActionMemoryCache;
 
-async function isAuthenticatedRiderOffDuty(sb, auth, simulateRiderStatus = null) {
+export function invalidateKitchenStoreSettingsCache() {
+  kitchenPollStoreSettingsCachedAt = 0;
+  kitchenPollStoreSettingsCache = null;
+}
+
+export function invalidateRiderDutyCache(riderPin = null) {
+  const cleanPin = String(riderPin || '').trim();
+  if (cleanPin) {
+    riderDutyPollCache.delete(cleanPin);
+  } else {
+    riderDutyPollCache.clear();
+  }
+}
+
+export function invalidatePendingCashfreeSweepMemoryCache() {
+  pendingCashfreeEmptyUntil = 0;
+  lastPendingCashfreeSweepAt = 0;
+}
+
+function getRiderDutyCacheRequest(request, riderPin) {
+  const cacheUrl = new URL(request?.url || 'https://saveraparadise.com/api/order-action', 'https://saveraparadise.com');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = `?action=_rider_duty_cache&pin=${encodeURIComponent(String(riderPin || '').trim())}`;
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+async function putRiderDutyEdgeCache(request, context, riderPin, status) {
+  const cleanPin = String(riderPin || '').trim();
+  if (!cleanPin || !request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const cacheReq = getRiderDutyCacheRequest(request, cleanPin);
+      const cacheRes = new Response(JSON.stringify({ status }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': RIDER_DUTY_EDGE_CACHE_HEADER
+        }
+      });
+      const putPromise = caches.default.put(cacheReq, cacheRes);
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(putPromise.catch(() => {}));
+      } else {
+        await putPromise;
+      }
+    }
+  } catch {}
+}
+
+export async function purgeRiderDutyEdgeCache(request, context, riderPin = null) {
+  invalidateRiderDutyCache(riderPin);
+  const cleanPin = String(riderPin || '').trim();
+  if (!cleanPin || !request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const delPromise = caches.default.delete(getRiderDutyCacheRequest(request, cleanPin));
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromise.catch(() => {}));
+      } else {
+        await delPromise;
+      }
+    }
+  } catch {}
+}
+
+function getKitchenStoreSettingsCacheRequest(request) {
+  const cacheUrl = new URL(request?.url || 'https://saveraparadise.com/api/order-action', 'https://saveraparadise.com');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = '?action=_kitchen_store_settings_cache';
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+export async function purgeKitchenStoreSettingsEdgeCache(request, context) {
+  invalidateKitchenStoreSettingsCache();
+  if (!request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const delPromise = caches.default.delete(getKitchenStoreSettingsCacheRequest(request));
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromise.catch(() => {}));
+      } else {
+        await delPromise;
+      }
+    }
+  } catch {}
+}
+
+function getPendingCashfreeEmptyCacheRequest(request) {
+  const cacheUrl = new URL(request?.url || 'https://saveraparadise.com/api/order-action', 'https://saveraparadise.com');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = '?action=_pending_cashfree_empty_cache';
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+export async function purgePendingCashfreeSweepCache(request, context) {
+  invalidatePendingCashfreeSweepMemoryCache();
+  if (!request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const delPromise = caches.default.delete(getPendingCashfreeEmptyCacheRequest(request));
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromise.catch(() => {}));
+      } else {
+        await delPromise;
+      }
+    }
+  } catch {}
+}
+
+async function shouldSkipPendingCashfreeSweep(request, now = Date.now()) {
+  if (request && typeof caches !== 'undefined' && caches.default) {
+    try {
+      const cached = await caches.default.match(getPendingCashfreeEmptyCacheRequest(request));
+      if (cached) {
+        const parsed = await cached.json().catch(() => null);
+        const emptyUntil = Number(parsed?.emptyUntil || 0);
+        if (emptyUntil > now) {
+          pendingCashfreeEmptyUntil = emptyUntil;
+          return true;
+        }
+      }
+      pendingCashfreeEmptyUntil = 0;
+      return false;
+    } catch {}
+  }
+  return now < pendingCashfreeEmptyUntil;
+}
+
+async function recordPendingCashfreeSweepOutcome(request, context, sweep, now = Date.now()) {
+  if (!sweep || sweep.error) return;
+  if (sweep.hasActivePending === false) {
+    const emptyUntil = now + PENDING_CASHFREE_EMPTY_TTL_MS;
+    pendingCashfreeEmptyUntil = emptyUntil;
+    if (!request) return;
+    try {
+      if (typeof caches !== 'undefined' && caches.default) {
+        const cacheReq = getPendingCashfreeEmptyCacheRequest(request);
+        const cacheRes = new Response(JSON.stringify({ emptyUntil }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': PENDING_CASHFREE_EMPTY_EDGE_CACHE_HEADER
+          }
+        });
+        const putPromise = caches.default.put(cacheReq, cacheRes);
+        if (context && typeof context.waitUntil === 'function') {
+          context.waitUntil(putPromise.catch(() => {}));
+        } else {
+          await putPromise;
+        }
+      }
+    } catch {}
+  } else if (sweep.hasActivePending === true) {
+    pendingCashfreeEmptyUntil = 0;
+  }
+}
+
+async function isAuthenticatedRiderOffDuty(sb, auth, simulateRiderStatus = null, request = null, context = null) {
   if (!auth || !auth.valid || auth.payload?.role !== 'rider') return false;
   const riderPin = String(auth.payload?.riderPin || '').trim();
   if (!riderPin) return false;
   if (simulateRiderStatus) {
     return String(simulateRiderStatus).trim().toLowerCase() === 'offline';
   }
-  const cached = riderDutyPollCache.get(riderPin);
-  if (cached && (Date.now() - cached.cachedAt) < RIDER_DUTY_POLL_CACHE_TTL_MS) {
-    return cached.status === 'offline';
+  const hasEdgeCache = Boolean(request && typeof caches !== 'undefined' && caches.default);
+  if (hasEdgeCache) {
+    try {
+      const edgeCached = await caches.default.match(getRiderDutyCacheRequest(request, riderPin));
+      if (edgeCached) {
+        const parsed = await edgeCached.json().catch(() => null);
+        if (parsed && parsed.status) {
+          const normalized = String(parsed.status).trim().toLowerCase();
+          riderDutyPollCache.set(riderPin, { status: normalized, cachedAt: Date.now() });
+          return normalized === 'offline';
+        }
+      }
+    } catch {}
+  } else {
+    const cached = riderDutyPollCache.get(riderPin);
+    if (cached && (Date.now() - cached.cachedAt) < RIDER_DUTY_POLL_CACHE_TTL_MS) {
+      return cached.status === 'offline';
+    }
   }
   if (!sb) return false;
   try {
@@ -150,10 +335,12 @@ async function isAuthenticatedRiderOffDuty(sb, auth, simulateRiderStatus = null)
     if (!error && data && data.status) {
       const normalized = String(data.status).trim().toLowerCase();
       riderDutyPollCache.set(riderPin, { status: normalized, cachedAt: Date.now() });
+      await putRiderDutyEdgeCache(request, context, riderPin, normalized);
       return normalized === 'offline';
     }
   } catch {}
-  return cached ? cached.status === 'offline' : false;
+  const fallback = riderDutyPollCache.get(riderPin);
+  return fallback ? fallback.status === 'offline' : false;
 }
 
 function filterOrdersForRider(orders, riderPin) {
@@ -294,8 +481,21 @@ function isKitchenScheduleOpenIST(settings) {
   return true;
 }
 
-async function getCachedKitchenStoreSettings(sb, now = Date.now()) {
-  if (kitchenPollStoreSettingsCache && (now - kitchenPollStoreSettingsCachedAt < STORE_SETTINGS_CACHE_TTL_MS)) {
+async function getCachedKitchenStoreSettings(sb, now = Date.now(), request = null, context = null) {
+  const hasEdgeCache = Boolean(request && typeof caches !== 'undefined' && caches.default);
+  if (hasEdgeCache) {
+    try {
+      const edgeCached = await caches.default.match(getKitchenStoreSettingsCacheRequest(request));
+      if (edgeCached) {
+        const parsed = await edgeCached.json().catch(() => null);
+        if (parsed && typeof parsed === 'object') {
+          kitchenPollStoreSettingsCache = parsed;
+          kitchenPollStoreSettingsCachedAt = now;
+          return kitchenPollStoreSettingsCache;
+        }
+      }
+    } catch {}
+  } else if (kitchenPollStoreSettingsCache && (now - kitchenPollStoreSettingsCachedAt < STORE_SETTINGS_CACHE_TTL_MS)) {
     return kitchenPollStoreSettingsCache;
   }
   try {
@@ -307,6 +507,24 @@ async function getCachedKitchenStoreSettings(sb, now = Date.now()) {
     if (!error && data?.settings && typeof data.settings === 'object') {
       kitchenPollStoreSettingsCache = data.settings;
       kitchenPollStoreSettingsCachedAt = now;
+      if (request && typeof caches !== 'undefined' && caches.default) {
+        try {
+          const cacheReq = getKitchenStoreSettingsCacheRequest(request);
+          const cacheRes = new Response(JSON.stringify(data.settings), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': KITCHEN_STORE_SETTINGS_EDGE_CACHE_HEADER
+            }
+          });
+          const putPromise = caches.default.put(cacheReq, cacheRes);
+          if (context && typeof context.waitUntil === 'function') {
+            context.waitUntil(putPromise.catch(() => {}));
+          } else {
+            await putPromise;
+          }
+        } catch {}
+      }
       return kitchenPollStoreSettingsCache;
     }
   } catch {}
@@ -1168,6 +1386,7 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'Forbidden: Rider account is deactivated' }, 403, Object.fromEntries(corsHeaders.entries()));
         }
         riderDutyPollCache.set(targetPin, { status: nextStatus, cachedAt: Date.now() });
+        await putRiderDutyEdgeCache(request, context, targetPin, nextStatus);
         return jsonResponse({
           success: true,
           status: nextStatus,
@@ -1271,16 +1490,11 @@ export async function onRequest(context) {
       case 'kitchen_poll': {
         const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
         const isStaff = auth && auth.valid;
+        const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
         const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
         const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
         const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
         const hasAuth = isStaff || isKeyValid || isTestEnv;
-
-        if (isStaff && auth.payload?.role === 'rider' && await isAuthenticatedRiderOffDuty(sb, auth)) {
-          const offHeaders = Object.fromEntries(corsHeaders.entries());
-          offHeaders['Cache-Control'] = 'private, no-store';
-          return jsonResponse([], 200, offHeaders);
-        }
 
         const projectPollRows = (rows) => (rows || []).map(row => ({
           id: row.id,
@@ -1307,16 +1521,27 @@ export async function onRequest(context) {
           try {
             const cachedRes = await caches.default.match(getKitchenPollCacheRequest(request, true));
             if (cachedRes) {
+              const cachedText = await cachedRes.text();
+              if (cachedText.trim() !== '[]' && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth, null, request, context)) {
+                const offHeaders = Object.fromEntries(corsHeaders.entries());
+                offHeaders['Cache-Control'] = 'private, no-store';
+                return jsonResponse([], 200, offHeaders);
+              }
               const headers = new Headers(cachedRes.headers);
               corsHeaders.forEach((v, k) => headers.set(k, v));
               headers.set('Cache-Control', isTestEnv ? KITCHEN_POLL_CACHE_HEADER : 'private, no-store');
-              return new Response(cachedRes.body, { status: cachedRes.status, headers });
+              return new Response(cachedText, { status: cachedRes.status, headers });
             }
           } catch {}
         }
 
         const now = Date.now();
         if (kitchenPollCache && (now - kitchenPollCachedAt < KITCHEN_POLL_CACHE_TTL_MS)) {
+          if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth, null, request, context)) {
+            const offHeaders = Object.fromEntries(corsHeaders.entries());
+            offHeaders['Cache-Control'] = 'private, no-store';
+            return jsonResponse([], 200, offHeaders);
+          }
           const pollHeaders = Object.fromEntries(corsHeaders.entries());
           pollHeaders['Cache-Control'] = hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER;
           return jsonResponse(projectPollRows(kitchenPollCache), 200, pollHeaders);
@@ -1335,7 +1560,7 @@ export async function onRequest(context) {
           return jsonResponse(kitchenPollCache, 200, pollHeaders);
         }
 
-        const storeSettings = await getCachedKitchenStoreSettings(sb, now);
+        const storeSettings = await getCachedKitchenStoreSettings(sb, now, request, context);
         const hasWarmCache = kitchenPollCache !== null && Array.isArray(kitchenPollCache);
         const hasActiveCachedOrders = hasWarmCache && kitchenPollCache.length > 0;
         if (storeSettings && !isKitchenScheduleOpenIST(storeSettings) && !hasRecentActiveOrderInMemory(now) && hasWarmCache && !hasActiveCachedOrders) {
@@ -1349,7 +1574,7 @@ export async function onRequest(context) {
         }
 
         // Self-heal recent pending_payment orders settled at Cashfree even if webhook/client verification missed
-        if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS) {
+        if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS && !(await shouldSkipPendingCashfreeSweep(request, now))) {
           lastPendingCashfreeSweepAt = now;
           try {
             const sweep = await reconcilePendingCashfreeOrders({
@@ -1360,6 +1585,7 @@ export async function onRequest(context) {
               cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
               maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
             });
+            await recordPendingCashfreeSweepOutcome(request, context, sweep, now);
             if (sweep?.promotedIds?.length > 0) {
               invalidateOrderActionMemoryCache();
             }
@@ -1449,6 +1675,12 @@ export async function onRequest(context) {
         })), false);
         await putKitchenPollEdgeCache(request, context, kitchenPollCache, true);
 
+        if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth, null, request, context)) {
+          const offHeaders = Object.fromEntries(corsHeaders.entries());
+          offHeaders['Cache-Control'] = 'private, no-store';
+          return jsonResponse([], 200, offHeaders);
+        }
+
         const pollHeaders = Object.fromEntries(corsHeaders.entries());
         pollHeaders['Cache-Control'] = hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER;
         return jsonResponse(projectPollRows(kitchenPollCache), 200, pollHeaders);
@@ -1471,7 +1703,7 @@ export async function onRequest(context) {
           }
           sourceOrders = syncOrdersCache.slice(0, limit);
         } else {
-          if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS) {
+          if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS && !(await shouldSkipPendingCashfreeSweep(request, now))) {
             lastPendingCashfreeSweepAt = now;
             try {
               const sweep = await reconcilePendingCashfreeOrders({
@@ -1482,6 +1714,7 @@ export async function onRequest(context) {
                 cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
                 maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
               });
+              await recordPendingCashfreeSweepOutcome(request, context, sweep, now);
               if (sweep?.promotedIds?.length > 0) {
                 invalidateOrderActionMemoryCache();
               }
@@ -2676,6 +2909,7 @@ export async function onRequest(context) {
 
         riderProfileCache.clear();
         riderDutyPollCache.set(targetPin, { status: nextStatus, cachedAt: Date.now() });
+        await putRiderDutyEdgeCache(request, context, targetPin, nextStatus);
         invalidateRidersListCache();
         const updatedRider = data && data.length > 0 ? data[0] : { ...existingRider, status: nextStatus };
         return jsonResponse({ success: true, status: nextStatus, rider: updatedRider }, 200, Object.fromEntries(corsHeaders.entries()));

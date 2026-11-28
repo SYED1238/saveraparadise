@@ -12,6 +12,7 @@ import {
 } from './_cashfree.js';
 import { verifySignedPayload, verifyAdminToken } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
+import { invalidatePendingCashfreeSweepMemoryCache } from './order-action.js';
 
 const ALLOWED_ORIGINS = [
   'https://foodbliz.in',
@@ -295,6 +296,7 @@ export default async function handler(req, res) {
             message: 'Failed to initialize order record before payment'
           });
         }
+        invalidatePendingCashfreeSweepMemoryCache();
       } catch (persistErr) {
         console.warn('[Cashfree Create] Pending order persist error:', persistErr.message);
         return res.status(500).json({ error: 'Internal Server Error', message: 'Failed to initialize order record before payment' });

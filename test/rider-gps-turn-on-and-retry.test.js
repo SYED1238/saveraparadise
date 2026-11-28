@@ -65,4 +65,104 @@ test('RIDER LIVE GPS TURN-ON PROMPT, ERROR CLASSIFICATION & AUTO-RETRY SUITE', a
     assert.match(mainActivityJava, /public void reloadPortalWebView\(\)/, 'MainActivity must expose reloadPortalWebView');
     assert.match(webAppInterfaceJava, /public void reloadApp\(\)/, 'WebAppInterface must expose reloadApp JavascriptInterface');
   });
+
+  await t.test('7. Native Location ON + timeout/signal failure classifies as acquiring instead of false Device GPS is OFF', () => {
+    assert.match(
+      deliveryJs,
+      /window\.AndroidNative\.hasLocationPermission\(\)\s*&&[\s\S]*window\.AndroidNative\.isLocationEnabled\(\)\s*\)\s*\{\s*return 'acquiring';/s,
+      'Must classify timeout/unavailable as acquiring when native permission and location are both ON'
+    );
+    assert.match(
+      deliveryJs,
+      /else if \(reason === 'acquiring'\)\s*\{[\s\S]*updateGpsStatusBadge\('inactive',\s*'📍 Acquiring GPS\.\.\.'\)/s,
+      'applyGpsFailureState must display Acquiring GPS instead of GPS Off when reason is acquiring'
+    );
+    assert.match(
+      deliveryJs,
+      /else if \(reason === 'acquiring'\)\s*\{[\s\S]*GPS signal weak: Still acquiring lock in background/s,
+      'requestLiveGpsSyncForPickup handleFailure must show weak-signal message without triggering native GPS popup'
+    );
+    assert.match(
+      deliveryJs,
+      /gpsLastFailureReason === 'acquiring'[\s\S]*Retry GPS/s,
+      'updatePickupGpsGateUI must display Retry GPS state when acquiring'
+    );
+  });
+
+  await t.test('8. Retry loop uses non-destructive 10s interval, in-flight guards, and preserves active watchPosition', () => {
+    assert.match(
+      deliveryJs,
+      /function startGpsAutoRetryLoop\(\)[\s\S]*if \(isGpsProbeInFlight \|\| isManualGpsSyncInFlight\) return;\s*initRiderLiveGeolocation\(true\);\s*\}, 10000\);/s,
+      'startGpsAutoRetryLoop must guard against in-flight requests and use >= 10s interval'
+    );
+    assert.match(
+      deliveryJs,
+      /function ensureRiderGpsWatch\(\)\s*\{[\s\S]*if \(activeGpsWatchId !== null && !shouldRestartGpsWatch\) return;/s,
+      'ensureRiderGpsWatch must keep active watchPosition alive across retries instead of aborting every tick'
+    );
+    assert.match(
+      deliveryJs,
+      /if \(isGpsProbeInFlight\)\s*\{\s*return;\s*\}/s,
+      'initRiderLiveGeolocation must guard against overlapping probes'
+    );
+  });
+
+  await t.test('9. Initial coarse fixes up to 500m unlock GPS cleanly while handleGpsPosition still guards >150m map broadcasts', () => {
+    assert.match(
+      deliveryJs,
+      /function acceptPositionFix\(pos\)[\s\S]*if \(!riderLiveLocation\.hasGps && accuracy <= 500\)/s,
+      'acceptPositionFix must accept initial coarse fix up to 500m when GPS is not yet synced'
+    );
+    assert.match(
+      deliveryJs,
+      /if \(pos\.coords && pos\.coords\.accuracy && pos\.coords\.accuracy > 150\)\s*\{\s*\/\/[^\n]*\s*return;\s*\}/s,
+      'handleGpsPosition must preserve >150m accuracy filter for tracker map stability'
+    );
+  });
+
+  await t.test('10. Boot resync, manual sync, and __onNativeGpsEnabled deduplicate concurrent calls and clear failed callbacks', () => {
+    assert.match(
+      deliveryJs,
+      /if \(!checkAndHandlePendingGpsResync\(\)\)\s*\{\s*initRiderLiveGeolocation\(true\);\s*\}/s,
+      'Boot/login flows must avoid running initRiderLiveGeolocation concurrently when checkAndHandlePendingGpsResync schedules sync'
+    );
+    assert.match(
+      deliveryJs,
+      /if \(isManualGpsSyncInFlight\)\s*\{\s*return;\s*\}\s*isManualGpsSyncInFlight = true;\s*stopGpsAutoRetryLoop\(\);/s,
+      'requestLiveGpsSyncForPickup must deduplicate in-flight manual syncs and pause auto-retry loop'
+    );
+    assert.match(
+      deliveryJs,
+      /const handleFailure = async \(err\) => \{\s*isManualGpsSyncInFlight = false;\s*pendingGpsSyncCallback = null;/s,
+      'requestLiveGpsSyncForPickup handleFailure must reset in-flight flag and clear stale pendingGpsSyncCallback'
+    );
+    assert.match(
+      deliveryJs,
+      /window\.__onNativeGpsEnabled = \(\) => \{[\s\S]*if \(isManualGpsSyncInFlight \|\| isGpsProbeInFlight\)\s*\{\s*return;\s*\}/s,
+      '__onNativeGpsEnabled must ignore redundant invocations while sync or probe is active or GPS is already fresh'
+    );
+  });
+
+  await t.test('11. Edge-case guards: native OK resumes deferred claim, watch ignores mid-flight timeouts, Re-Sync clears stale cache, and coarse browser fixes classify as acquiring', () => {
+    assert.match(
+      deliveryJs,
+      /if \(!pendingGpsSyncCallback && pendingNativeResolutionCallback\)[\s\S]*pendingNativeResolutionCallback = \{ fn: onSynced, expiresAt: Date\.now\(\) \+ 20000 \};/s,
+      'Must preserve deferred order callback only when native GPS dialog was triggered for gps_off'
+    );
+    assert.match(
+      deliveryJs,
+      /function ensureRiderGpsWatch\(\)[\s\S]*if \(isManualGpsSyncInFlight \|\| isGpsProbeInFlight\)\s*\{\s*return;\s*\}/s,
+      'ensureRiderGpsWatch error handler must not overwrite UI or restart loop while manual sync or probe is in flight'
+    );
+    assert.match(
+      deliveryJs,
+      /if \(hasPending\) \{\s*\/\/[^\n]*\s*riderLiveLocation\.hasGps = false;\s*riderLiveLocation\.lastUpdated = 0;/s,
+      'checkAndHandlePendingGpsResync must clear restored cache flags so failed explicit Re-Sync cannot masquerade as synced'
+    );
+    assert.match(
+      deliveryJs,
+      /if \(!acceptPositionFix\(pos\)\)\s*\{\s*\/\/[^\n]*\s*applyGpsFailureState\('acquiring'\);\s*\}/s,
+      'Coarse >500m fallback fixes must classify as acquiring instead of gps_off in browser/PWA'
+    );
+  });
 });

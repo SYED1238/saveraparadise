@@ -1142,3 +1142,187 @@ export function stopKitchenAlarmAudio() {
     console.warn('[NotificationService] Error stopping kitchen alarm audio:', err);
   }
 }
+
+export function cleanSpeechText(raw) {
+  return String(raw || '')
+    .replace(/&/g, ' and ')
+    .replace(/[•|]+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function defaultExtractComboParts(it) {
+  if (!it || typeof it !== 'object') return [];
+  const raw = it.comboItems ?? it.combo_items;
+  if (Array.isArray(raw)) {
+    return raw.map(v => String(v || '').trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(v => String(v || '').trim()).filter(Boolean);
+    } catch {}
+  }
+  return [];
+}
+
+export function buildKitchenOrderSpeechText(order, { resolveComboParts = null } = {}) {
+  if (!order || typeof order !== 'object') return '';
+  const getCombo = typeof resolveComboParts === 'function' ? resolveComboParts : defaultExtractComboParts;
+  const parts = [];
+
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    order.items.forEach(it => {
+      if (!it) return;
+      const qty = Math.max(1, parseInt(it.quantity, 10) || 1);
+      const itemName = cleanSpeechText(it.name || '');
+      if (!itemName) return;
+      const comboParts = (getCombo(it) || []).map(cleanSpeechText).filter(Boolean);
+      if (comboParts.length > 0) {
+        const prefix = qty > 1 ? 'each combo includes' : 'combo items';
+        parts.push(`${qty} ${itemName}, ${prefix}: ${comboParts.join(', ')}`);
+      } else {
+        parts.push(`${qty} ${itemName}`);
+      }
+    });
+  }
+
+  if (parts.length === 0 && order.itemsSummary) {
+    const summaryText = cleanSpeechText(order.itemsSummary);
+    if (summaryText) parts.push(summaryText);
+  }
+
+  const note = cleanSpeechText(
+    order.kitchenNotes ||
+    order.notes ||
+    order.customerNotes ||
+    (order.addressDetails && order.addressDetails.instructions) ||
+    ''
+  );
+  if (note) {
+    parts.push(`Note: ${note}`);
+  }
+
+  return parts.join('. ');
+}
+
+let pendingSpeakTimer = null;
+
+function setKitchenAlarmAudioDuck(isDucked) {
+  try {
+    if (activeKitchenAudio) {
+      activeKitchenAudio.volume = isDucked ? 0.12 : 1.0;
+    }
+  } catch {}
+}
+
+export function stopOrderSpeech() {
+  if (pendingSpeakTimer) {
+    clearTimeout(pendingSpeakTimer);
+    pendingSpeakTimer = null;
+  }
+  setKitchenAlarmAudioDuck(false);
+  try {
+    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopSpeaking === 'function') {
+      window.AndroidNative.stopSpeaking();
+    }
+  } catch {}
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {}
+}
+
+function getPreferredSpeechVoice() {
+  try {
+    if (typeof window === 'undefined' || !window.speechSynthesis || typeof window.speechSynthesis.getVoices !== 'function') {
+      return null;
+    }
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (voices.length === 0) return null;
+    return (
+      voices.find(v => /en[-_]in/i.test(v.lang)) ||
+      voices.find(v => /^en[-_](gb|au)/i.test(v.lang)) ||
+      voices.find(v => /^en/i.test(v.lang)) ||
+      voices[0]
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function speakOrderSpeechText(text, { onStart = null, onEnd = null, onError = null } = {}) {
+  const clean = cleanSpeechText(text);
+  if (!clean) {
+    if (typeof onEnd === 'function') onEnd();
+    return false;
+  }
+
+  if (pendingSpeakTimer) {
+    clearTimeout(pendingSpeakTimer);
+    pendingSpeakTimer = null;
+  }
+
+  try {
+    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.speakText === 'function') {
+      if (typeof onStart === 'function') onStart();
+      window.AndroidNative.speakText(clean);
+      return true;
+    }
+  } catch {}
+
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+    if (typeof onError === 'function') onError(new Error('Speech synthesis unavailable'));
+    return false;
+  }
+
+  try {
+    const synth = window.speechSynthesis;
+    const startUtterance = () => {
+      const utterance = new SpeechSynthesisUtterance(clean);
+      const voice = getPreferredSpeechVoice();
+      if (voice) {
+        utterance.voice = voice;
+        utterance.lang = voice.lang || 'en-IN';
+      } else {
+        utterance.lang = 'en-IN';
+      }
+      utterance.rate = 0.92;
+      utterance.pitch = 1.05;
+      utterance.volume = 1.0;
+      utterance.onstart = () => {
+        setKitchenAlarmAudioDuck(true);
+        if (typeof onStart === 'function') onStart();
+      };
+      utterance.onend = () => {
+        setKitchenAlarmAudioDuck(false);
+        if (typeof onEnd === 'function') onEnd();
+      };
+      utterance.onerror = (ev) => {
+        setKitchenAlarmAudioDuck(false);
+        if (typeof onError === 'function') onError(ev);
+      };
+      setKitchenAlarmAudioDuck(true);
+      if (typeof onStart === 'function') onStart();
+      synth.speak(utterance);
+      if (synth.paused && typeof synth.resume === 'function') {
+        synth.resume();
+      }
+    };
+
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+      pendingSpeakTimer = setTimeout(() => {
+        pendingSpeakTimer = null;
+        startUtterance();
+      }, 60);
+    } else {
+      startUtterance();
+    }
+    return true;
+  } catch (err) {
+    if (typeof onError === 'function') onError(err);
+    return false;
+  }
+}

@@ -877,13 +877,13 @@ export async function reconcilePendingCashfreeOrders({
 } = {}) {
   const inputOrders = Array.isArray(orders) ? orders : [];
   if (!sb) {
-    return { checked: 0, promotedIds: [], promotedOrders: [], orders: inputOrders };
+    return { checked: 0, promotedIds: [], promotedOrders: [], orders: inputOrders, hasActivePending: false };
   }
 
   const verifier = typeof verifyPaymentFn === 'function' ? verifyPaymentFn : verifyPgOrderPayment;
   const cfg = getCashfreeConfig(env);
   if (!cfg.isConfigured && !allowMock && typeof verifyPaymentFn !== 'function') {
-    return { checked: 0, promotedIds: [], promotedOrders: [], orders: inputOrders };
+    return { checked: 0, promotedIds: [], promotedOrders: [], orders: inputOrders, hasActivePending: false, skippedUnconfigured: true };
   }
 
   const now = Date.now();
@@ -894,12 +894,12 @@ export async function reconcilePendingCashfreeOrders({
   } else {
     const { data, error } = await sb
       .from('orders')
-      .select('*')
+      .select('id, status, cf_order_id, created_at')
       .eq('status', 'pending_payment')
       .order('created_at', { ascending: false })
       .limit(Math.max(maxChecks * 3, 10));
     if (error) {
-      return { checked: 0, promotedIds: [], promotedOrders: [], orders: [], error: error.message };
+      return { checked: 0, promotedIds: [], promotedOrders: [], orders: [], error: error.message, hasActivePending: true };
     }
     candidates = Array.isArray(data) ? data : [];
   }
@@ -912,6 +912,7 @@ export async function reconcilePendingCashfreeOrders({
     }
   }
 
+  let eligibleCount = 0;
   const toCheck = [];
   for (const row of candidates) {
     if (!row || row.status !== 'pending_payment') continue;
@@ -923,16 +924,18 @@ export async function reconcilePendingCashfreeOrders({
     if (maxAgeMs > 0 && createdAt > 0 && (now - createdAt) > maxAgeMs) {
       continue;
     }
+    eligibleCount += 1;
     const lastAttempt = pendingCashfreeVerifyCooldown.get(cfOrderId) || 0;
     if (cooldownMs > 0 && (now - lastAttempt) < cooldownMs) {
       continue;
     }
-    toCheck.push(row);
-    if (toCheck.length >= maxChecks) break;
+    if (toCheck.length < maxChecks) {
+      toCheck.push(row);
+    }
   }
 
   if (toCheck.length === 0) {
-    return { checked: 0, promotedIds: [], promotedOrders: [], orders: inputOrders };
+    return { checked: 0, promotedIds: [], promotedOrders: [], orders: inputOrders, hasActivePending: eligibleCount > 0 };
   }
 
   let checked = 0;
@@ -972,5 +975,5 @@ export async function reconcilePendingCashfreeOrders({
       })
     : promotedOrders;
 
-  return { checked, promotedIds, promotedOrders, orders: updatedOrders };
+  return { checked, promotedIds, promotedOrders, orders: updatedOrders, hasActivePending: (eligibleCount - promotedIds.length) > 0 };
 }

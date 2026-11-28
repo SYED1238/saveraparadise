@@ -8,7 +8,12 @@
  * Strictly prevents unauthenticated (anon) clients from modifying dishes, categories, or settings.
  */
 import { verifyAdminToken } from './_auth.js';
-import { invalidateOrderActionMemoryCache, purgeKitchenPollEdgeCache } from './order-action.js';
+import {
+  invalidateOrderActionMemoryCache,
+  purgeKitchenPollEdgeCache,
+  purgeKitchenStoreSettingsEdgeCache,
+  purgeRiderDutyEdgeCache
+} from './order-action.js';
 import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
 
 const RIDERS_CACHE_TTL_MS = 30000;
@@ -746,6 +751,7 @@ export async function onRequest(context) {
         ], { onConflict: 'id' }).select();
         if (error) throw error;
         await purgeKitchenPollEdgeCache(request, context);
+        await purgeKitchenStoreSettingsEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
         return jsonResponse({ success: true, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
@@ -815,6 +821,7 @@ export async function onRequest(context) {
             .eq('assigned_rider_pin', originalPin);
           await sb.from('riders').delete().eq('pin', originalPin);
           invalidateOrderActionMemoryCache();
+          await purgeRiderDutyEdgeCache(request, context, originalPin);
         } else if (userRole !== 'rider' && existingRow && existingRow.name !== name) {
           await sb.from('orders')
             .update({ assigned_rider_name: name })
@@ -901,6 +908,10 @@ export async function onRequest(context) {
         };
         invalidateOrderActionMemoryCache();
         invalidateRidersListCache();
+        if (originalPin && originalPin !== pin) {
+          await purgeRiderDutyEdgeCache(request, context, originalPin);
+        }
+        await purgeRiderDutyEdgeCache(request, context, pin);
         return jsonResponse({ success: true, rider: returnRider }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -913,6 +924,7 @@ export async function onRequest(context) {
         if (error) throw error;
         invalidateOrderActionMemoryCache();
         invalidateRidersListCache();
+        await purgeRiderDutyEdgeCache(request, context, pin);
         return jsonResponse({ success: true, pin }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -926,6 +938,7 @@ export async function onRequest(context) {
         if (error) throw error;
         invalidateOrderActionMemoryCache();
         invalidateRidersListCache();
+        await purgeRiderDutyEdgeCache(request, context, pin);
         return jsonResponse({ success: true, rider: data && data.length > 0 ? data[0] : null }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -989,6 +1002,7 @@ export async function onRequest(context) {
         }
         invalidateOrderActionMemoryCache();
         await purgeKitchenPollEdgeCache(request, context);
+        await purgeKitchenStoreSettingsEdgeCache(request, context);
         return jsonResponse({ success: true, message: 'Store reset successfully', deletedCount: data || 0 }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 

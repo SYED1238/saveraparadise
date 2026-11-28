@@ -9,7 +9,7 @@ import {
   getSupabaseServiceCreds,
   recordVerifiedCashfreePayment
 } from './_cashfree.js';
-import { purgeKitchenPollEdgeCache } from './order-action.js';
+import { purgeKitchenPollEdgeCache, purgePendingCashfreeSweepCache } from './order-action.js';
 import { verifySignedPayload, verifyAdminToken } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
@@ -277,6 +277,7 @@ export async function onRequest(context) {
             message: 'Failed to initialize order record before payment'
           }, 500, Object.fromEntries(corsHeaders.entries()));
         }
+        await purgePendingCashfreeSweepCache(request, context);
       } catch (persistErr) {
         console.warn('[Cashfree Create] Pending order persist error:', persistErr.message);
         return jsonResponse({ error: 'Internal Server Error', message: 'Failed to initialize order record before payment' }, 500, Object.fromEntries(corsHeaders.entries()));
