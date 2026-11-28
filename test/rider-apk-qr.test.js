@@ -111,10 +111,11 @@ describe('PERMANENT RIDER APK QR & ROUTING SUITE', () => {
     assert.ok(swJs.includes("url.pathname.startsWith('/apk/')"));
   });
 
-  it('7. Owner Portal Fleet Management links to /rider-qr for instant rider onboarding', () => {
+  it('7. Owner Portal Fleet Management removes direct /rider-qr APK onboarding link while keeping Add Delivery Boy', () => {
     const ownerHtml = fs.readFileSync(path.join(ROOT_DIR, 'owner.html'), 'utf8');
-    assert.ok(ownerHtml.includes('id="btn-owner-rider-qr"'));
-    assert.ok(ownerHtml.includes('href="/rider-qr"'));
+    assert.ok(!ownerHtml.includes('id="btn-owner-rider-qr"'));
+    assert.ok(!ownerHtml.includes('href="/rider-qr"'));
+    assert.ok(ownerHtml.includes('id="btn-owner-add-rider"'));
   });
 
   it('8. Permanent Kitchen APK binary and matching Kitchen QR SVG exist and CI workflow updates the APK in place', async () => {
@@ -140,26 +141,25 @@ describe('PERMANENT RIDER APK QR & ROUTING SUITE', () => {
     assert.equal(actualSvg, expectedSvg, 'Kitchen QR SVG must match QRCode encoding of permanent Kitchen APK URL');
   });
 
-  it('9. Owner Portal Executive Actions dropdown exposes Download Kitchen APK and fallback share/QR modal', () => {
+  it('9. Owner Portal Executive Actions dropdown no longer exposes APK download links or Kitchen APK modal', () => {
     const ownerHtml = fs.readFileSync(path.join(ROOT_DIR, 'owner.html'), 'utf8');
     assert.ok(ownerHtml.includes('id="owner-menu-dropdown"'));
-    assert.ok(ownerHtml.includes('id="btn-owner-download-kitchen-apk"'));
-    assert.ok(ownerHtml.includes('id="owner-kitchen-apk-modal"'));
-    assert.ok(ownerHtml.includes('id="btn-close-kitchen-apk-modal"'));
-    assert.ok(ownerHtml.includes('id="btn-kitchen-apk-direct"'));
-    assert.ok(ownerHtml.includes('id="btn-kitchen-apk-whatsapp"'));
-    assert.ok(ownerHtml.includes('id="btn-kitchen-apk-copy"'));
-    assert.ok(ownerHtml.includes('/savera-kitchen-apk-qr.svg'));
-    assert.ok(ownerHtml.includes('/apk/Savera-Kitchen-Admin.apk'));
+    assert.ok(!ownerHtml.includes('id="btn-owner-download-kitchen-apk"'));
+    assert.ok(!ownerHtml.includes('id="btn-owner-download-rider-apk"'));
+    assert.ok(!ownerHtml.includes('id="btn-owner-download-owner-apk"'));
+    assert.ok(!ownerHtml.includes('id="owner-kitchen-apk-modal"'));
+    assert.ok(!ownerHtml.includes('/savera-kitchen-apk-qr.svg'));
+    assert.ok(!ownerHtml.includes('/apk/'));
   });
 
-  it('10. owner.js wires #btn-owner-download-kitchen-apk across AndroidNative bridge, native fallback modal, and browser download', () => {
+  it('10. owner.js removes APK download triggers and Kitchen APK fallback modal handlers', () => {
     const ownerJs = fs.readFileSync(path.join(ROOT_DIR, 'owner.js'), 'utf8');
-    assert.ok(ownerJs.includes('btn-owner-download-kitchen-apk'));
-    assert.ok(ownerJs.includes('/apk/Savera-Kitchen-Admin.apk'));
-    assert.ok(ownerJs.includes('AndroidNative.openExternalUrl'));
-    assert.ok(ownerJs.includes('openKitchenApkModal'));
-    assert.ok(ownerJs.includes('closeKitchenApkModal'));
+    assert.ok(!ownerJs.includes('btn-owner-download-kitchen-apk'));
+    assert.ok(!ownerJs.includes('btn-owner-download-rider-apk'));
+    assert.ok(!ownerJs.includes('btn-owner-download-owner-apk'));
+    assert.ok(!ownerJs.includes('openKitchenApkModal'));
+    assert.ok(!ownerJs.includes('closeKitchenApkModal'));
+    assert.ok(!ownerJs.includes('.apk'));
   });
 
   it('11. Android WebView wrapper supports external .apk downloads via DownloadListener, shouldOverrideUrlLoading, and openExternalUrl', () => {

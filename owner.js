@@ -130,6 +130,36 @@ let reportStatusFilter = 'all';
 // ==============================================================
 // In-flight payout lock tracking to prevent race conditions during 15s polls
 const activeInFlightPayoutPins = new Set();
+const expandedCashPins = new Set();
+const expandedPayoutPins = new Set();
+
+function wireCollapsibleRiderCards(container, expandedSet) {
+  if (!container) return;
+  container.querySelectorAll('.oc-summary-bar[data-card-pin]').forEach(bar => {
+    const toggle = (e) => {
+      if (e.target.closest('a, button:not(.btn-card-expand-toggle)')) return;
+      const pin = bar.getAttribute('data-card-pin');
+      const card = bar.closest('.owner-collapsible-card');
+      const body = card?.querySelector('.oc-collapsible-body');
+      const chevronBtn = card?.querySelector('.btn-card-expand-toggle');
+      if (!pin || !card || !body) return;
+      const nextExpanded = !expandedSet.has(pin);
+      if (nextExpanded) expandedSet.add(pin);
+      else expandedSet.delete(pin);
+      card.classList.toggle('is-expanded', nextExpanded);
+      body.hidden = !nextExpanded;
+      bar.setAttribute('aria-expanded', String(nextExpanded));
+      if (chevronBtn) chevronBtn.setAttribute('aria-expanded', String(nextExpanded));
+    };
+    bar.addEventListener('click', toggle);
+    bar.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggle(e);
+      }
+    });
+  });
+}
 
 // Client-side brute-force lockout tracking for Owner PIN keypad
 let ownerFailedAttempts = 0;
@@ -283,16 +313,6 @@ if (typeof document !== 'undefined') {
       return modal && modal.style.display === 'flex';
     },
     close: () => closeOwnerRiderModal()
-  });
-  ownerBackNav.registerFallbackChecker({
-    isOpen: () => {
-      const modal = document.getElementById('owner-kitchen-apk-modal');
-      return modal && modal.style.display === 'flex';
-    },
-    close: () => {
-      const m = document.getElementById('owner-kitchen-apk-modal');
-      if (m) m.style.display = 'none';
-    }
   });
   ownerBackNav.registerFallbackChecker({
     isOpen: () => {
@@ -1475,12 +1495,29 @@ function initOrdersFilterControls() {
   }
 
   const searchInput = document.getElementById('order-search-input');
+  const btnClearSearch = document.getElementById('btn-clear-order-search');
   if (searchInput) {
+    const syncClearSearchBtn = () => {
+      if (btnClearSearch) {
+        btnClearSearch.style.display = (searchInput.value || '').length > 0 ? 'inline-flex' : 'none';
+      }
+    };
     searchInput.addEventListener('input', (e) => {
       searchQuery = (e.target.value || '').toLowerCase().trim();
       ownerOrdersPage = 1;
+      syncClearSearchBtn();
       renderOrdersTable(getFilteredOrders());
     });
+    if (btnClearSearch) {
+      btnClearSearch.addEventListener('click', () => {
+        searchInput.value = '';
+        searchQuery = '';
+        ownerOrdersPage = 1;
+        syncClearSearchBtn();
+        renderOrdersTable(getFilteredOrders());
+        searchInput.focus();
+      });
+    }
   }
 
   // Orders View Toggle (Cards vs Table)
@@ -1554,6 +1591,9 @@ function renderOrdersTable(orders) {
               if (input) {
                 input.value = staleId;
                 searchQuery = staleId.toLowerCase().trim();
+                ownerOrdersPage = 1;
+                const clearBtn = document.getElementById('btn-clear-order-search');
+                if (clearBtn) clearBtn.style.display = 'inline-flex';
                 const freshOrders = typeof dataService.getOrders === 'function' ? dataService.getOrders() : orders;
                 renderOrdersTable(freshOrders);
               }
@@ -2096,8 +2136,19 @@ function initActions() {
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && menuDropdown.style.display !== 'none') {
+      if (e.key !== 'Escape') return;
+      if (menuDropdown.style.display !== 'none') {
         closeOwnerMenuDropdown();
+        return;
+      }
+      const openInvModal = document.getElementById('owner-invoice-modal');
+      if (openInvModal && openInvModal.style.display === 'flex') {
+        closeInvoiceModal();
+        return;
+      }
+      const openRiderMod = document.getElementById('owner-rider-modal');
+      if (openRiderMod && openRiderMod.style.display === 'flex') {
+        document.getElementById('btn-close-rider-modal')?.click();
       }
     });
   }
@@ -2135,94 +2186,6 @@ function initActions() {
   const btnExport = document.getElementById('btn-owner-export-csv');
   if (btnExport) {
     btnExport.addEventListener('click', () => exportOrdersToCSV());
-  }
-
-  // Download Latest Kitchen APK
-  const KITCHEN_APK_URL = 'https://saveraparadise.foodbliz.in/apk/Savera-Kitchen-Admin.apk';
-  const btnDownloadKitchenApk = document.getElementById('btn-owner-download-kitchen-apk');
-  const kitchenApkModal = document.getElementById('owner-kitchen-apk-modal');
-  const btnCloseKitchenApkModal = document.getElementById('btn-close-kitchen-apk-modal');
-  const btnCopyKitchenApk = document.getElementById('btn-kitchen-apk-copy');
-
-  function openKitchenApkModal() {
-    if (!kitchenApkModal) return;
-    kitchenApkModal.style.display = 'flex';
-    ownerBackNav.pushStep('owner-modal-apk', () => closeKitchenApkModal());
-  }
-
-  function closeKitchenApkModal() {
-    if (!kitchenApkModal) return;
-    kitchenApkModal.style.display = 'none';
-    ownerBackNav.removeStep('owner-modal-apk');
-  }
-
-  if (btnCloseKitchenApkModal) {
-    btnCloseKitchenApkModal.addEventListener('click', closeKitchenApkModal);
-  }
-  if (kitchenApkModal) {
-    kitchenApkModal.addEventListener('click', (e) => {
-      if (e.target === kitchenApkModal) closeKitchenApkModal();
-    });
-  }
-  if (btnCopyKitchenApk) {
-    btnCopyKitchenApk.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(KITCHEN_APK_URL);
-        showToast('✓ Kitchen APK permanent link copied', 'success');
-      } catch {
-        window.prompt('Copy permanent Kitchen APK link:', KITCHEN_APK_URL);
-      }
-    });
-  }
-
-  if (btnDownloadKitchenApk) {
-    btnDownloadKitchenApk.addEventListener('click', () => {
-      const hasNativeBridge = Boolean(window.AndroidNative) || /SaveraParadiseNativeApp/i.test(navigator.userAgent || '');
-      if (window.AndroidNative && typeof window.AndroidNative.openExternalUrl === 'function') {
-        window.AndroidNative.openExternalUrl(KITCHEN_APK_URL);
-        showToast('📲 Opening latest Kitchen Admin APK download...', 'success');
-        return;
-      }
-      if (hasNativeBridge) {
-        // Older Owner APK WebView builds do not have a native DownloadListener yet:
-        // show QR + WhatsApp + Copy Link modal so it always works immediately.
-        openKitchenApkModal();
-        return;
-      }
-      const link = document.createElement('a');
-      link.href = '/apk/Savera-Kitchen-Admin.apk';
-      link.setAttribute('download', 'Savera-Kitchen-Admin.apk');
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      showToast('📲 Downloading latest Kitchen Admin APK...', 'success');
-    });
-  }
-
-  // Download Latest Rider APK
-  const RIDER_APK_URL = 'https://saveraparadise.foodbliz.in/apk/Savera-Paradise-Rider.apk';
-  const btnDownloadRiderApk = document.getElementById('btn-owner-download-rider-apk');
-  if (btnDownloadRiderApk) {
-    btnDownloadRiderApk.addEventListener('click', (e) => {
-      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.openExternalUrl === 'function') {
-        e.preventDefault();
-        window.AndroidNative.openExternalUrl(RIDER_APK_URL);
-        showToast('📲 Opening latest Rider APK download...', 'success');
-      }
-    });
-  }
-
-  // Download Latest Owner APK
-  const OWNER_APK_URL = 'https://saveraparadise.foodbliz.in/apk/Savera-Paradise-Owner.apk';
-  const btnDownloadOwnerApk = document.getElementById('btn-owner-download-owner-apk');
-  if (btnDownloadOwnerApk) {
-    btnDownloadOwnerApk.addEventListener('click', (e) => {
-      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.openExternalUrl === 'function') {
-        e.preventDefault();
-        window.AndroidNative.openExternalUrl(OWNER_APK_URL);
-        showToast('📲 Opening latest Owner APK download...', 'success');
-      }
-    });
   }
 
   // Lock Dashboard
@@ -3153,51 +3116,67 @@ function renderCashSettlementsView(orders) {
       }).join('');
     }
 
-    // Render Mobile Cards
+    // Render Mobile Cards (Ultra-compact collapsible strip, expandable on demand, with Call + Taken CTA inline)
     if (cardsContainer) {
       cardsContainer.innerHTML = cashList.map(st => {
-        let cardBorder = st.isPending ? 'border-left: 4px solid #EF4444;' : (st.cashInHand > 0 ? 'border-left: 4px solid #F59E0B;' : 'border-left: 4px solid #10B981;');
-        let statusText = st.isPending ? '⚠️ Rider Submitted Cash • Waiting for your Confirmation' : (st.cashInHand > 0 ? '💵 Physical cash currently with rider' : '✅ All collected cash deposited into counter drawer');
+        const cardBorder = st.isPending ? 'border-left: 4px solid #EF4444;' : (st.cashInHand > 0 ? 'border-left: 4px solid #F59E0B;' : 'border-left: 4px solid #10B981;');
+        const statusText = st.isPending ? '⚠️ Rider Submitted Cash • Waiting for your Confirmation' : (st.cashInHand > 0 ? '💵 Physical cash currently with rider' : '✅ All collected cash deposited into counter drawer');
+        const cardKey = String(st.pin || st.name || '');
+        const isExpanded = expandedCashPins.has(cardKey);
+        const cashActionBtn = st.cashInHand > 0
+          ? `<button type="button" class="btn-mark-cash-taken oc-action-btn" data-pin="${escapeHtml(st.pin)}" data-amount="${st.cashInHand}">
+               <i class="fa-solid fa-hand-holding-dollar"></i> Take ₹${formatInr(st.cashInHand)}
+             </button>`
+          : `<button type="button" class="btn-mark-cash-taken oc-action-btn" disabled style="opacity:0.55; cursor:default;">
+               <i class="fa-solid fa-check"></i> Taken
+             </button>`;
 
         return `
-          <div class="rider-card-mobile" style="${cardBorder}">
-            <div class="rc-header">
-              <div class="rc-profile">
+          <div class="rider-card-mobile owner-collapsible-card oc-ultra-compact ${isExpanded ? 'is-expanded' : ''}" style="${cardBorder}">
+            <div class="oc-summary-bar" data-card-pin="${escapeHtml(cardKey)}" role="button" tabindex="0" aria-expanded="${isExpanded}">
+              <div class="rc-profile oc-compact-profile">
                 <div class="rider-avatar-bubble">${escapeHtml(getRiderInitial(st.name))}</div>
-                <div>
+                <div class="oc-compact-meta">
                   <h4 class="rc-name">${escapeHtml(st.name)}</h4>
-                  <span class="rc-vehicle">${escapeHtml(st.vehicle)}</span>
-                  ${st.upiVpa ? `<div style="font-size:0.72rem; color:#2563EB; font-weight:600; margin-top:2px;"><i class="fa-solid fa-bolt"></i> UPI: ${escapeHtml(st.upiVpa)}</div>` : ''}
                 </div>
               </div>
-              ${st.phone ? `<a href="tel:${sanitizePhone(st.phone)}" class="rc-call-btn"><i class="fa-solid fa-phone"></i> Call</a>` : ''}
-            </div>
-
-            <div class="rc-settle-box" style="margin-top: 10px;">
-              <div class="rc-settle-meta">
-                <span class="rc-settle-title">${st.isPending ? 'HANDOVER SUBMITTED' : 'COD CASH BALANCE'}${st.codOrdersCount > 0 ? ` (${st.codOrdersCount} COD)` : ''}</span>
-                <span class="rc-settle-formula">${statusText}</span>
-              </div>
-              <div class="rc-settle-amount num-amber" style="font-size: 1.25rem; font-weight: 800;">
-                ₹${formatInr(st.cashInHand)}
+              <div class="oc-summary-right">
+                <span class="oc-inline-amt ${st.cashInHand > 0 ? 'has-due' : 'is-clear'}">${st.isPending ? `Pending ₹${formatInr(st.cashInHand)}` : `₹${formatInr(st.cashInHand)}`}</span>
+                <button type="button" class="btn-card-expand-toggle" aria-expanded="${isExpanded}" aria-label="${isExpanded ? 'Collapse cash details' : 'Expand cash details'}" title="View cash details">
+                  <i class="fa-solid fa-chevron-down"></i>
+                </button>
               </div>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 8px;">
-              <span style="font-size: 0.76rem; color: #94A3B8;"><i class="fa-regular fa-clock"></i> Last taken: ${st.lastTakenTime}</span>
-              ${st.cashInHand > 0 ? `
-                <button type="button" class="btn-mark-cash-taken" data-pin="${escapeHtml(st.pin)}" data-amount="${st.cashInHand}">
-                  <i class="fa-solid fa-hand-holding-dollar"></i> Mark as Taken (₹${formatInr(st.cashInHand)})
-                </button>
-              ` : `
-                <button type="button" class="btn-mark-cash-taken" disabled style="opacity:0.4; cursor:default;">
-                  <i class="fa-solid fa-check"></i> Taken
-                </button>
-              `}
+            <div class="oc-quick-actions-row">
+              ${st.phone ? `<a href="tel:${sanitizePhone(st.phone)}" class="rc-call-btn oc-mini-call" title="Call ${escapeHtml(st.name)}"><i class="fa-solid fa-phone"></i> Call</a>` : '<span class="oc-no-phone">No phone</span>'}
+              <div class="oc-quick-cta-right">${cashActionBtn}</div>
+            </div>
+
+            <div class="oc-collapsible-body" ${isExpanded ? '' : 'hidden'}>
+              <div class="oc-details-meta-row">
+                <span class="rc-vehicle">${escapeHtml(st.vehicle)}</span>
+                ${st.upiVpa ? `<span class="oc-upi-chip"><i class="fa-solid fa-bolt"></i> UPI: ${escapeHtml(st.upiVpa)}</span>` : ''}
+              </div>
+
+              <div class="rc-settle-box" style="margin-top: 8px;">
+                <div class="rc-settle-meta">
+                  <span class="rc-settle-title">${st.isPending ? 'HANDOVER SUBMITTED' : 'COD CASH BALANCE'}${st.codOrdersCount > 0 ? ` (${st.codOrdersCount} COD)` : ''}</span>
+                  <span class="rc-settle-formula">${statusText}</span>
+                </div>
+                <div class="rc-settle-amount num-amber" style="font-size: 1.15rem; font-weight: 800;">
+                  ₹${formatInr(st.cashInHand)}
+                </div>
+              </div>
+
+              <div class="oc-details-foot">
+                <span><i class="fa-regular fa-clock"></i> Last taken: ${st.lastTakenTime}</span>
+              </div>
             </div>
           </div>
         `;
       }).join('');
+      wireCollapsibleRiderCards(cardsContainer, expandedCashPins);
     }
   } catch (err) {
     console.error('[Owner] renderCashSettlementsView failed:', err);
@@ -3816,7 +3795,7 @@ export function renderKmPayoutsView(orders) {
       }).join('');
     }
 
-    // Render Mobile Cards
+    // Render Mobile Cards (Collapsed by default, expandable on demand, with Call + Payout CTAs always visible)
     if (cardsContainer) {
       cardsContainer.innerHTML = payoutList.map(st => {
         const priorBadgeLabel = st.hasUnpaidPriorShift
@@ -3834,73 +3813,95 @@ export function renderKmPayoutsView(orders) {
           ? 'border-left: 4px solid #10B981;'
           : ((st.isPaid && st.hasUnpaidBalance) ? 'border-left: 4px solid #F59E0B;' : 'border-left: 4px solid #8B5CF6;');
 
-        return `
-          <div class="rider-card-mobile" style="${borderStyle}">
-            <div class="rc-header">
-              <div class="rc-profile">
-                <div class="rider-avatar-bubble">${escapeHtml(st.initial)}</div>
-                <div>
-                  <h4 class="rc-name">${escapeHtml(st.name)}</h4>
-                  <span class="rc-vehicle">${escapeHtml(st.vehicle)}</span>
-                  ${st.upiVpa ? `<div style="font-size:0.72rem; color:#2563EB; font-weight:600; margin-top:2px;"><i class="fa-solid fa-bolt"></i> UPI: ${escapeHtml(st.upiVpa)}</div>` : ''}
-                </div>
-              </div>
-              ${statusBadge}
-            </div>
+        const cardKey = String(st.pin || st.name || '');
+        const isExpanded = expandedPayoutPins.has(cardKey);
+        const amountDisplay = st.hasUnpaidBalance
+          ? `₹${formatInr(st.currentPayable)}`
+          : `₹${formatInr(st.calculatedPayout)}`;
 
-            <div class="rc-metrics-grid" style="margin-top: 12px;">
-              <div class="rc-metric">
-                <span class="rc-val">${st.deliveredCount}${st.undeliveredCount > 0 ? ` <small style="font-size:0.7em; color:#d97706;">(+${st.undeliveredCount} ret)</small>` : ''}</span>
-                <span class="rc-lbl">Delivered</span>
-              </div>
-              <div class="rc-metric">
-                <span class="rc-val" style="color: var(--owner-purple);">${st.kms} km</span>
-                <span class="rc-lbl">Road Run</span>
-              </div>
-              <div class="rc-metric">
-                <span class="rc-val" style="display:flex; justify-content:center;">${st.modelBadge}</span>
-                <span class="rc-lbl">Model</span>
-              </div>
-              <div class="rc-metric">
-                <span class="rc-val num-purple">₹${formatInr(st.calculatedPayout)}</span>
-                <span class="rc-lbl">${st.hasUnpaidPriorShift ? 'Pending Payout' : 'Day Payout'}</span>
-              </div>
-            </div>
-
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--owner-border);">
-              <div style="font-size: 0.78rem; color: var(--owner-text-muted);">
-                COD Cash: <strong class="num-amber">₹${formatInr(st.cashInHand)}</strong>
-              </div>
-              ${(activeInFlightPayoutPins && activeInFlightPayoutPins.has(st.pin)) ? `
-                <button type="button" class="btn-payout-upi" disabled style="opacity:0.7; cursor:wait;">
-                  <i class="fa-solid fa-spinner fa-spin"></i> Processing...
+        const payoutActionButtons = (activeInFlightPayoutPins && activeInFlightPayoutPins.has(st.pin)) ? `
+                <button type="button" class="btn-payout-upi oc-action-btn" disabled style="opacity:0.7; cursor:wait;">
+                  <i class="fa-solid fa-spinner fa-spin"></i> Sending...
                 </button>
               ` : (!isLiveShift ? (st.isPaid ? `
-                <button type="button" class="btn-mark-payout-paid" disabled style="opacity:0.6; cursor:default;">
+                <button type="button" class="btn-mark-payout-paid oc-action-btn" disabled style="opacity:0.6; cursor:default;">
                   <i class="fa-solid fa-check"></i> Paid
                 </button>
               ` : `
-                <button type="button" class="btn-mark-payout-paid" disabled style="opacity:0.6; cursor:default;">
+                <button type="button" class="btn-mark-payout-paid oc-action-btn" disabled style="opacity:0.6; cursor:default;">
                   <i class="fa-solid fa-lock"></i> Switch to Today to Settle
                 </button>
               `) : (st.hasUnpaidBalance ? `
-                <div style="display:flex; gap:6px;">
-                  <button type="button" class="btn-mark-payout-paid" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}">
-                    <i class="fa-solid fa-money-bill-wave"></i> Cash (₹${formatInr(st.currentPayable)})
+                <div class="oc-payout-cta-pair">
+                  <button type="button" class="btn-mark-payout-paid oc-action-btn" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}">
+                    <i class="fa-solid fa-money-bill-wave"></i> Cash ₹${formatInr(st.currentPayable)}
                   </button>
-                  <button type="button" class="btn-payout-upi" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}">
-                    <i class="fa-solid fa-bolt"></i> UPI (₹${formatInr(st.currentPayable)})
+                  <button type="button" class="btn-payout-upi oc-action-btn" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}">
+                    <i class="fa-solid fa-bolt"></i> UPI ₹${formatInr(st.currentPayable)}
                   </button>
                 </div>
               ` : `
-                <button type="button" class="btn-mark-payout-paid" disabled style="opacity:0.6; cursor:default;">
+                <button type="button" class="btn-mark-payout-paid oc-action-btn" disabled style="opacity:0.6; cursor:default;">
                   <i class="fa-solid fa-check"></i> Paid
                 </button>
-              `))}
+              `));
+
+        return `
+          <div class="rider-card-mobile owner-collapsible-card oc-ultra-compact ${isExpanded ? 'is-expanded' : ''}" style="${borderStyle}">
+            <div class="oc-summary-bar" data-card-pin="${escapeHtml(cardKey)}" role="button" tabindex="0" aria-expanded="${isExpanded}">
+              <div class="rc-profile oc-compact-profile">
+                <div class="rider-avatar-bubble">${escapeHtml(st.initial)}</div>
+                <div class="oc-compact-meta">
+                  <h4 class="rc-name">${escapeHtml(st.name)}</h4>
+                </div>
+              </div>
+              <div class="oc-summary-right">
+                <span class="oc-inline-amt ${st.hasUnpaidBalance ? 'has-payout-due' : 'is-clear'}">${amountDisplay}</span>
+                <button type="button" class="btn-card-expand-toggle" aria-expanded="${isExpanded}" aria-label="${isExpanded ? 'Collapse payout details' : 'Expand payout details'}" title="View payout details">
+                  <i class="fa-solid fa-chevron-down"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="oc-quick-actions-row">
+              ${st.phone ? `<a href="tel:${sanitizePhone(st.phone)}" class="rc-call-btn oc-mini-call" title="Call ${escapeHtml(st.name)}"><i class="fa-solid fa-phone"></i> Call</a>` : '<span class="oc-no-phone">No phone</span>'}
+              <div class="oc-quick-cta-right">${payoutActionButtons}</div>
+            </div>
+
+            <div class="oc-collapsible-body" ${isExpanded ? '' : 'hidden'}>
+              <div class="oc-details-meta-row">
+                <span class="rc-vehicle">${escapeHtml(st.vehicle)}</span>
+                ${statusBadge}
+              </div>
+              ${st.upiVpa ? `<div class="oc-upi-chip" style="margin-top:6px;"><i class="fa-solid fa-bolt"></i> UPI: ${escapeHtml(st.upiVpa)}</div>` : ''}
+
+              <div class="rc-metrics-grid" style="margin-top: 10px;">
+                <div class="rc-metric">
+                  <span class="rc-val">${st.deliveredCount}${st.undeliveredCount > 0 ? ` <small style="font-size:0.7em; color:#d97706;">(+${st.undeliveredCount} ret)</small>` : ''}</span>
+                  <span class="rc-lbl">Delivered</span>
+                </div>
+                <div class="rc-metric">
+                  <span class="rc-val" style="color: var(--owner-purple);">${st.kms} km</span>
+                  <span class="rc-lbl">Road Run</span>
+                </div>
+                <div class="rc-metric">
+                  <span class="rc-val" style="display:flex; justify-content:center;">${st.modelBadge}</span>
+                  <span class="rc-lbl">Model</span>
+                </div>
+                <div class="rc-metric">
+                  <span class="rc-val num-purple">₹${formatInr(st.calculatedPayout)}</span>
+                  <span class="rc-lbl">${st.hasUnpaidPriorShift ? 'Pending Payout' : 'Day Payout'}</span>
+                </div>
+              </div>
+
+              <div class="oc-details-foot">
+                <span>COD Cash: <strong class="num-amber">₹${formatInr(st.cashInHand)}</strong></span>
+              </div>
             </div>
           </div>
         `;
       }).join('');
+      wireCollapsibleRiderCards(cardsContainer, expandedPayoutPins);
     }
 
     // Wire Mark Paid button listeners

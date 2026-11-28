@@ -1,26 +1,47 @@
 /* ============================================================== */
 /* SAVERA PARADISE — OWNER EXECUTIVE PORTAL STYLES                */
-/* Crisp Executive Pure White Theme, Frosted Glass, Analytics     */
+/* FoodBliz Editorial Hospitality Theme · High-Clarity Executive  */
 /* ============================================================== */
 
 :root {
-  --owner-bg: #F8FAFC;
-  --owner-surface: #FFFFFF;
-  --owner-surface-card: #FFFFFF;
-  --owner-border: #E2E8F0;
-  --owner-border-focus: #F59E0B;
-  --owner-text: #0F172A;
-  --owner-text-muted: #64748B;
-  --owner-text-dim: #94A3B8;
-  --owner-gold: #D97706;
-  --owner-gold-glow: rgba(217, 119, 6, 0.15);
-  --owner-emerald: #059669;
-  --owner-amber: #D97706;
-  --owner-teal: #0D9488;
-  --owner-blue: #2563EB;
-  --owner-purple: #7C3AED;
-  --owner-danger: #DC2626;
-  --owner-card-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+  --owner-bg: #F5F0E7;
+  --owner-surface: #FAF7F1;
+  --owner-surface-card: #FAF7F1;
+  --owner-border: #DFD5C5;
+  --owner-border-focus: #E66B50;
+  --owner-text: #191817;
+  --owner-text-muted: #5C544D;
+  --owner-text-dim: #82786F;
+  --owner-gold: #D9822B;
+  --owner-gold-glow: rgba(243, 179, 79, 0.24);
+  --owner-emerald: #137A5A;
+  --owner-amber: #D9822B;
+  --owner-teal: #0F766E;
+  --owner-blue: #1D4ED8;
+  --owner-purple: #6D28D9;
+  --owner-danger: #B91C1C;
+  --owner-card-shadow: 0 6px 24px rgba(25, 24, 23, 0.05);
+
+  /* FoodBliz Editorial Hospitality Tokens (Synced with Rider App) */
+  --fb-ivory: #F5F0E7;
+  --fb-ivory-elevated: #FAF7F1;
+  --fb-cream: #EDE5D8;
+  --fb-cream-deep: #E3D8C6;
+  --fb-coral: #E66B50;
+  --fb-coral-hover: #D4583D;
+  --fb-coral-soft: rgba(230, 107, 80, 0.14);
+  --fb-amber: #F3B34F;
+  --fb-amber-deep: #D9822B;
+  --fb-amber-soft: rgba(243, 179, 79, 0.18);
+  --fb-charcoal: #191817;
+  --fb-ink: #24211E;
+  --fb-ink-muted: #5C544D;
+  --fb-ink-subtle: #82786F;
+  --fb-border: #DFD5C5;
+  --fb-border-strong: #CBBFA9;
+  --fb-radius-card: 22px;
+  --fb-shadow-soft: 0 6px 24px rgba(25, 24, 23, 0.05);
+  --fb-shadow-card: 0 12px 32px rgba(25, 24, 23, 0.09);
 }
 
 html {
@@ -3780,119 +3801,6 @@ tr.rider-row-off-duty td {
   transform: scale(0.97);
 }
 
-.btn-owner-rider-qr {
-  background: #ECFDF5;
-  color: #047857;
-  font-family: inherit;
-  font-size: 0.82rem;
-  font-weight: 700;
-  padding: 8px 14px;
-  border-radius: 9999px;
-  border: 1px solid #A7F3D0;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  min-height: 38px;
-  white-space: nowrap;
-}
-
-.btn-owner-rider-qr:hover {
-  background: #D1FAE5;
-  color: #065F46;
-  border-color: #6EE7B7;
-  transform: translateY(-1px);
-}
-
-.btn-owner-rider-qr:active {
-  transform: scale(0.97);
-}
-
-.kitchen-apk-modal-body {
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-}
-
-.kitchen-apk-desc {
-  margin: 0;
-  font-size: 0.84rem;
-  color: #475569;
-  line-height: 1.45;
-}
-
-.kitchen-apk-qr-box {
-  background: #FFFFFF;
-  border: 1px solid #E2E8F0;
-  border-radius: 16px;
-  padding: 12px;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-}
-
-.kitchen-apk-qr-box img {
-  display: block;
-  width: 180px;
-  height: 180px;
-}
-
-.kitchen-apk-url-pill {
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: #C2410C;
-  background: #FFF7ED;
-  border: 1px solid #FED7AA;
-  padding: 6px 10px;
-  border-radius: 8px;
-  word-break: break-all;
-}
-
-.kitchen-apk-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  margin-top: 4px;
-}
-
-.btn-kitchen-apk-primary,
-.btn-kitchen-apk-whatsapp,
-.btn-kitchen-apk-copy {
-  width: 100%;
-  padding: 10px 14px;
-  border-radius: 10px;
-  font-family: inherit;
-  font-size: 0.88rem;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  text-decoration: none;
-  border: none;
-  box-sizing: border-box;
-}
-
-.btn-kitchen-apk-primary {
-  background: linear-gradient(135deg, #EA580C 0%, #C2410C 100%);
-  color: #FFFFFF;
-}
-
-.btn-kitchen-apk-whatsapp {
-  background: #ECFDF5;
-  color: #047857;
-  border: 1px solid #A7F3D0;
-}
-
-.btn-kitchen-apk-copy {
-  background: #F1F5F9;
-  color: #1E293B;
-  border: 1px solid #CBD5E1;
-}
-
 .owner-form-group {
   display: flex;
   flex-direction: column;
@@ -6762,16 +6670,1167 @@ tr.rider-row-off-duty td {
 
 /* Stale Shift / Pending Refund Alert Banner */
 .owner-stale-alert-banner {
-  background: #FFFBEB;
-  border: 1.5px solid #FDE68A;
-  border-radius: 12px;
-  padding: 12px 16px;
+  background: #FFF6E6;
+  border: 1.5px solid #F3D19C;
+  border-radius: 16px;
+  padding: 14px 18px;
   margin: 12px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  box-shadow: 0 2px 8px rgba(217, 119, 6, 0.08);
+  box-shadow: 0 4px 14px rgba(217, 130, 43, 0.12);
+}
+
+/* ============================================================== */
+/* FOODBLIZ EDITORIAL HOSPITALITY — EXECUTIVE OWNER SYSTEM        */
+/* Synced Design Language with Upgraded Savera Rider App          */
+/* ============================================================== */
+
+body.owner-body {
+  background:
+    radial-gradient(620px 320px at 8% -4%, rgba(243, 179, 79, 0.12) 0%, transparent 72%),
+    radial-gradient(560px 300px at 94% 2%, rgba(230, 107, 80, 0.08) 0%, transparent 72%),
+    var(--fb-ivory);
+  color: var(--fb-charcoal);
+  font-family: 'Plus Jakarta Sans', 'Outfit', system-ui, -apple-system, sans-serif;
+}
+
+/* Sharp Tabular Numerals for Instant Financial Scannability */
+body.owner-body .hero-sales-number,
+body.owner-body .channel-main-num,
+body.owner-body .kpi-main-num,
+body.owner-body .drawer-headline-amount,
+body.owner-body .math-val,
+body.owner-body .inflow-split-val,
+body.owner-body .rc-settle-amount,
+body.owner-body .rc-metric .rc-val,
+body.owner-body .oc-total,
+body.owner-body .rc-stat-val,
+body.owner-body .report-kpi-value,
+body.owner-body .oc-inline-amt,
+body.owner-body .owner-table td {
+  font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1, "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1;
+}
+
+body.owner-body .channel-main-num,
+body.owner-body .kpi-main-num,
+body.owner-body .drawer-headline-amount,
+body.owner-body .math-val,
+body.owner-body .rc-settle-amount,
+body.owner-body .oc-total,
+body.owner-body .report-kpi-value,
+body.owner-body .oc-inline-amt {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+/* Accessible Focus Rings */
+body.owner-body button:focus-visible,
+body.owner-body input:focus-visible,
+body.owner-body select:focus-visible,
+body.owner-body a:focus-visible {
+  outline: 2px solid var(--fb-coral);
+  outline-offset: 2px;
+}
+
+/* 2. Frosted Ivory Header & Actions Dropdown */
+body.owner-body .owner-header {
+  background: rgba(250, 247, 241, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-bottom: 1.5px solid var(--fb-border);
+  box-shadow: 0 4px 20px rgba(25, 24, 23, 0.05);
+}
+
+body.owner-body .owner-header-bubble {
+  width: 44px;
+  height: 44px;
+  background: #FFFFFF;
+  border-radius: 50%;
+  border: 1.5px solid var(--fb-border);
+  box-shadow: 0 4px 12px rgba(25, 24, 23, 0.08);
+  padding: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+body.owner-body .owner-title {
+  font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif;
+  color: var(--fb-charcoal);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+body.owner-body .owner-sub {
+  color: var(--fb-ink-muted);
+}
+
+body.owner-body .owner-crown-chip {
+  background: var(--fb-charcoal);
+  color: var(--fb-amber);
+  border: 1px solid rgba(243, 179, 79, 0.45);
+  box-shadow: 0 2px 8px rgba(25, 24, 23, 0.14);
+}
+
+body.owner-body .owner-verified-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: #FFF6E6;
+  border: 1px solid #F3D19C;
+  color: #9A5513;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+body.owner-body .owner-live-status-chip {
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #047857;
+  font-weight: 700;
+}
+
+body.owner-body .owner-clock-badge {
+  background: #FFFFFF;
+  border: 1px solid #E5DCCB;
+  color: var(--fb-ink-muted);
+  font-weight: 700;
+}
+
+body.owner-body .btn-owner-menu-toggle {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1.5px solid var(--fb-border);
+  color: var(--fb-charcoal);
+  box-shadow: 0 2px 8px rgba(25, 24, 23, 0.05);
+}
+
+body.owner-body .btn-owner-menu-toggle:hover {
+  background: #FFFBF4;
+  border-color: var(--fb-coral);
+  color: var(--fb-coral);
+}
+
+body.owner-body .btn-owner-menu-toggle.active {
+  background: var(--fb-charcoal);
+  border-color: var(--fb-charcoal);
+  color: var(--fb-amber);
+}
+
+body.owner-body .owner-menu-dropdown {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid var(--fb-border);
+  border-radius: 22px;
+  box-shadow: 0 22px 48px rgba(25, 24, 23, 0.16);
+}
+
+body.owner-body .owner-menu-dropdown-header {
+  background: linear-gradient(135deg, #FAF7F1 0%, #FFF6E6 100%);
+  border-bottom: 1.5px solid var(--fb-border);
+}
+
+body.owner-body .owner-dropdown-item {
+  border-radius: 14px;
+  min-height: 52px;
+}
+
+body.owner-body .owner-dropdown-item:hover {
+  background: #FFFFFF;
+}
+
+/* 3. Period Filter Bar & Crisp Editorial Pills */
+body.owner-body .owner-filter-bar {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid var(--fb-border);
+  border-radius: 20px;
+  box-shadow: var(--fb-shadow-soft);
+}
+
+body.owner-body .period-pill {
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+  color: var(--fb-ink-muted);
+  border-radius: 9999px;
+  min-height: 40px;
+  font-weight: 700;
+}
+
+body.owner-body .period-pill:hover:not(.active) {
+  background: #FFFBF4;
+  border-color: var(--fb-coral);
+  color: var(--fb-charcoal);
+}
+
+body.owner-body .period-pill.active {
+  background: linear-gradient(135deg, #191817 0%, #2C221D 68%, #6D3425 100%);
+  color: var(--fb-ivory-elevated);
+  border-color: var(--fb-charcoal);
+  box-shadow: 0 6px 16px rgba(25, 24, 23, 0.18);
+}
+
+/* 3b. Period Filter Display & Mobile Period Readability */
+body.owner-body .filter-period-display {
+  background: #FFFFFF;
+  border: 1px solid #E5DCCB;
+  color: var(--fb-charcoal);
+  border-radius: 12px;
+}
+
+/* 4. FoodBliz Signature Floating Capsule Nav (Matches Rider Capsule) */
+body.owner-body .owner-floating-capsule {
+  background: rgba(250, 247, 241, 0.96);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1.5px solid var(--fb-border);
+  border-radius: 9999px;
+  padding: 5px 8px;
+  gap: 6px;
+  box-shadow:
+    0 20px 44px -14px rgba(25, 24, 23, 0.24),
+    0 4px 14px -4px rgba(25, 24, 23, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+body.owner-body .owner-nav-btn {
+  color: var(--fb-ink-muted);
+  border-radius: 9999px;
+  min-width: 78px;
+  min-height: 48px;
+  padding: 5px 14px;
+  gap: 2px;
+  transition: transform 0.16s ease, background 0.22s ease, color 0.22s ease, box-shadow 0.22s ease;
+}
+
+/* Flatten inner bubble inside active/inactive capsule pill to eliminate double circles */
+body.owner-body .owner-nav-btn .owner-icon-bubble,
+body.owner-body .owner-nav-btn:hover .owner-icon-bubble,
+body.owner-body .owner-nav-btn.active .owner-icon-bubble {
+  width: 24px;
+  height: 22px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  transform: none;
+  font-size: 0.98rem;
+}
+
+body.owner-body .owner-nav-btn:hover:not(.active) {
+  background: rgba(237, 229, 216, 0.8);
+  color: var(--fb-charcoal);
+}
+
+body.owner-body .owner-nav-btn:active {
+  transform: scale(0.95);
+}
+
+body.owner-body .owner-nav-btn.active {
+  background: linear-gradient(135deg, #191817 0%, #2C221D 68%, #6D3425 100%);
+  color: var(--fb-ivory-elevated);
+  box-shadow:
+    0 10px 20px -8px rgba(25, 24, 23, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+body.owner-body .owner-nav-btn.active .owner-icon-bubble,
+body.owner-body .owner-nav-btn.active .owner-icon-bubble i {
+  color: var(--fb-amber);
+  transform: scale(1.06);
+}
+
+body.owner-body .owner-nav-btn.active .owner-nav-label {
+  color: var(--fb-ivory-elevated);
+  font-weight: 800;
+}
+
+body.owner-body .owner-nav-badge {
+  top: -3px;
+  right: -9px;
+  min-width: 16px;
+  height: 16px;
+  font-size: 0.58rem;
+  padding: 0 4px;
+  border: 1.5px solid var(--fb-ivory-elevated);
+}
+
+body.owner-body .owner-nav-btn.active .owner-nav-badge {
+  border-color: #241D1A;
+}
+
+/* 5. Master Revenue Hero Card (Dark Obsidian to Terracotta Gradient) */
+body.owner-body .owner-revenue-hero-card::before {
+  display: none;
+}
+
+body.owner-body .owner-revenue-hero-card,
+body.owner-body .owner-revenue-hero-card.kpi-card.card-revenue {
+  background:
+    radial-gradient(280px 160px at 90% 8%, rgba(243, 179, 79, 0.24) 0%, transparent 72%),
+    linear-gradient(110deg, #191817 0%, #281E1A 42%, #9E3E29 84%, #D4583D 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 26px;
+  box-shadow: 0 18px 42px rgba(25, 24, 23, 0.22);
+  color: var(--fb-ivory-elevated);
+}
+
+body.owner-body .revenue-hero-eyebrow {
+  color: rgba(243, 179, 79, 0.94);
+  letter-spacing: 0.09em;
+}
+
+body.owner-body .hero-sales-number,
+body.owner-body .owner-revenue-hero-card .kpi-main-num,
+body.owner-body #kpi-total-revenue {
+  font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  font-weight: 700;
+  color: #FFFFFF;
+  letter-spacing: -0.025em;
+  text-shadow: none;
+}
+
+body.owner-body .hero-gold-bubble {
+  background: rgba(243, 179, 79, 0.18);
+  border: 1.5px solid rgba(243, 179, 79, 0.45);
+  color: var(--fb-amber);
+  box-shadow: none;
+}
+
+body.owner-body .owner-revenue-hero-card .kpi-tag.success {
+  background: rgba(52, 211, 153, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  color: #6EE7B7;
+}
+
+body.owner-body .revenue-meta-pill {
+  background: rgba(250, 247, 241, 0.12);
+  border: 1px solid rgba(250, 247, 241, 0.22);
+  color: var(--fb-ivory-elevated);
+  box-shadow: none;
+}
+
+body.owner-body .revenue-meta-pill .text-emerald {
+  color: #6EE7B7;
+}
+
+body.owner-body .revenue-meta-pill .text-blue {
+  color: var(--fb-amber);
+}
+
+body.owner-body .channel-tile,
+body.owner-body .channel-tile.card-cash,
+body.owner-body .channel-tile.card-online {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid rgba(250, 247, 241, 0.65);
+  border-radius: 18px;
+  color: var(--fb-charcoal);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.14);
+}
+
+body.owner-body .channel-tile.card-cash {
+  background: linear-gradient(180deg, #FAF7F1 0%, #FFF7EA 100%);
+}
+
+body.owner-body .channel-tile.card-online {
+  background: linear-gradient(180deg, #FAF7F1 0%, #EFFAF6 100%);
+}
+
+body.owner-body .channel-tile-tag {
+  color: var(--fb-ink-subtle);
+}
+
+body.owner-body .channel-tile .kpi-title {
+  color: var(--fb-ink);
+  font-weight: 800;
+}
+
+body.owner-body .channel-tile .channel-main-num.num-amber {
+  color: #9A4306;
+  font-weight: 700;
+}
+
+body.owner-body .channel-tile .channel-main-num.num-teal {
+  color: #06685C;
+  font-weight: 700;
+}
+
+body.owner-body .channel-sub-stats {
+  color: var(--fb-ink-muted);
+  font-weight: 600;
+}
+
+body.owner-body .channel-descriptor {
+  color: var(--fb-ink-subtle);
+}
+
+body.owner-body .amber-chip {
+  background: #FEF3C7;
+  color: #9A5513;
+  border: 1px solid #F3D19C;
+}
+
+body.owner-body .teal-chip {
+  background: #D1FAE5;
+  color: #065F46;
+  border: 1px solid #A7F3D0;
+}
+
+body.owner-body .owner-ratio-section.integrated {
+  background: rgba(25, 24, 23, 0.52);
+  border: 1px solid rgba(250, 247, 241, 0.16);
+  border-radius: 14px;
+  color: var(--fb-ivory-elevated);
+}
+
+body.owner-body .owner-ratio-section.integrated .ratio-title {
+  color: var(--fb-ivory-elevated);
+}
+
+body.owner-body .owner-ratio-section.integrated .legend-cash {
+  color: #FCD34D;
+}
+
+body.owner-body .owner-ratio-section.integrated .legend-online {
+  color: #6EE7B7;
+}
+
+body.owner-body .owner-ratio-section.integrated .ratio-bar-track {
+  background: rgba(250, 247, 241, 0.16);
+}
+
+/* 6. Operations Strip, Drawer Vault Card & Shared Section Surfaces */
+body.owner-body .owner-section,
+body.owner-body .owner-calendar-card,
+body.owner-body .report-detail-section {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid #E5DCCB;
+  border-radius: var(--fb-radius-card);
+  box-shadow: var(--fb-shadow-soft);
+}
+
+body.owner-body .section-title i {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: rgba(230, 107, 80, 0.12);
+  color: var(--fb-coral);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  flex-shrink: 0;
+}
+
+body.owner-body .owner-ops-grid .kpi-card,
+body.owner-body .owner-drawer-summary-card,
+body.owner-body .report-kpi-card,
+body.owner-body .payout-method-card,
+body.owner-body .active-model-summary-card,
+body.owner-body .calendar-selected-summary-card,
+body.owner-body .report-ratio-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E7DEC9;
+  border-radius: var(--fb-radius-card);
+  box-shadow: 0 6px 20px rgba(25, 24, 23, 0.05);
+}
+
+body.owner-body .owner-drawer-summary-card::before {
+  background: linear-gradient(90deg, var(--fb-coral), var(--fb-amber));
+}
+
+body.owner-body .owner-ops-grid .kpi-card:hover {
+  border-color: var(--fb-coral);
+  transform: translateY(-2px);
+  box-shadow: var(--fb-shadow-card);
+}
+
+body.owner-body .drawer-math-breakdown .math-col {
+  background: #FCF9F4;
+  border: 1.5px solid #EBE2D3;
+  border-radius: 18px;
+}
+
+body.owner-body .drawer-math-breakdown .math-col.highlight {
+  background: linear-gradient(135deg, #FFFFFF 0%, #ECFDF5 100%);
+  border-color: #A7F3D0;
+}
+
+body.owner-body .drawer-plain-english-note {
+  background: #FCF9F4;
+  border: 1px solid #EBE2D3;
+  color: var(--fb-ink);
+  border-radius: 14px;
+}
+
+body.owner-body .drawer-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+body.owner-body .btn-drawer-cash-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border-radius: 9999px;
+  background: #FFF6E6;
+  border: 1.5px solid #F3D19C;
+  color: #9A5513;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  min-height: 44px;
+  transition: transform 0.16s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+body.owner-body .btn-drawer-cash-link:hover {
+  background: #FDECC8;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(217, 130, 43, 0.16);
+}
+
+body.owner-body .btn-drawer-settle-link {
+  background: linear-gradient(135deg, #191817 0%, #2C221D 68%, #6D3425 100%);
+  color: var(--fb-ivory-elevated);
+  border-radius: 9999px;
+  min-height: 44px;
+  padding: 11px 18px;
+  border: none;
+  box-shadow: 0 6px 16px rgba(25, 24, 23, 0.16);
+}
+
+body.owner-body .btn-drawer-settle-link:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(25, 24, 23, 0.22);
+}
+
+/* 7. Search Input (Single Clean Frame), Filter Pills & View Toggle */
+body.owner-body .orders-search-wrap {
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+  border-radius: 14px;
+  min-height: 44px;
+  padding: 0 10px 0 36px;
+  display: flex;
+  align-items: center;
+  position: relative;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+body.owner-body .orders-search-wrap > i {
+  color: var(--fb-coral);
+  left: 13px;
+}
+
+body.owner-body .orders-search-wrap input {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 9px 6px 9px 0 !important;
+  flex: 1;
+  min-width: 0;
+  color: var(--fb-charcoal);
+}
+
+body.owner-body .orders-search-wrap:focus-within {
+  border-color: var(--fb-coral);
+  box-shadow: 0 0 0 3px var(--fb-coral-soft);
+}
+
+body.owner-body .btn-clear-search {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: var(--fb-cream);
+  color: var(--fb-charcoal);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 0.76rem;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+body.owner-body .btn-clear-search:hover {
+  background: var(--fb-coral);
+  color: #FFFFFF;
+}
+
+body.owner-body .order-filter-pill {
+  background: #FFFFFF;
+  border: 1.5px solid #E5DCCB;
+  color: var(--fb-ink-muted);
+  border-radius: 9999px;
+  min-height: 36px;
+  padding: 5px 12px;
+}
+
+body.owner-body .order-filter-pill:hover:not(.active) {
+  background: #FFFBF4;
+  border-color: var(--fb-coral);
+  color: var(--fb-charcoal);
+}
+
+body.owner-body .order-filter-pill.active {
+  background: linear-gradient(135deg, #191817 0%, #2C221D 68%, #6D3425 100%);
+  color: var(--fb-ivory-elevated);
+  border-color: var(--fb-charcoal);
+  box-shadow: 0 4px 12px rgba(25, 24, 23, 0.16);
+}
+
+body.owner-body .view-toggle-wrap {
+  background: #F1EAE0;
+  border: 1px solid #E5DCCB;
+  border-radius: 12px;
+}
+
+body.owner-body .btn-view-toggle.active {
+  background: #FFFFFF;
+  color: var(--fb-charcoal);
+  box-shadow: 0 2px 8px rgba(25, 24, 23, 0.08);
+}
+
+/* 8. Harmonized FoodBliz Tables, Cards, Order Badges, Avatars & Action Buttons */
+body.owner-body .owner-table-wrapper {
+  border: 1.5px solid #E5DCCB;
+  border-radius: 18px;
+  background: #FFFFFF;
+}
+
+body.owner-body .owner-table th {
+  background: #FCF9F4;
+  color: var(--fb-ink-muted);
+  border-bottom: 1.5px solid #E5DCCB;
+}
+
+body.owner-body .owner-table tr:hover td,
+body.owner-body .order-table-row:hover {
+  background-color: #FFFBF4 !important;
+}
+
+body.owner-body .order-card-mobile,
+body.owner-body .rider-card-mobile,
+body.owner-body .rider-cash-card,
+body.owner-body .payout-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E7DEC9;
+  border-radius: 20px;
+  box-shadow: 0 6px 18px rgba(25, 24, 23, 0.05);
+}
+
+body.owner-body .oc-customer,
+body.owner-body .oc-items,
+body.owner-body .rc-settle-box,
+body.owner-body .rc-metrics-grid,
+body.owner-body .rc-stats-grid {
+  background: #FCF9F4;
+  border: 1px solid #EFE6D5;
+  border-radius: 14px;
+}
+
+body.owner-body .oc-items .order-item-chip {
+  background: #FFFFFF;
+  border: 1px solid #EAE1D0;
+  color: var(--fb-charcoal);
+  border-radius: 8px;
+}
+
+body.owner-body .order-item-chip .item-qty {
+  color: var(--fb-coral-hover);
+}
+
+body.owner-body .order-id-badge {
+  background: var(--fb-charcoal);
+  color: var(--fb-amber);
+  border: none;
+  border-radius: 8px;
+  font-weight: 800;
+}
+
+body.owner-body .status-badge.ready,
+body.owner-body .status-badge.ready_for_pickup {
+  background: #FFF4D6;
+  color: #B45309;
+  border: 1px solid #F7D388;
+}
+
+body.owner-body .status-badge.on_the_way {
+  background: #FFF0EC;
+  color: #C2410C;
+  border: 1px solid #F9C6B8;
+}
+
+body.owner-body .status-badge.cooking {
+  background: #FEF3C7;
+  color: #9A5513;
+  border: 1px solid #F3D19C;
+}
+
+body.owner-body .status-badge.accepted,
+body.owner-body .status-badge.pending {
+  background: #EEF2FF;
+  color: #3730A3;
+  border: 1px solid #C7D2FE;
+}
+
+body.owner-body .status-badge.delivered {
+  background: #ECFDF5;
+  color: #047857;
+  border: 1px solid #A7F3D0;
+}
+
+body.owner-body .oc-phone-link,
+body.owner-body .order-phone-link,
+body.owner-body .rider-phone-link {
+  color: var(--fb-coral-hover);
+  font-weight: 700;
+}
+
+body.owner-body .oc-dist-chip {
+  background: #FFF6E6;
+  color: #9A5513;
+  border: 1px solid #F3D19C;
+  border-radius: 6px;
+}
+
+body.owner-body .btn-view-receipt {
+  background: linear-gradient(135deg, var(--fb-coral) 0%, var(--fb-coral-hover) 100%);
+  border: none;
+  color: #FFFFFF;
+  border-radius: 10px;
+  padding: 6px 13px;
+  box-shadow: 0 4px 12px rgba(230, 107, 80, 0.25);
+}
+
+body.owner-body .btn-view-receipt:hover {
+  background: linear-gradient(135deg, var(--fb-coral-hover) 0%, #B84229 100%);
+}
+
+body.owner-body .rider-avatar-bubble {
+  background: linear-gradient(135deg, #281E1A 0%, #9E3E29 68%, #E66B50 100%);
+  color: var(--fb-ivory-elevated);
+  border: 1.5px solid rgba(243, 179, 79, 0.35);
+  box-shadow: 0 3px 10px rgba(25, 24, 23, 0.14);
+}
+
+body.owner-body .rc-call-btn {
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #047857;
+}
+
+body.owner-body .rc-call-btn:hover {
+  background: #D1FAE5;
+}
+
+body.owner-body .btn-mark-cash-taken:not(:disabled) {
+  background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+  color: #FFFFFF;
+  border: none;
+  box-shadow: 0 3px 10px rgba(5, 150, 105, 0.24);
+}
+
+body.owner-body .btn-mark-cash-taken:disabled {
+  background: var(--fb-cream);
+  color: #047857;
+  border: 1px solid #D8E2DC;
+  opacity: 0.9 !important;
+}
+
+body.owner-body .btn-mark-payout-paid:not(:disabled) {
+  background: linear-gradient(135deg, #191817 0%, #3A2620 100%);
+  color: var(--fb-ivory-elevated);
+  border: none;
+  box-shadow: 0 3px 10px rgba(25, 24, 23, 0.2);
+}
+
+body.owner-body .btn-mark-payout-paid:disabled {
+  background: var(--fb-cream);
+  color: var(--fb-ink-muted);
+  border: 1px solid var(--fb-border);
+  opacity: 0.9 !important;
+}
+
+body.owner-body .btn-payout-upi:not(:disabled) {
+  background: linear-gradient(135deg, var(--fb-coral) 0%, var(--fb-coral-hover) 100%);
+  color: #FFFFFF;
+  border: none;
+  box-shadow: 0 3px 10px rgba(230, 107, 80, 0.28);
+}
+
+body.owner-body .btn-owner-add-rider {
+  background: linear-gradient(135deg, var(--fb-coral) 0%, var(--fb-coral-hover) 100%);
+  color: #FFFFFF;
+  border: none;
+  border-radius: 9999px;
+  min-height: 42px;
+  padding: 10px 18px;
+  box-shadow: 0 6px 16px rgba(230, 107, 80, 0.25);
+}
+
+/* 8b. Ultra-Compact Collapsible Rider Cash & Payout Strips */
+body.owner-body #cash-cards-container,
+body.owner-body #payout-cards-container {
+  gap: 8px;
+}
+
+body.owner-body .owner-collapsible-card {
+  padding: 7px 10px;
+  border-radius: 14px;
+  gap: 0;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+body.owner-body .owner-collapsible-card .oc-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body.owner-body .oc-compact-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+body.owner-body .oc-compact-profile .rider-avatar-bubble {
+  width: 26px;
+  height: 26px;
+  font-size: 0.72rem;
+  flex-shrink: 0;
+}
+
+body.owner-body .oc-compact-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+body.owner-body .oc-compact-meta .rc-name {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 800;
+  line-height: 1.22;
+  color: var(--fb-charcoal);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+  word-break: break-word;
+}
+
+body.owner-body .oc-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+body.owner-body .oc-inline-amt {
+  font-family: 'Inter', 'Plus Jakarta Sans', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  line-height: 1.15;
+}
+
+body.owner-body .oc-inline-amt.has-due {
+  background: #FEF3C7;
+  color: #9A5513;
+  border: 1px solid #F3D19C;
+}
+
+body.owner-body .oc-inline-amt.has-payout-due {
+  background: #F3E8FF;
+  color: #6D28D9;
+  border: 1px solid #DDD6FE;
+}
+
+body.owner-body .oc-inline-amt.is-clear {
+  background: var(--fb-cream);
+  color: var(--fb-ink-muted);
+  border: 1px solid var(--fb-border);
+}
+
+body.owner-body .oc-quick-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #ECE3D3;
+}
+
+body.owner-body .oc-quick-cta-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+
+body.owner-body .oc-mini-call {
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  gap: 4px;
+  line-height: 1;
+}
+
+body.owner-body .oc-no-phone {
+  font-size: 0.7rem;
+  color: var(--fb-ink-subtle);
+  font-weight: 600;
+}
+
+body.owner-body .oc-payout-cta-pair {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+body.owner-body .oc-quick-cta-right .btn-mark-cash-taken,
+body.owner-body .oc-quick-cta-right .btn-mark-payout-paid,
+body.owner-body .oc-quick-cta-right .btn-payout-upi {
+  min-height: 26px;
+  padding: 3px 9px;
+  font-size: 0.71rem;
+  border-radius: 8px;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+body.owner-body .btn-card-expand-toggle {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--fb-cream);
+  border: 1px solid var(--fb-border);
+  color: var(--fb-ink-muted);
+  font-size: 0.65rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, background 0.15s ease, color 0.15s ease;
+}
+
+body.owner-body .owner-collapsible-card.is-expanded .btn-card-expand-toggle {
+  background: var(--fb-charcoal);
+  border-color: var(--fb-charcoal);
+  color: var(--fb-amber);
+}
+
+body.owner-body .owner-collapsible-card.is-expanded .btn-card-expand-toggle i {
+  transform: rotate(180deg);
+}
+
+body.owner-body .oc-collapsible-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--fb-border);
+}
+
+body.owner-body .oc-collapsible-body[hidden] {
+  display: none !important;
+}
+
+body.owner-body .oc-details-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.owner-body .oc-upi-chip {
+  font-size: 0.72rem;
+  color: #1D4ED8;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+body.owner-body .oc-details-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: 0.76rem;
+  color: var(--fb-ink-muted);
+  font-weight: 600;
+}
+
+/* 9. Polished Modals & Mobile Bottom-Sheet Ergonomics */
+body.owner-body .owner-modal-card {
+  background: var(--fb-ivory-elevated);
+  border: 1.5px solid var(--fb-border);
+  border-radius: 24px;
+  box-shadow: 0 24px 60px rgba(25, 24, 23, 0.24);
+}
+
+body.owner-body .owner-modal-header {
+  background: linear-gradient(135deg, #EDE5D8 0%, #FAF7F1 100%);
+  border-bottom: 1.5px solid var(--fb-border);
+}
+
+body.owner-body .btn-close-modal {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--fb-cream);
+  border: 1px solid var(--fb-border);
+  color: var(--fb-charcoal);
+}
+
+body.owner-body .owner-footer {
+  border-top: 1.5px solid var(--fb-border);
+  color: var(--fb-ink-muted);
+}
+
+@media (max-width: 992px) {
+  body.owner-body .owner-floating-bar {
+    top: auto;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    width: calc(100vw - 16px);
+    max-width: 540px;
+  }
+
+  body.owner-body .owner-floating-capsule {
+    width: 100%;
+    max-width: 100%;
+    height: 62px;
+    padding: 4px 5px;
+    gap: 2px;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+
+  body.owner-body .owner-nav-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 52px;
+    min-height: 52px;
+    padding: 4px 2px;
+    border-radius: 9999px;
+    gap: 2px;
+  }
+
+  body.owner-body .owner-nav-label {
+    font-size: 0.64rem;
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+  }
+}
+
+@media (max-width: 640px) {
+  body.owner-body .filter-pills-row {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 6px;
+  }
+
+  body.owner-body .period-pill {
+    padding: 6px 11px;
+    font-size: 0.74rem;
+    min-height: 36px;
+  }
+
+  body.owner-body .revenue-channels-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  body.owner-body .drawer-footer-actions {
+    width: 100%;
+  }
+
+  body.owner-body .btn-drawer-cash-link,
+  body.owner-body .btn-drawer-settle-link {
+    width: 100%;
+    justify-content: center;
+  }
+
+  body.owner-body .owner-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  body.owner-body .owner-modal-card {
+    width: 100%;
+    max-width: 100%;
+    max-height: 92vh;
+    border-radius: 26px 26px 0 0;
+    border-bottom: none;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.owner-body *,
+  body.owner-body *::before,
+  body.owner-body *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  body.owner-body,
+  body.owner-body .owner-revenue-hero-card,
+  body.owner-body .owner-drawer-summary-card,
+  body.owner-body .owner-ops-grid .kpi-card,
+  body.owner-body .owner-section,
+  body.owner-body .channel-tile,
+  body.owner-body .drawer-math-breakdown .math-col {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    border-color: #CCCCCC !important;
+    box-shadow: none !important;
+  }
+
+  body.owner-body .hero-sales-number,
+  body.owner-body .revenue-hero-eyebrow,
+  body.owner-body .drawer-headline-amount {
+    color: #000000 !important;
+    text-shadow: none !important;
+  }
 }
 

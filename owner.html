@@ -10,7 +10,7 @@
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
   <!-- FontAwesome -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
@@ -23,7 +23,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon-owner-192.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-owner-apple-touch.png">
   <link rel="apple-touch-icon" href="/icon-owner-192.png">
-  <meta name="theme-color" content="#0B0F17">
+  <meta name="theme-color" content="#F5F0E7">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -112,7 +112,7 @@
     <header class="owner-header">
       <div class="owner-header-main">
         <div class="owner-brand">
-          <div class="logo-icon-bubble owner-header-bubble" style="width: 44px; height: 44px; background: #FFF; border-radius: 50%; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.25); padding: 2px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+          <div class="logo-icon-bubble owner-header-bubble">
             <img src="/owner-logo.png" alt="Savera Paradise Owner" class="brand-logo-img" width="40" height="40" loading="eager" decoding="async" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
           </div>
           <div class="owner-brand-text">
@@ -182,32 +182,7 @@
                 </div>
               </button>
 
-              <!-- 6. Download Latest Kitchen APK -->
-              <button type="button" class="owner-dropdown-item" id="btn-owner-download-kitchen-apk" role="menuitem" title="Download latest Kitchen Admin Android APK">
-                <div class="odi-icon odi-orange"><i class="fa-solid fa-download"></i></div>
-                <div class="odi-text">
-                  <span class="odi-title">Download Kitchen APK</span>
-                  <span class="odi-desc">Get latest Kitchen Admin app</span>
-                </div>
-              </button>
-
-              <!-- 6b. Download Latest Rider APK -->
-              <a href="/apk/Savera-Paradise-Rider.apk" download="Savera-Paradise-Rider.apk" class="owner-dropdown-item" id="btn-owner-download-rider-apk" role="menuitem" title="Download latest Rider Delivery Android APK" style="text-decoration:none; color:inherit;">
-                <div class="odi-icon odi-cyan"><i class="fa-solid fa-motorcycle"></i></div>
-                <div class="odi-text">
-                  <span class="odi-title">Download Rider APK</span>
-                  <span class="odi-desc">Get latest Rider delivery app</span>
-                </div>
-              </a>
-
-              <!-- 6c. Download Latest Owner APK -->
-              <a href="/apk/Savera-Paradise-Owner.apk" download="Savera-Paradise-Owner.apk" class="owner-dropdown-item" id="btn-owner-download-owner-apk" role="menuitem" title="Download latest Executive Owner Android APK" style="text-decoration:none; color:inherit;">
-                <div class="odi-icon odi-amber"><i class="fa-solid fa-crown"></i></div>
-                <div class="odi-text">
-                  <span class="odi-title">Download Owner APK</span>
-                  <span class="odi-desc">Get latest Executive Owner app</span>
-                </div>
-              </a>
+              <!-- 5. Lock Dashboard -->
 
               <div class="owner-dropdown-divider"></div>
 
@@ -225,7 +200,7 @@
       </div>
 
       <div class="owner-header-sub">
-        <div class="owner-verified-chip" style="display:inline-flex; align-items:center; gap:6px; padding:5px 12px; border-radius:9999px; background:#FEF3C7; border:1px solid #FDE68A; color:#B45309; font-size:0.75rem; font-weight:700;">
+        <div class="owner-verified-chip">
           <i class="fa-solid fa-shield-halved"></i> RESTAURANT OWNER
         </div>
 
@@ -585,9 +560,14 @@
             <i class="fa-solid fa-circle-info"></i>
             <span><strong>How Balance Flow Works:</strong> Total inflow combines <strong>100% of COD food cash</strong> deposited into your counter drawer and <strong>Online &amp; UPI payments</strong> credited to your bank. Riders do NOT deduct money from food orders — their delivery earnings are subtracted as outflow and paid separately in the <strong>Payouts</strong> tab.</span>
           </div>
-          <button type="button" class="btn-drawer-settle-link" onclick="document.getElementById('owner-nav-payouts').click()">
-            <i class="fa-solid fa-money-bill-transfer"></i> Settle Shift Payouts <i class="fa-solid fa-chevron-right"></i>
-          </button>
+          <div class="drawer-footer-actions">
+            <button type="button" class="btn-drawer-cash-link" onclick="document.getElementById('owner-nav-cash')?.click()">
+              <i class="fa-solid fa-hand-holding-dollar"></i> Collect Cash Handovers
+            </button>
+            <button type="button" class="btn-drawer-settle-link" onclick="document.getElementById('owner-nav-payouts')?.click()">
+              <i class="fa-solid fa-money-bill-transfer"></i> Settle Shift Payouts <i class="fa-solid fa-chevron-right"></i>
+            </button>
+          </div>
         </div>
       </section>
       </div><!-- End #view-overview -->
@@ -606,8 +586,11 @@
 
             <!-- Full/Flexible Search Bar -->
             <div class="search-input-wrap orders-search-wrap">
-              <i class="fa-solid fa-magnifying-glass"></i>
-              <input type="text" id="order-search-input" placeholder="Search order ID, customer, phone, rider, address...">
+              <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+              <input type="text" id="order-search-input" aria-label="Search orders by ID, customer, phone, rider, or address" placeholder="Search order ID, customer, phone, rider, address...">
+              <button type="button" id="btn-clear-order-search" class="btn-clear-search" aria-label="Clear search" title="Clear search" style="display: none;">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
             </div>
           </div>
 
@@ -1138,9 +1121,6 @@
               <p class="section-sub">Manage your delivery team, set vehicle types, and view secret 4-digit PINs they use to log in.</p>
             </div>
             <div class="section-badge-info">
-              <a href="/rider-qr" target="_blank" rel="noopener noreferrer" class="btn-owner-rider-qr" id="btn-owner-rider-qr" title="Open Printable Permanent Rider APK Download QR">
-                <i class="fa-solid fa-qrcode"></i> Rider App QR
-              </a>
               <button type="button" class="btn-owner-add-rider" id="btn-owner-add-rider" title="Onboard New Delivery Boy">
                 <i class="fa-solid fa-user-plus"></i> Add Delivery Boy
               </button>
@@ -1757,43 +1737,6 @@
           </button>
         </div>
       </form>
-    </div>
-  </div>
-
-  <!-- ============================================================== -->
-  <!-- KITCHEN APK DOWNLOAD / SHARE MODAL (Fallback for In-App WebView)-->
-  <!-- ============================================================== -->
-  <div class="owner-modal-backdrop" id="owner-kitchen-apk-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-kitchen-apk-title">
-    <div class="owner-modal-card" style="max-width: 420px;">
-      <div class="owner-modal-header">
-        <div class="modal-header-brand">
-          <i class="fa-solid fa-kitchen-set" style="color: #EA580C;"></i>
-          <div>
-            <h3 class="modal-order-id" id="owner-kitchen-apk-title" style="font-family: inherit; font-size: 1.05rem; color: var(--owner-text, #0F172A);">Kitchen Admin APK (Latest)</h3>
-            <span class="modal-order-time">Permanent link — always installs newest build</span>
-          </div>
-        </div>
-        <button type="button" class="btn-close-modal" id="btn-close-kitchen-apk-modal" aria-label="Close modal">&times;</button>
-      </div>
-
-      <div class="owner-modal-body kitchen-apk-modal-body">
-        <p class="kitchen-apk-desc">Scan this permanent QR from your kitchen phone/tablet, or tap below to send or copy the direct APK link.</p>
-        <div class="kitchen-apk-qr-box">
-          <img src="/savera-kitchen-apk-qr.svg" alt="Permanent QR Code to Download Savera Kitchen Admin APK" width="180" height="180" />
-        </div>
-        <div class="kitchen-apk-url-pill">https://saveraparadise.foodbliz.in/apk/Savera-Kitchen-Admin.apk</div>
-        <div class="kitchen-apk-actions">
-          <a href="https://saveraparadise.foodbliz.in/apk/Savera-Kitchen-Admin.apk" download="Savera-Kitchen-Admin.apk" target="_blank" rel="noopener noreferrer" class="btn-kitchen-apk-primary" id="btn-kitchen-apk-direct">
-            <i class="fa-solid fa-download"></i> Download APK
-          </a>
-          <a href="https://wa.me/?text=Download%20latest%20Savera%20Kitchen%20Admin%20APK%3A%20https%3A%2F%2Fsaveraparadise.foodbliz.in%2Fapk%2FSavera-Kitchen-Admin.apk" target="_blank" rel="noopener noreferrer" class="btn-kitchen-apk-whatsapp" id="btn-kitchen-apk-whatsapp">
-            <i class="fa-brands fa-whatsapp"></i> Send via WhatsApp
-          </a>
-          <button type="button" class="btn-kitchen-apk-copy" id="btn-kitchen-apk-copy">
-            <i class="fa-regular fa-copy"></i> Copy Permanent Link
-          </button>
-        </div>
-      </div>
     </div>
   </div>
 
