@@ -7332,7 +7332,14 @@ body.owner-body .payout-card {
   box-shadow: 0 6px 18px rgba(25, 24, 23, 0.05);
 }
 
-body.owner-body .oc-customer,
+body.owner-body .oc-customer {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+
 body.owner-body .oc-items,
 body.owner-body .rc-settle-box,
 body.owner-body .rc-metrics-grid,

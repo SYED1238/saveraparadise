@@ -255,4 +255,13 @@ test.describe('OWNER NAVIGATION BAR & SETTLEMENTS INTEGRATION SUITE', () => {
     assert.ok(css.includes('.status-pills-row'), 'owner.css must style .status-pills-row');
     assert.ok(css.includes('scrollbar-width: none'), 'owner.css must hide scrollbar for clean touch swipe');
   });
+
+  test('11. Customer Name & Address Card Clean Surface: .oc-customer remains transparent without shaded background or border box', () => {
+    const css = fs.readFileSync(path.join(rootDir, 'owner.css'), 'utf-8');
+    assert.match(
+      css,
+      /body\.owner-body\s+\.oc-customer\s*\{[\s\S]*?background:\s*transparent;[\s\S]*?border:\s*none;/,
+      'owner.css must keep .oc-customer transparent without a shaded box over customer name and address'
+    );
+  });
 });
