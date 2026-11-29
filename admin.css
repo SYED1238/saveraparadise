@@ -1244,21 +1244,27 @@
    ========================================================================== */
 .orders-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(7, minmax(0, 128px));
+  gap: 8px;
   margin-bottom: 14px;
 }
 
 .kpi-card {
-  background: #FFFFFF;
-  border: 1.5px solid #E2E8F0;
-  border-radius: 16px;
-  padding: 12px 14px;
+  width: 100%;
+  background: #FAF7F1;
+  border: 1px solid #DFD5C5;
+  border-radius: 14px;
+  padding: 12px 12px;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  font-family: inherit;
+  color: #191817;
+  box-shadow: none;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
   cursor: pointer;
   user-select: none;
   min-width: 0;
@@ -1266,8 +1272,7 @@
 }
 
 .kpi-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.06);
+  background: #EDE5D8;
 }
 
 .kpi-card:active {
@@ -1275,21 +1280,27 @@
 }
 
 .kpi-card.active {
-  border: 2px solid #EA580C !important;
-  box-shadow: 0 4px 14px rgba(234, 88, 12, 0.12) !important;
+  background: #191817;
+  border-color: #191817;
+  color: #FAF7F1;
+  box-shadow: 0 1px 3px rgba(25, 24, 23, 0.14);
 }
 
-.kpi-card.active .kpi-value {
-  color: #EA580C !important;
+.kpi-card.active:hover {
+  background: #191817;
+}
+
+.kpi-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .kpi-icon {
-  font-size: 1.35rem;
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  background: #F8FAFB;
-  display: flex;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
@@ -1302,72 +1313,34 @@
 }
 
 .kpi-label {
-  font-size: 0.68rem;
+  display: block;
+  width: 100%;
+  font-size: 10px;
   font-weight: 700;
-  color: #64748B;
+  color: #5C544D;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
-  margin-bottom: 2px;
-  line-height: 1.15;
-  white-space: normal;
-  word-break: break-word;
+  letter-spacing: 0.05em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi-card.active .kpi-label {
+  color: #F3B34F;
 }
 
 .kpi-value {
-  font-family: var(--font-display, 'Outfit', sans-serif);
-  font-size: 1.55rem;
+  font-family: var(--font-display, 'Plus Jakarta Sans', 'Outfit', sans-serif);
+  font-size: 16px;
   font-weight: 800;
-  color: #0F172A;
-  line-height: 1;
+  color: #191817;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Card-specific status colors matching reference */
-.kpi-card.accepted .kpi-icon {
-  background: #ECFDF5;
-}
-
-.kpi-card.in-kitchen .kpi-icon {
-  background: #FFF7ED;
-}
-
-.kpi-card.ready .kpi-icon {
-  background: #EFF6FF;
-}
-
-.kpi-card.ready .kpi-value {
-  color: #2563EB;
-}
-
-.kpi-card.on-way .kpi-icon {
-  background: #FDF2F8;
-}
-
-.kpi-card.delivered .kpi-icon {
-  background: #FAF5FF;
-}
-
-.kpi-card.undelivered {
-  border-left: 3.5px solid #F97316;
-}
-
-.kpi-card.undelivered .kpi-icon {
-  background: #FFEDD5;
-}
-
-.kpi-card.undelivered .kpi-value {
-  color: #EA580C;
-}
-
-.kpi-card.cancelled {
-  border-left: 3.5px solid #DC2626;
-}
-
-.kpi-card.cancelled .kpi-icon {
-  background: #FEE2E2;
-}
-
-.kpi-card.cancelled .kpi-value {
-  color: #DC2626;
+.kpi-card.active .kpi-value {
+  color: #FAF7F1;
 }
 
 /* Store Revenue & All Orders Overview Card (Full Width) */
@@ -1694,22 +1667,6 @@
   background: #FEE2E2;
   color: #DC2626;
   border: 1px solid #FECACA;
-}
-
-.kpi-card.undelivered {
-  border-left: 3.5px solid #F97316;
-}
-
-.kpi-card.undelivered .kpi-icon {
-  background: #FFEDD5;
-}
-
-.kpi-card.undelivered .kpi-value {
-  color: #EA580C;
-}
-
-.kpi-card.cancelled {
-  border-left: 4px solid #DC2626;
 }
 
 .status-cancelled .status-pulse-dot {
@@ -3869,45 +3826,11 @@ label.btn-file-upload i {
     font-size: 0.9rem;
   }
 
-  /* Live Orders KPI Grid (Tablet View: all 6 cards in one single row) */
+  /* Live Orders KPI Grid (Tablet View: 4 columns) */
   .orders-kpi-grid {
-    grid-template-columns: repeat(6, 1fr) !important;
-    gap: 8px !important;
-    margin-bottom: 12px !important;
-  }
-
-  .kpi-card {
-    padding: 10px 6px !important;
-    border-radius: 14px !important;
-    gap: 6px !important;
-    min-width: 0 !important;
-  }
-
-  .kpi-icon {
-    font-size: 1.1rem !important;
-    width: 32px !important;
-    height: 32px !important;
-    border-radius: 8px !important;
-    flex-shrink: 0 !important;
-  }
-
-  .kpi-data {
-    min-width: 0 !important;
-    overflow: hidden !important;
-  }
-
-  .kpi-label {
-    font-size: 0.58rem !important;
-    letter-spacing: 0.01em !important;
-    margin-bottom: 2px !important;
-    line-height: 1.1 !important;
-    white-space: normal !important;
-    word-break: break-word !important;
-  }
-
-  .kpi-value {
-    font-size: 1.25rem !important;
-    line-height: 1 !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
   }
 
   .revenue-overview-card {
@@ -4285,99 +4208,27 @@ label.btn-file-upload i {
     width: 18px;
     height: 18px;
   }
+}
 
-  /* Samsung One UI Toast Notification positioning */
-  .toast-container {
-    top: max(12px, env(safe-area-inset-top, 12px)) !important;
-    bottom: auto !important;
-    left: 50% !important;
-    transform: translateX(-50%) !important;
-    width: calc(100vw - 24px) !important;
-    max-width: 440px !important;
-    align-items: center;
+/* ==========================================================================
+   Live Orders KPI Grid - Tablet (640px - 1023px) - 4 Columns
+   ========================================================================== */
+@media (min-width: 640px) and (max-width: 1023px) {
+  .orders-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
   }
 }
 
 /* ==========================================================================
-   Live Orders KPI Grid - Tablet (641px - 1024px) - All 6 Cards in 1 Row
+   Live Orders KPI Grid - Mobile Phones (<= 639px) - 2 Columns
    ========================================================================== */
-@media (min-width: 641px) and (max-width: 1024px) {
+@media (max-width: 639px) {
   .orders-kpi-grid {
-    grid-template-columns: repeat(6, 1fr) !important;
-    gap: 8px !important;
-    margin-bottom: 12px !important;
-  }
-
-  .kpi-card {
-    padding: 10px 6px !important;
-    border-radius: 14px !important;
-    gap: 6px !important;
-    min-width: 0 !important;
-  }
-
-  .kpi-icon {
-    font-size: 1.1rem !important;
-    width: 32px !important;
-    height: 32px !important;
-    border-radius: 8px !important;
-    flex-shrink: 0 !important;
-  }
-
-  .kpi-data {
-    min-width: 0 !important;
-    overflow: hidden !important;
-  }
-
-  .kpi-label {
-    font-size: 0.58rem !important;
-    letter-spacing: 0.01em !important;
-    margin-bottom: 2px !important;
-    line-height: 1.1 !important;
-    white-space: normal !important;
-    word-break: break-word !important;
-  }
-
-  .kpi-value {
-    font-size: 1.25rem !important;
-    line-height: 1 !important;
-  }
-}
-
-/* ==========================================================================
-   Live Orders KPI Grid - Mobile Phones (<= 640px) - 3 Columns (2 Rows of 3)
-   ========================================================================== */
-@media (max-width: 640px) {
-  .orders-kpi-grid {
-    grid-template-columns: repeat(3, 1fr) !important;
-    gap: 8px !important;
-    margin-bottom: 12px !important;
-  }
-
-  .kpi-card {
-    padding: 10px 8px !important;
-    border-radius: 14px !important;
-    gap: 8px !important;
-  }
-
-  .kpi-icon {
-    font-size: 1.15rem !important;
-    width: 34px !important;
-    height: 34px !important;
-    border-radius: 10px !important;
-    flex-shrink: 0 !important;
-  }
-
-  .kpi-label {
-    font-size: 0.6rem !important;
-    letter-spacing: 0.02em !important;
-    margin-bottom: 2px !important;
-    line-height: 1.15 !important;
-    white-space: normal !important;
-    word-break: break-word !important;
-  }
-
-  .kpi-value {
-    font-size: 1.25rem !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
   }
 }
 
@@ -8505,26 +8356,40 @@ body.admin-body .admin-view-sub {
 }
 
 body.admin-body .orders-kpi-grid .kpi-card {
-  background: #FFFFFF;
-  border: 1.5px solid #E7DEC9;
-  border-radius: 18px;
-  box-shadow: 0 4px 14px rgba(25, 24, 23, 0.04);
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  background: #FAF7F1;
+  border: 1px solid #DFD5C5;
+  border-radius: 14px;
+  color: #191817;
+  box-shadow: none;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
 }
 
 body.admin-body .orders-kpi-grid .kpi-card:hover {
-  border-color: var(--fb-coral);
-  transform: translateY(-2px);
+  background: #EDE5D8;
+  border-color: #DFD5C5;
 }
 
 body.admin-body .orders-kpi-grid .kpi-card.active {
-  background: linear-gradient(135deg, #FFFFFF 0%, #FFF6EE 100%);
-  border: 2px solid var(--fb-coral) !important;
-  box-shadow: 0 8px 20px rgba(230, 107, 80, 0.16) !important;
+  background: #191817;
+  border: 1px solid #191817 !important;
+  color: #FAF7F1;
+  box-shadow: 0 1px 3px rgba(25, 24, 23, 0.14) !important;
+}
+
+body.admin-body .orders-kpi-grid .kpi-card.active:hover {
+  background: #191817;
+}
+
+body.admin-body .orders-kpi-grid .kpi-card.active .kpi-label {
+  color: #F3B34F;
+}
+
+body.admin-body .orders-kpi-grid .kpi-card.active .kpi-value {
+  color: #FAF7F1;
 }
 
 body.admin-body .orders-kpi-grid .kpi-value {
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: -0.02em;
 }
 
@@ -9453,6 +9318,103 @@ body.admin-body .admin-pagination-page-label {
   font-variant-numeric: tabular-nums;
   color: var(--fb-charcoal);
   padding: 0 6px;
+}
+
+/* FoodBliz Kitchen Bottom Toast (replaces Samsung top popup in Kitchen only) */
+body.admin-body #toast-container.kitchen-toast-container {
+  position: fixed !important;
+  top: auto !important;
+  bottom: 20px !important;
+  right: 20px !important;
+  left: auto !important;
+  transform: none !important;
+  width: auto !important;
+  max-width: min(384px, calc(100vw - 40px)) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+  z-index: 999999 !important;
+  pointer-events: none !important;
+}
+
+body.admin-body .kitchen-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 100%;
+  background: #191817;
+  color: #FAF7F1;
+  border: 1px solid rgba(243, 179, 79, 0.42);
+  border-radius: 16px;
+  padding: 11px 14px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow: 0 18px 36px -8px rgba(25, 24, 23, 0.36);
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+body.admin-body .kitchen-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+body.admin-body .kitchen-toast.kitchen-toast-error {
+  border-color: rgba(248, 113, 113, 0.65);
+}
+
+body.admin-body .kitchen-toast.kitchen-toast-success {
+  border-color: rgba(52, 211, 153, 0.5);
+}
+
+body.admin-body .kitchen-toast-msg {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+body.admin-body .kitchen-toast-close {
+  background: rgba(255, 255, 255, 0.1);
+  border: none;
+  color: rgba(250, 247, 241, 0.78);
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 1;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+body.admin-body .kitchen-toast-close:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #FFFFFF;
+}
+
+@media (max-width: 1023px) {
+  body.admin-body #toast-container.kitchen-toast-container {
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px)) !important;
+    left: 50% !important;
+    right: auto !important;
+    transform: translateX(-50%) !important;
+    width: calc(100vw - 28px) !important;
+    max-width: 420px !important;
+    align-items: center !important;
+  }
+
+  body.admin-body .kitchen-toast {
+    width: 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

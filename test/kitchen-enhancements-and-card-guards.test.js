@@ -216,4 +216,32 @@ describe('KITCHEN ENHANCEMENTS, TERMINAL CARD GUARDS & UI POLISH', () => {
       'admin.js must define syncAlarmBannerFields helper for bag code, customer, total, items, and queue count'
     );
   });
+
+  it('8. Orders KPI row uses FoodBliz 7-tile compact layout with charcoal active state and amber label', () => {
+    assert.match(
+      adminCss,
+      /\.orders-kpi-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(7,\s*minmax\(0,\s*128px\)\);/,
+      'admin.css must render all 7 status KPI tiles as compact boxes in one desktop row'
+    );
+    assert.match(
+      adminCss,
+      /body\.admin-body\s+\.orders-kpi-grid\s+\.kpi-card\.active\s*\{[\s\S]*?background:\s*#191817;/,
+      'admin.css must style active KPI tile in #191817 charcoal'
+    );
+    assert.match(
+      adminCss,
+      /body\.admin-body\s+\.orders-kpi-grid\s+\.kpi-card\.active\s+\.kpi-label\s*\{[\s\S]*?color:\s*#F3B34F;/,
+      'admin.css must style active KPI label in #F3B34F amber'
+    );
+  });
+
+  it('9. Kitchen portal replaces Samsung top popup toast with bottom FoodBliz toast without affecting other portals', () => {
+    assert.ok(!adminJs.includes('showSamsungToast'), 'admin.js must not invoke showSamsungToast');
+    assert.ok(adminHtml.includes('kitchen-toast-container'), 'admin.html must tag #toast-container with kitchen-toast-container');
+    assert.match(
+      adminCss,
+      /body\.admin-body\s+#toast-container\.kitchen-toast-container\s*\{[\s\S]*?bottom:\s*20px\s*!important;[\s\S]*?right:\s*20px\s*!important;/,
+      'admin.css must position Kitchen toast at bottom-right so it never covers the top alarm banner'
+    );
+  });
 });

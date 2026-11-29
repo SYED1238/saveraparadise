@@ -16,7 +16,6 @@ import {
   requestSystemNotificationPermission,
   getSystemNotificationPermission,
   updateAppBadge,
-  showSamsungToast,
   getKitchenAlarmSoundMode,
   setKitchenAlarmSoundMode,
   toggleKitchenAlarmSoundMode,
@@ -6186,14 +6185,77 @@ const initAdminApp = () => {
 // Cross-tab sync handled via DataService quickbite_data_changed event listener and storage triggers
 
   // ========================================================
-  // 5. TOAST NOTIFICATION ENGINE (Samsung One UI Top Floating Pill)
+  // 5. TOAST NOTIFICATION ENGINE (Clean FoodBliz Bottom Toast)
   // ========================================================
-  function showToast(message, type = 'info') {
-    return showSamsungToast(message, type, {
-      container: toastContainer,
-      appName: 'Kitchen Admin',
-      duration: 3800
+  const recentKitchenToasts = new Map();
+
+  function showToast(message, type = 'info', opts = {}) {
+    const rawMsg = String(message || '').trim();
+    if (!rawMsg) return null;
+
+    const now = Date.now();
+    const dedupeKey = `${type}:${rawMsg}`;
+    if (now - (recentKitchenToasts.get(dedupeKey) || 0) < 1500) {
+      return null;
+    }
+    recentKitchenToasts.set(dedupeKey, now);
+    setTimeout(() => recentKitchenToasts.delete(dedupeKey), 3000);
+
+    const container = opts.container || toastContainer || document.getElementById('toast-container');
+    if (!container) return null;
+
+    container.querySelectorAll('.kitchen-toast').forEach((existing) => existing.remove());
+
+    const toast = document.createElement('div');
+    toast.className = `kitchen-toast kitchen-toast-${type}`;
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'kitchen-toast-msg';
+    msgSpan.textContent = rawMsg;
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'kitchen-toast-close';
+    closeBtn.setAttribute('aria-label', 'Dismiss');
+    closeBtn.textContent = '×';
+
+    toast.appendChild(msgSpan);
+    toast.appendChild(closeBtn);
+    container.appendChild(toast);
+
+    let dismissed = false;
+    let timer = null;
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      clearTimeout(timer);
+      toast.classList.remove('is-visible');
+      setTimeout(() => {
+        if (toast.parentNode) toast.remove();
+      }, 220);
+    };
+
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismiss();
     });
+
+    requestAnimationFrame(() => {
+      toast.classList.add('is-visible');
+    });
+
+    const duration = typeof opts === 'number' ? opts : (opts?.duration || 3200);
+    timer = setTimeout(dismiss, duration);
+    toast.addEventListener('mouseenter', () => clearTimeout(timer));
+    toast.addEventListener('mouseleave', () => {
+      if (dismissed) return;
+      clearTimeout(timer);
+      timer = setTimeout(dismiss, 1600);
+    });
+
+    return toast;
   }
   window.showToast = showToast;
 

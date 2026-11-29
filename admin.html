@@ -461,63 +461,63 @@
         </div>
       </div>
 
-      <!-- Orders Stats KPI Row (6-Status Grid: 1 Row on Desktop & Tablet, 3 Columns on Mobile) -->
+      <!-- Orders Stats KPI Row (FoodBliz 7-Status Compact Tiles) -->
       <div class="orders-kpi-grid">
-        <div class="kpi-card accepted active" data-filter="accepted" title="Click to view accepted orders">
-          <div class="kpi-icon">✅</div>
-          <div class="kpi-data">
-            <div class="kpi-label">ACCEPTED</div>
-            <div class="kpi-value" id="kpi-accepted-orders">0</div>
+        <button type="button" class="kpi-card accepted active" data-filter="accepted" title="Click to view accepted orders">
+          <div class="kpi-top-row">
+            <span class="kpi-icon" aria-hidden="true">✅</span>
+            <span class="kpi-value" id="kpi-accepted-orders">0</span>
           </div>
-        </div>
+          <span class="kpi-label">Accepted</span>
+        </button>
 
-        <div class="kpi-card in-kitchen" data-filter="cooking" title="Click to view preparing orders">
-          <div class="kpi-icon">🔥</div>
-          <div class="kpi-data">
-            <div class="kpi-label">PREPARING</div>
-            <div class="kpi-value" id="kpi-cooking-orders">0</div>
+        <button type="button" class="kpi-card in-kitchen" data-filter="cooking" title="Click to view preparing orders">
+          <div class="kpi-top-row">
+            <span class="kpi-icon" aria-hidden="true">🔥</span>
+            <span class="kpi-value" id="kpi-cooking-orders">0</span>
           </div>
-        </div>
+          <span class="kpi-label">Preparing</span>
+        </button>
 
-        <div class="kpi-card ready" data-filter="ready_for_pickup" title="Click to view ready to dispatch orders">
-          <div class="kpi-icon">📦</div>
-          <div class="kpi-data">
-            <div class="kpi-label">READY TO DISPATCH</div>
-            <div class="kpi-value" id="kpi-ready-orders">0</div>
+        <button type="button" class="kpi-card ready" data-filter="ready_for_pickup" title="Click to view ready to dispatch orders">
+          <div class="kpi-top-row">
+            <span class="kpi-icon" aria-hidden="true">📦</span>
+            <span class="kpi-value" id="kpi-ready-orders">0</span>
           </div>
-        </div>
+          <span class="kpi-label">Ready to Dispatch</span>
+        </button>
 
-        <div class="kpi-card on-way" data-filter="on_the_way" title="Click to view dispatched orders">
-          <div class="kpi-icon">🛵</div>
-          <div class="kpi-data">
-            <div class="kpi-label">DISPATCHED</div>
-            <div class="kpi-value" id="kpi-out-orders">0</div>
+        <button type="button" class="kpi-card on-way" data-filter="on_the_way" title="Click to view dispatched orders">
+          <div class="kpi-top-row">
+            <span class="kpi-icon" aria-hidden="true">🛵</span>
+            <span class="kpi-value" id="kpi-out-orders">0</span>
           </div>
-        </div>
+          <span class="kpi-label">Dispatched</span>
+        </button>
 
-        <div class="kpi-card delivered" data-filter="delivered" title="Click to view delivered orders">
-          <div class="kpi-icon">🎉</div>
-          <div class="kpi-data">
-            <div class="kpi-label">DELIVERED</div>
-            <div class="kpi-value" id="kpi-delivered-orders">0</div>
+        <button type="button" class="kpi-card delivered" data-filter="delivered" title="Click to view delivered orders">
+          <div class="kpi-top-row">
+            <span class="kpi-icon" aria-hidden="true">🎉</span>
+            <span class="kpi-value" id="kpi-delivered-orders">0</span>
           </div>
-        </div>
+          <span class="kpi-label">Delivered</span>
+        </button>
 
-        <div class="kpi-card undelivered" data-filter="undelivered" title="Click to view customer unreachable / returned orders">
-          <div class="kpi-icon">↩️</div>
-          <div class="kpi-data">
-            <div class="kpi-label">UNDELIVERED</div>
-            <div class="kpi-value" id="kpi-undelivered-orders">0</div>
+        <button type="button" class="kpi-card undelivered" data-filter="undelivered" title="Click to view customer unreachable / returned orders">
+          <div class="kpi-top-row">
+            <span class="kpi-icon" aria-hidden="true">↩️</span>
+            <span class="kpi-value" id="kpi-undelivered-orders">0</span>
           </div>
-        </div>
+          <span class="kpi-label">Undelivered</span>
+        </button>
 
-        <div class="kpi-card cancelled" data-filter="cancelled" title="Click to view cancelled orders">
-          <div class="kpi-icon">❌</div>
-          <div class="kpi-data">
-            <div class="kpi-label">CANCELLED</div>
-            <div class="kpi-value" id="kpi-cancelled-orders">0</div>
+        <button type="button" class="kpi-card cancelled" data-filter="cancelled" title="Click to view cancelled orders">
+          <div class="kpi-top-row">
+            <span class="kpi-icon" aria-hidden="true">❌</span>
+            <span class="kpi-value" id="kpi-cancelled-orders">0</span>
           </div>
-        </div>
+          <span class="kpi-label">Cancelled</span>
+        </button>
       </div>
 
       <!-- Store Revenue & All Orders Overview Card -->
@@ -2105,7 +2105,7 @@
   <div id="kot-print-area" class="kot-print-area" aria-hidden="true"></div>
 
   <!-- Notification Toast Container -->
-  <div class="toast-container" id="toast-container"></div>
+  <div class="toast-container kitchen-toast-container" id="toast-container"></div>
 
   <!-- Scripts -->
   <script type="module" src="/admin.js"></script>
