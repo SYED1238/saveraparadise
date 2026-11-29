@@ -122,7 +122,7 @@ const initAdminApp = () => {
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       const alarmBanner = document.getElementById('kitchen-alarm-banner');
-      if (alarmBanner && alarmBanner.style.display === 'flex') return;
+      if (alarmBanner && alarmBanner.style.display !== 'none') return;
       if (adminMenuDropdown.style.display !== 'none') {
         closeAdminMenuDropdown();
         return;
@@ -4787,10 +4787,44 @@ const initAdminApp = () => {
   // Alarm Banner DOM Elements
   const kitchenAlarmBanner = document.getElementById('kitchen-alarm-banner');
   const alarmBannerOrderId = document.getElementById('alarm-banner-order-id');
+  const alarmBannerBagCode = document.getElementById('alarm-banner-bag-code');
   const alarmOrdersCountBadge = document.getElementById('alarm-orders-count-badge');
   const alarmBannerCustomer = document.getElementById('alarm-banner-customer');
   const alarmBannerTotal = document.getElementById('alarm-banner-total');
   const alarmBannerItems = document.getElementById('alarm-banner-items');
+
+  function formatAlarmBannerItems(order) {
+    if (order?.itemsSummary && String(order.itemsSummary).trim()) {
+      return String(order.itemsSummary).trim();
+    }
+    if (Array.isArray(order?.items) && order.items.length > 0) {
+      return order.items.map(it => `${parseInt(it.quantity, 10) || 1}x ${it.name || 'Item'}`).join(', ');
+    }
+    return 'Customer Meal Order';
+  }
+
+  function syncAlarmBannerFields(order) {
+    if (!order) return;
+    const rawBagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '');
+    const bagCode = String(rawBagCode).replace(/^#/, '').trim();
+    if (alarmBannerBagCode) {
+      alarmBannerBagCode.textContent = bagCode ? `· Bag #${bagCode}` : '';
+      alarmBannerBagCode.style.display = bagCode ? 'inline' : 'none';
+    }
+    if (alarmBannerCustomer) alarmBannerCustomer.textContent = order.customerName || 'Online Guest';
+    const rawTotal = order.total !== undefined && order.total !== null ? String(order.total).trim() : '';
+    const formattedTotal = !rawTotal ? '₹0' : (rawTotal.startsWith('₹') ? rawTotal : `₹${rawTotal}`);
+    if (alarmBannerTotal) alarmBannerTotal.textContent = formattedTotal;
+    if (alarmBannerItems) alarmBannerItems.textContent = formatAlarmBannerItems(order);
+    if (alarmOrdersCountBadge) {
+      if (ringingOrdersQueue.length > 1) {
+        alarmOrdersCountBadge.style.display = 'inline-block';
+        alarmOrdersCountBadge.textContent = `${ringingOrdersQueue.length} Orders`;
+      } else {
+        alarmOrdersCountBadge.style.display = 'none';
+      }
+    }
+  }
   const btnStopAlarm = document.getElementById('btn-stop-alarm');
   const btnViewAlarmOrder = document.getElementById('btn-view-alarm-order');
   const btnAdminSoundTest = document.getElementById('btn-admin-sound-test');
@@ -5081,18 +5115,7 @@ const initAdminApp = () => {
       alarmBannerOrderId.dataset.orderId = latestOrder.id || '';
       alarmBannerOrderId.textContent = latestOrder.id || '#QB-NEW';
     }
-    if (alarmBannerCustomer) alarmBannerCustomer.textContent = latestOrder.customerName || 'Online Guest';
-    if (alarmBannerTotal) alarmBannerTotal.textContent = latestOrder.total || '₹0';
-    if (alarmBannerItems) alarmBannerItems.textContent = latestOrder.itemsSummary || 'Customer Meal Order';
-
-    if (alarmOrdersCountBadge) {
-      if (ringingOrdersQueue.length > 1) {
-        alarmOrdersCountBadge.style.display = 'inline-block';
-        alarmOrdersCountBadge.textContent = `${ringingOrdersQueue.length} Orders`;
-      } else {
-        alarmOrdersCountBadge.style.display = 'none';
-      }
-    }
+    syncAlarmBannerFields(latestOrder);
 
     if (kitchenAlarmBanner) {
       kitchenAlarmBanner.style.display = 'block';
@@ -5265,17 +5288,7 @@ const initAdminApp = () => {
         const nextOrder = ringingOrdersQueue[0];
         if (alarmBannerOrderId) alarmBannerOrderId.textContent = nextOrder.id;
         if (alarmBannerOrderId && nextOrder) alarmBannerOrderId.dataset.orderId = nextOrder.id;
-        if (alarmOrdersCountBadge) {
-          if (ringingOrdersQueue.length > 1) {
-            alarmOrdersCountBadge.style.display = 'inline-block';
-            alarmOrdersCountBadge.textContent = `${ringingOrdersQueue.length} Orders`;
-          } else {
-            alarmOrdersCountBadge.style.display = 'none';
-          }
-        }
-        if (alarmBannerCustomer) alarmBannerCustomer.textContent = nextOrder.customerName || 'Customer';
-        if (alarmBannerTotal) alarmBannerTotal.textContent = nextOrder.total || '₹0';
-        if (alarmBannerItems) alarmBannerItems.textContent = nextOrder.itemsSummary || 'Order Items';
+        syncAlarmBannerFields(nextOrder);
         if (shouldBroadcast && typeof dataService !== 'undefined' && dataService.broadcastStopAlarm) {
           try {
             dataService.broadcastStopAlarm({
@@ -5863,17 +5876,7 @@ const initAdminApp = () => {
           const nextOrder = ringingOrdersQueue[0];
           if (alarmBannerOrderId) alarmBannerOrderId.textContent = nextOrder.id;
           if (alarmBannerOrderId && nextOrder) alarmBannerOrderId.dataset.orderId = nextOrder.id;
-          if (alarmBannerCustomer) alarmBannerCustomer.textContent = nextOrder.customerName || 'Customer';
-          if (alarmBannerTotal) alarmBannerTotal.textContent = nextOrder.total || '₹0';
-          if (alarmBannerItems) alarmBannerItems.textContent = nextOrder.itemsSummary || 'Order Items';
-          if (alarmOrdersCountBadge) {
-            if (ringingOrdersQueue.length > 1) {
-              alarmOrdersCountBadge.style.display = 'inline-block';
-              alarmOrdersCountBadge.textContent = `${ringingOrdersQueue.length} Orders`;
-            } else {
-              alarmOrdersCountBadge.style.display = 'none';
-            }
-          }
+          syncAlarmBannerFields(nextOrder);
         }
       }
     }
@@ -5990,17 +5993,7 @@ const initAdminApp = () => {
         const nextOrder = ringingOrdersQueue[0];
         if (alarmBannerOrderId) alarmBannerOrderId.textContent = nextOrder.id;
         if (alarmBannerOrderId && nextOrder) alarmBannerOrderId.dataset.orderId = nextOrder.id;
-        if (alarmBannerCustomer) alarmBannerCustomer.textContent = nextOrder.customerName || 'Customer';
-        if (alarmBannerTotal) alarmBannerTotal.textContent = nextOrder.total || '₹0';
-        if (alarmBannerItems) alarmBannerItems.textContent = nextOrder.itemsSummary || 'Order Items';
-        if (alarmOrdersCountBadge) {
-          if (ringingOrdersQueue.length > 1) {
-            alarmOrdersCountBadge.style.display = 'inline-block';
-            alarmOrdersCountBadge.textContent = `${ringingOrdersQueue.length} Orders`;
-          } else {
-            alarmOrdersCountBadge.style.display = 'none';
-          }
-        }
+        syncAlarmBannerFields(nextOrder);
       }
     }
 

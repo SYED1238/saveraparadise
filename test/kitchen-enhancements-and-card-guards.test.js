@@ -195,4 +195,25 @@ describe('KITCHEN ENHANCEMENTS, TERMINAL CARD GUARDS & UI POLISH', () => {
       'renderDishes must refresh the Out-of-Stock badge count on every dish mutation'
     );
   });
+
+  it('7. Kitchen alarm banner uses FoodBliz crimson bar UI with Bag code, pill STOP ALARM, and View Order', () => {
+    assert.ok(adminHtml.includes('id="alarm-banner-bag-code"'), 'admin.html must expose #alarm-banner-bag-code');
+    assert.ok(!adminHtml.includes('alarm-soundwave'), 'admin.html must omit legacy soundwave bars');
+    assert.ok(!adminHtml.includes('Sounding Alarm...'), 'admin.html must omit legacy Sounding Alarm label');
+    assert.match(
+      adminCss,
+      /\.kitchen-alarm-banner\s*\{[\s\S]*?position:\s*sticky;[\s\S]*?linear-gradient\(90deg,\s*#7F1D1D\s+0%,\s*#B91C1C\s+50%,\s*#DC2626\s+100%\)/,
+      'admin.css must style .kitchen-alarm-banner as sticky FoodBliz crimson gradient bar'
+    );
+    assert.match(
+      adminCss,
+      /\.btn-stop-alarm\s*\{[\s\S]*?background:\s*#FFFFFF;[\s\S]*?color:\s*#B91C1C;/,
+      'admin.css must style .btn-stop-alarm as white pill with #B91C1C label'
+    );
+    assert.match(
+      adminJs,
+      /function\s+syncAlarmBannerFields\s*\(order\)/,
+      'admin.js must define syncAlarmBannerFields helper for bag code, customer, total, items, and queue count'
+    );
+  });
 });
