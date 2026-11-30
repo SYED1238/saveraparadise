@@ -83,9 +83,24 @@ const STORAGE_KEYS = {
   ADMIN_AUTH: 'quickbite_admin_session_auth',
   RIDER_AUTH: 'quickbite_rider_session_auth',
   OWNER_AUTH: 'quickbite_owner_session_auth',
+  CORNER_AUTH: 'quickbite_corner_session_auth',
   ADMIN_CUSTOM_HASH: 'quickbite_admin_custom_pin_hash',
   RIDER_CUSTOM_HASH: 'quickbite_rider_custom_pin_hash'
 };
+
+function getSessionAuthStorageKey(role) {
+  if (role === 'admin') return STORAGE_KEYS.ADMIN_AUTH;
+  if (role === 'rider') return STORAGE_KEYS.RIDER_AUTH;
+  if (role === 'corner') return STORAGE_KEYS.CORNER_AUTH;
+  return STORAGE_KEYS.OWNER_AUTH;
+}
+
+function getTokenStorageKey(role) {
+  if (role === 'owner') return 'quickbite_owner_token';
+  if (role === 'rider') return 'quickbite_rider_token';
+  if (role === 'corner') return 'quickbite_corner_token';
+  return 'quickbite_admin_token';
+}
 
 /**
  * Pure JavaScript standard SHA-256 fallback implementation
@@ -183,14 +198,14 @@ export async function hashPasscode(pin) {
 
 /**
  * Checks if the current browser session has unlocked the specified portal.
- * @param {'admin' | 'rider' | 'owner'} role
+ * @param {'admin' | 'rider' | 'owner' | 'corner'} role
  * @returns {boolean}
  */
 export function isStaffSessionActive(role) {
   try {
-    const key = role === 'admin' ? STORAGE_KEYS.ADMIN_AUTH : (role === 'rider' ? STORAGE_KEYS.RIDER_AUTH : STORAGE_KEYS.OWNER_AUTH);
+    const key = getSessionAuthStorageKey(role);
     let token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
-    if (!token && role === 'rider' && typeof localStorage !== 'undefined') {
+    if (!token && (role === 'rider' || role === 'corner') && typeof localStorage !== 'undefined') {
       token = localStorage.getItem(key);
       if (token && typeof sessionStorage !== 'undefined') {
         sessionStorage.setItem(key, token);
@@ -203,23 +218,26 @@ export function isStaffSessionActive(role) {
 }
 
 /**
- * Returns authentication headers for protected Admin API routes (/api/r2-*).
+ * Returns authentication headers for protected Admin/Corner API routes.
  * Sends the server-verified signed bearer token.
  * @returns {Record<string, string>}
  */
 export function getAdminAuthHeaders(role = 'admin') {
   let token = null;
   if (typeof sessionStorage !== 'undefined') {
-    token = role === 'rider'
-      ? sessionStorage.getItem('quickbite_rider_token')
-      : (role === 'owner'
-        ? (sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token'))
-        : (sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token')));
+    if (role === 'rider' || role === 'corner') {
+      token = sessionStorage.getItem(getTokenStorageKey(role));
+    } else if (role === 'owner') {
+      token = sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token');
+    } else {
+      token = sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token');
+    }
   }
-  if (!token && role === 'rider' && typeof localStorage !== 'undefined') {
-    token = localStorage.getItem('quickbite_rider_token');
+  if (!token && (role === 'rider' || role === 'corner') && typeof localStorage !== 'undefined') {
+    const storageKey = getTokenStorageKey(role);
+    token = localStorage.getItem(storageKey);
     if (token && typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem('quickbite_rider_token', token);
+      sessionStorage.setItem(storageKey, token);
     }
   }
   if (!token) return {};
@@ -229,16 +247,16 @@ export function getAdminAuthHeaders(role = 'admin') {
 }
 
 /**
- * Ensures a valid signed admin session token is present in sessionStorage.
+ * Ensures a valid signed staff/corner session token is present in sessionStorage.
  * If token is missing or expired, fetches a fresh token via /api/admin-auth.
  * @returns {Promise<string|null>}
  */
 export async function ensureAdminToken(requiredRole = 'admin', forceRefresh = false) {
-  const tokenKey = requiredRole === 'owner' ? 'quickbite_owner_token' : (requiredRole === 'rider' ? 'quickbite_rider_token' : 'quickbite_admin_token');
+  const tokenKey = getTokenStorageKey(requiredRole);
   let token = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(tokenKey) : null)
     || (requiredRole === 'admin' && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('quickbite_owner_token') : null)
-    || (requiredRole !== 'rider' && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('quickbite_admin_token') : null);
-  if (!token && requiredRole === 'rider' && typeof localStorage !== 'undefined') {
+    || (requiredRole !== 'rider' && requiredRole !== 'corner' && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('quickbite_admin_token') : null);
+  if (!token && (requiredRole === 'rider' || requiredRole === 'corner') && typeof localStorage !== 'undefined') {
     token = localStorage.getItem(tokenKey);
     if (token && typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem(tokenKey, token);
@@ -258,6 +276,9 @@ export async function ensureAdminToken(requiredRole = 'admin', forceRefresh = fa
           if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
             try { window.AndroidNative.setStaffAuthToken(token); } catch {}
           }
+          if (payload.role === 'corner' && payload.cornerId && typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setCornerId === 'function') {
+            try { window.AndroidNative.setCornerId(payload.cornerId); } catch {}
+          }
           return token;
         }
       }
@@ -265,7 +286,11 @@ export async function ensureAdminToken(requiredRole = 'admin', forceRefresh = fa
   }
 
   // Token is missing or expired. Attempt to refresh token via /api/admin-auth if staff session is active
-  const isTargetStaffActive = requiredRole === 'owner' ? isStaffSessionActive('owner') : (requiredRole === 'rider' ? isStaffSessionActive('rider') : (isStaffSessionActive('admin') || isStaffSessionActive('owner')));
+  const isTargetStaffActive = requiredRole === 'owner'
+    ? isStaffSessionActive('owner')
+    : ((requiredRole === 'rider' || requiredRole === 'corner')
+      ? isStaffSessionActive(requiredRole)
+      : (isStaffSessionActive('admin') || isStaffSessionActive('owner')));
   if (isTargetStaffActive && typeof fetch !== 'undefined') {
     try {
       let res = null;
@@ -294,6 +319,20 @@ export async function ensureAdminToken(requiredRole = 'admin', forceRefresh = fa
           } else if (data.role === 'rider') {
             if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_rider_token', data.token);
             if (typeof localStorage !== 'undefined') localStorage.setItem('quickbite_rider_token', data.token);
+          } else if (data.role === 'corner') {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem('quickbite_corner_token', data.token);
+              if (data.cornerId) sessionStorage.setItem('quickbite_corner_id', data.cornerId);
+              if (data.corner) sessionStorage.setItem('quickbite_corner_profile', JSON.stringify(data.corner));
+            }
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem('quickbite_corner_token', data.token);
+              if (data.cornerId) localStorage.setItem('quickbite_corner_id', data.cornerId);
+              if (data.corner) localStorage.setItem('quickbite_corner_profile', JSON.stringify(data.corner));
+            }
+            if (data.cornerId && typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setCornerId === 'function') {
+              try { window.AndroidNative.setCornerId(data.cornerId); } catch {}
+            }
           } else {
             if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_admin_token', data.token);
           }
@@ -313,11 +352,11 @@ export async function ensureAdminToken(requiredRole = 'admin', forceRefresh = fa
 
 /**
  * Stores an authenticated staff session token for this browser tab.
- * @param {'admin' | 'rider' | 'owner'} role
+ * @param {'admin' | 'rider' | 'owner' | 'corner'} role
  */
 export function setStaffSessionActive(role) {
   try {
-    const key = role === 'admin' ? STORAGE_KEYS.ADMIN_AUTH : (role === 'rider' ? STORAGE_KEYS.RIDER_AUTH : STORAGE_KEYS.OWNER_AUTH);
+    const key = getSessionAuthStorageKey(role);
     const arr = new Uint8Array(24);
     if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
       crypto.getRandomValues(arr);
@@ -330,7 +369,7 @@ export function setStaffSessionActive(role) {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem(key, token);
     }
-    if (role === 'rider' && typeof localStorage !== 'undefined') {
+    if ((role === 'rider' || role === 'corner') && typeof localStorage !== 'undefined') {
       localStorage.setItem(key, token);
     }
   } catch {}
@@ -338,14 +377,14 @@ export function setStaffSessionActive(role) {
 
 /**
  * Clears the authenticated staff session (locks portal).
- * @param {'admin' | 'rider' | 'owner'} role
+ * @param {'admin' | 'rider' | 'owner' | 'corner'} role
  */
 export function clearStaffSession(role) {
   try {
     if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
       try { window.AndroidNative.setStaffAuthToken(''); } catch {}
     }
-    const key = role === 'admin' ? STORAGE_KEYS.ADMIN_AUTH : (role === 'rider' ? STORAGE_KEYS.RIDER_AUTH : STORAGE_KEYS.OWNER_AUTH);
+    const key = getSessionAuthStorageKey(role);
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(key);
       if (role === 'admin') {
@@ -355,12 +394,21 @@ export function clearStaffSession(role) {
         sessionStorage.removeItem('quickbite_admin_token');
       } else if (role === 'rider') {
         sessionStorage.removeItem('quickbite_rider_token');
+      } else if (role === 'corner') {
+        sessionStorage.removeItem('quickbite_corner_token');
+        sessionStorage.removeItem('quickbite_corner_id');
+        sessionStorage.removeItem('quickbite_corner_profile');
       }
     }
     if (typeof localStorage !== 'undefined') {
       if (role === 'rider') {
         localStorage.removeItem(key);
         localStorage.removeItem('quickbite_rider_token');
+      } else if (role === 'corner') {
+        localStorage.removeItem(key);
+        localStorage.removeItem('quickbite_corner_token');
+        localStorage.removeItem('quickbite_corner_id');
+        localStorage.removeItem('quickbite_corner_profile');
       } else if (role === 'admin') {
         localStorage.removeItem('quickbite_admin_token');
       } else if (role === 'owner') {
@@ -372,17 +420,16 @@ export function clearStaffSession(role) {
 }
 
 /**
- * Verifies if entered PIN matches the configured cryptographic hash or registered fleet rider.
- * @param {'admin' | 'rider'} role
+ * Verifies if entered PIN matches the configured server-side credentials.
+ * @param {'admin' | 'rider' | 'corner'} role
  * @param {string} inputPin
+ * @param {object} [options] Optional parameters (e.g. { cornerId })
  * @returns {Promise<boolean>}
  */
-export async function verifyStaffPin(role, inputPin) {
+export async function verifyStaffPin(role, inputPin, options = {}) {
   if (!inputPin) return false;
   const cleanPin = String(inputPin).trim();
-  if (!cleanPin || !/^\d{4,6}$/.test(cleanPin)) return false;
-
-  const inputHash = await hashPasscode(cleanPin);
+  if (!cleanPin || !/^\d{4,8}$/.test(cleanPin)) return false;
 
   // 1. Admin verification (strictly via server-side verification and signed session token)
   if (role === 'admin') {
@@ -413,8 +460,54 @@ export async function verifyStaffPin(role, inputPin) {
     return false;
   }
 
-  // 2. Rider verification (strictly registered riders created by Admin or default fleet)
+  // 2. Outside Corner verification (strictly server-verified; never falls back locally)
+  if (role === 'corner') {
+    if (typeof fetch === 'undefined') return false;
+    try {
+      const bodyPayload = {
+        pin: cleanPin,
+        portal: 'corner',
+        ...(options?.cornerId ? { cornerId: String(options.cornerId).trim().toLowerCase() } : {})
+      };
+      const res = await fetch('/api/admin-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(bodyPayload)
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (data && data.token && data.role === 'corner' && data.cornerId) {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('quickbite_corner_token', data.token);
+          sessionStorage.setItem('quickbite_corner_id', data.cornerId);
+          if (data.corner) sessionStorage.setItem('quickbite_corner_profile', JSON.stringify(data.corner));
+        }
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('quickbite_corner_token', data.token);
+          localStorage.setItem('quickbite_corner_id', data.cornerId);
+          if (data.corner) localStorage.setItem('quickbite_corner_profile', JSON.stringify(data.corner));
+        }
+        setStaffSessionActive('corner');
+        if (typeof window !== 'undefined' && window.AndroidNative) {
+          if (typeof window.AndroidNative.setCornerId === 'function') {
+            try { window.AndroidNative.setCornerId(data.cornerId); } catch {}
+          }
+          if (typeof window.AndroidNative.setStaffAuthToken === 'function') {
+            try { window.AndroidNative.setStaffAuthToken(data.token); } catch {}
+          }
+        }
+        return true;
+      }
+    } catch (e) {
+      console.warn('[Security] Corner server auth request failed:', e?.message || e);
+    }
+    return false;
+  }
+
+  // 3. Rider verification (strictly registered riders created by Admin or default fleet)
   if (role === 'rider') {
+    if (!/^\d{4,6}$/.test(cleanPin)) return false;
     if (typeof fetch !== 'undefined') {
       try {
         const res = await fetch('/api/admin-auth', {

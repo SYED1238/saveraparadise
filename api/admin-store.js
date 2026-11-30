@@ -2,13 +2,37 @@
  * Local Dev / Node Serverless API: Admin Menu & Store Settings Endpoint
  * POST /api/admin-store
  */
-import { verifyAdminToken } from './_auth.js';
+import {
+  verifyAdminToken,
+  generateCornerPinSalt,
+  hashCornerPin,
+  verifyCornerPinHash,
+  getPinRole
+} from './_auth.js';
 import {
   invalidateKitchenPollCache,
   invalidateOrderActionMemoryCache,
   invalidateKitchenStoreSettingsCache,
   invalidateRiderDutyCache
 } from './order-action.js';
+import {
+  toStorefrontCorner,
+  normalizeCornerRecord,
+  sanitizeCornerInput,
+  buildCornerPortalDishes,
+  computeCornerUnsettledAndLedger,
+  getOperationalDayKey,
+  resolveEffectiveDishInStock
+} from './_corners.js';
+
+const PUBLIC_CORNERS_CACHE_TTL_MS = 60000;
+let publicCornersCache = null;
+let publicCornersCachedAt = 0;
+
+export function invalidatePublicCornersCache() {
+  publicCornersCache = null;
+  publicCornersCachedAt = 0;
+}
 
 const RIDERS_CACHE_TTL_MS = 30000;
 let ridersListCache = null;
@@ -52,6 +76,7 @@ function isOriginAllowed(origin) {
 const ALLOWED_DISH_FIELDS = [
   'id', 'name', 'category', 'category_name', 'price', 'original_price', 'is_combo', 'sort_order',
   'badge', 'time', 'calories', 'diet', 'description', 'combo_items', 'in_stock', 'stock_out_date',
+  'stock_out_mode', 'corner_id',
   'image', 'available_days', 'time_restricted', 'available_from', 'available_to', 'r2_key'
 ];
 
@@ -70,16 +95,32 @@ function sanitizeDishFields(input) {
             .slice(0, 40);
           clean[key] = normalized.length > 0 ? normalized : null;
         }
+      } else if (key === 'corner_id') {
+        clean.corner_id = (input.corner_id === null || String(input.corner_id).trim() === '')
+          ? null
+          : String(input.corner_id).trim().toLowerCase();
+      } else if (key === 'stock_out_mode') {
+        const rawMode = String(input.stock_out_mode || '').trim().toLowerCase();
+        clean.stock_out_mode = (rawMode === 'today' || rawMode === 'manual') ? rawMode : null;
       } else {
         clean[key] = input[key];
       }
     }
   }
+  if (clean.corner_id === undefined && input.cornerId !== undefined) {
+    clean.corner_id = (input.cornerId === null || String(input.cornerId).trim() === '')
+      ? null
+      : String(input.cornerId).trim().toLowerCase();
+  }
+  if (clean.stock_out_mode === undefined && input.stockOutMode !== undefined) {
+    const rawMode = String(input.stockOutMode || '').trim().toLowerCase();
+    clean.stock_out_mode = (rawMode === 'today' || rawMode === 'manual') ? rawMode : null;
+  }
   return clean;
 }
 
 const ALLOWED_CATEGORY_FIELDS = [
-  'id', 'name', 'emoji', 'slug', 'image', 'sort_order', 'created_at'
+  'id', 'name', 'emoji', 'slug', 'image', 'sort_order', 'corner_id', 'created_at'
 ];
 
 function sanitizeCategoryFields(input) {
@@ -87,10 +128,141 @@ function sanitizeCategoryFields(input) {
   const clean = {};
   for (const key of ALLOWED_CATEGORY_FIELDS) {
     if (input[key] !== undefined) {
-      clean[key] = input[key];
+      if (key === 'corner_id') {
+        clean.corner_id = (input.corner_id === null || String(input.corner_id).trim() === '')
+          ? null
+          : String(input.corner_id).trim().toLowerCase();
+      } else {
+        clean[key] = input[key];
+      }
     }
   }
+  if (clean.corner_id === undefined && input.cornerId !== undefined) {
+    clean.corner_id = (input.cornerId === null || String(input.cornerId).trim() === '')
+      ? null
+      : String(input.cornerId).trim().toLowerCase();
+  }
   return clean;
+}
+
+const CORNER_ALLOWED_ACTIONS = [
+  'corner_get_portal_data',
+  'corner_toggle_open',
+  'corner_toggle_stock'
+];
+
+function isMissingColumnError(error) {
+  if (!error) return false;
+  const msg = String(error.message || '');
+  return error.code === '42703' ||
+    msg.includes('r2_key') ||
+    msg.includes('original_price') ||
+    msg.includes('is_combo') ||
+    msg.includes('sort_order') ||
+    msg.includes('stock_out_date') ||
+    msg.includes('stock_out_mode') ||
+    msg.includes('corner_id') ||
+    msg.includes('combo_items');
+}
+
+function stripOptionalDishColumns(payload, error) {
+  if (!payload || typeof payload !== 'object') return;
+  delete payload.r2_key;
+  delete payload.original_price;
+  delete payload.is_combo;
+  delete payload.sort_order;
+  delete payload.stock_out_date;
+  delete payload.stock_out_mode;
+  delete payload.corner_id;
+  delete payload.combo_items;
+  const match = String(error?.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
+  if (match && match[1]) {
+    delete payload[match[1]];
+  }
+}
+
+function resolveCornerScopeId(body, auth, userRole) {
+  const requestedCornerId = String(body?.cornerId || body?.corner_id || '').trim().toLowerCase();
+  const tokenCornerId = String(auth?.payload?.cornerId || '').trim().toLowerCase();
+  if (userRole === 'corner') {
+    if (!tokenCornerId) {
+      return { error: 'Forbidden: Corner session missing cornerId scope', status: 403 };
+    }
+    if (requestedCornerId && requestedCornerId !== tokenCornerId) {
+      return { error: 'Forbidden: Cannot access or mutate another corner', status: 403 };
+    }
+    return { cornerId: tokenCornerId };
+  }
+  if (!requestedCornerId) {
+    return { error: 'cornerId is required', status: 400 };
+  }
+  return { cornerId: requestedCornerId };
+}
+
+async function prepareAndSyncCornerPricing(sb, rawDish, dishPayload) {
+  if (!sb || !rawDish || !dishPayload || !dishPayload.id) return null;
+  const cornerId = dishPayload.corner_id !== undefined
+    ? dishPayload.corner_id
+    : (rawDish.corner_id ?? rawDish.cornerId ?? null);
+  const cleanCid = cornerId ? String(cornerId).trim().toLowerCase() : null;
+
+  if (cleanCid === null && (rawDish.corner_id === null || rawDish.cornerId === null)) {
+    try {
+      await sb.from('corner_dish_pricing').delete().eq('dish_id', dishPayload.id);
+    } catch {}
+    return null;
+  }
+
+  const hasExplicitTwoPrice = rawDish.corner_price !== undefined ||
+    rawDish.cornerPrice !== undefined ||
+    rawDish.owner_markup !== undefined ||
+    rawDish.ownerMarkup !== undefined;
+
+  if (!cleanCid && !hasExplicitTwoPrice) return null;
+
+  let resolvedCid = cleanCid;
+  let cornerType = null;
+  if (resolvedCid) {
+    try {
+      const { data: cornerRow } = await sb.from('corners').select('id, corner_type').eq('id', resolvedCid).maybeSingle();
+      if (cornerRow) cornerType = cornerRow.corner_type;
+    } catch {}
+  }
+
+  let existingPricing = null;
+  try {
+    const { data: pRow } = await sb.from('corner_dish_pricing').select('*').eq('dish_id', dishPayload.id).maybeSingle();
+    if (pRow) {
+      existingPricing = pRow;
+      if (!resolvedCid && pRow.corner_id) {
+        resolvedCid = String(pRow.corner_id).trim().toLowerCase();
+      }
+    }
+  } catch {}
+
+  if (!resolvedCid || cornerType === 'personal') return null;
+  if (!hasExplicitTwoPrice && !existingPricing) return null;
+
+  const cornerPrice = (rawDish.corner_price !== undefined || rawDish.cornerPrice !== undefined)
+    ? Math.max(0, Math.round(Number(rawDish.corner_price ?? rawDish.cornerPrice) || 0))
+    : (existingPricing
+      ? Math.max(0, Math.round(Number(existingPricing.corner_price) || 0))
+      : Math.max(0, Math.round(Number(dishPayload.price ?? rawDish.price ?? 0) || 0)));
+  const ownerMarkup = (rawDish.owner_markup !== undefined || rawDish.ownerMarkup !== undefined)
+    ? Math.max(0, Math.round(Number(rawDish.owner_markup ?? rawDish.ownerMarkup) || 0))
+    : (existingPricing ? Math.max(0, Math.round(Number(existingPricing.owner_markup) || 0)) : 0);
+
+  if (cornerType === 'outside' || hasExplicitTwoPrice || existingPricing) {
+    dishPayload.price = cornerPrice + ownerMarkup;
+  }
+
+  return {
+    dish_id: dishPayload.id,
+    corner_id: resolvedCid,
+    corner_price: cornerPrice,
+    owner_markup: ownerMarkup,
+    updated_at: new Date().toISOString()
+  };
 }
 
 export default async function handler(req, res) {
@@ -113,6 +285,40 @@ export default async function handler(req, res) {
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
 
   if (req.method === 'GET') {
+    if (queryAction === 'public_corners') {
+      const bypassCache = (req.query?.fresh === '1') || (req.url && req.url.includes('fresh=1'));
+      if (!bypassCache && publicCornersCache && (Date.now() - publicCornersCachedAt) < PUBLIC_CORNERS_CACHE_TTL_MS) {
+        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=120');
+        return res.status(200).json({ success: true, corners: publicCornersCache, cached: true });
+      }
+      if (!supabaseUrl || !serviceKey) {
+        const sim = Array.isArray(globalThis.__TEST_CORNERS__) ? globalThis.__TEST_CORNERS__.map(toStorefrontCorner).filter(Boolean) : [];
+        return res.status(200).json({ success: true, corners: sim });
+      }
+      try {
+        const { createClient } = await import('@supabase/supabase-js');
+        const sb = createClient(supabaseUrl, serviceKey);
+        const { data, error } = await sb
+          .from('corners')
+          .select('*')
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true });
+        if (error) {
+          if (error.code === '42P01' || String(error.message || '').includes('does not exist')) {
+            return res.status(200).json({ success: true, corners: [] });
+          }
+          throw error;
+        }
+        const safeCorners = (data || []).map(toStorefrontCorner).filter(Boolean);
+        publicCornersCache = safeCorners;
+        publicCornersCachedAt = Date.now();
+        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=120');
+        return res.status(200).json({ success: true, corners: safeCorners });
+      } catch (err) {
+        return res.status(200).json({ success: true, corners: [] });
+      }
+    }
+
     if (queryAction === 'get_settings') {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
       res.setHeader('Pragma', 'no-cache');
@@ -167,15 +373,19 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Action parameter is required' });
   }
 
-  // 1. Verify admin/owner session token (strict role check: admin or owner)
-  const auth = verifyAdminToken(req, ['admin', 'owner']);
+  // 1. Verify admin/owner/corner session token
+  const auth = verifyAdminToken(req, ['admin', 'owner', 'corner']);
   if (!auth || !auth.valid) {
-    return res.status(401).json({ error: auth?.error || 'Unauthorized: Admin or Owner session required' });
+    return res.status(401).json({ error: auth?.error || 'Unauthorized: Staff session required' });
   }
 
   const userRole = auth.payload?.role;
 
-  // Role Gate: Rider mutations and clearing orders strictly require Executive Owner session
+  if (userRole === 'corner' && !CORNER_ALLOWED_ACTIONS.includes(action)) {
+    return res.status(403).json({ error: `Forbidden: Corner portal cannot perform ${action}` });
+  }
+
+  // Role Gate: Rider mutations, corner markups/payouts, and clearing orders strictly require Executive Owner session
   const ownerOnlyActions = [
     'save_rider',
     'delete_rider',
@@ -184,7 +394,10 @@ export default async function handler(req, res) {
     'reset_business_data',
     'reset_defaults',
     'settle_rider_cash',
-    'record_rider_payout'
+    'record_rider_payout',
+    'save_corner_item_cuts',
+    'list_corner_payouts',
+    'mark_corner_paid'
   ];
   if (ownerOnlyActions.includes(action) && userRole !== 'owner') {
     return res.status(403).json({ error: `Forbidden: Owner role required for ${action}` });
@@ -192,7 +405,7 @@ export default async function handler(req, res) {
   if (action === 'save_settings' && userRole !== 'owner' && userRole !== 'admin') {
     return res.status(403).json({ error: `Forbidden: Staff or Owner role required for ${action}` });
   }
-  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'add_category', 'update_category', 'save_category', 'delete_category', 'save_category_images'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
+  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'add_category', 'update_category', 'save_category', 'delete_category', 'save_category_images', 'list_corners', 'save_corner', 'delete_corner'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
     return res.status(403).json({ error: `Forbidden: Staff or Owner role required for ${action}` });
   }
 
@@ -352,6 +565,158 @@ export default async function handler(req, res) {
       if (action === 'reset_defaults' || action === 'reset_business_data') {
         return res.status(200).json({ success: true, message: 'Store reset successfully' });
       }
+      if (action === 'list_corners') {
+        const simCorners = Array.isArray(body.simulateCorners) ? body.simulateCorners : [];
+        const safeCorners = simCorners.map(c => ({
+          ...normalizeCornerRecord(c),
+          hasPin: Boolean(c?.pin_hash)
+        }));
+        const simPricing = Array.isArray(body.simulatePricing) ? body.simulatePricing : [];
+        return res.status(200).json({ success: true, corners: safeCorners, pricingRows: simPricing });
+      }
+      if (action === 'save_corner') {
+        const clean = sanitizeCornerInput(body.corner);
+        if (!clean) {
+          return res.status(400).json({ error: 'Valid corner payload (id, name) is required' });
+        }
+        const simCorners = Array.isArray(body.simulateCorners) ? body.simulateCorners : [];
+        const rawPin = body.corner?.pin !== undefined && body.corner?.pin !== null ? String(body.corner.pin).trim() : '';
+        if (clean.corner_type === 'outside' && rawPin) {
+          if (!/^\d{4,6}$/.test(rawPin)) {
+            return res.status(400).json({ error: 'Corner PIN must be 4 to 6 digits' });
+          }
+          if (getPinRole(rawPin)) {
+            return res.status(409).json({ error: 'PIN conflicts with Main Kitchen or Owner PIN' });
+          }
+          const collision = simCorners.some(c => c.id !== clean.id && c.pin_hash && verifyCornerPinHash(rawPin, c.pin_salt || '', c.pin_hash));
+          if (collision) {
+            return res.status(409).json({ error: 'PIN already assigned to another corner' });
+          }
+        }
+        return res.status(200).json({
+          success: true,
+          corner: { ...normalizeCornerRecord(clean), hasPin: Boolean(rawPin) }
+        });
+      }
+      if (action === 'delete_corner') {
+        const id = String(body.id || '').trim().toLowerCase();
+        if (!id) return res.status(400).json({ error: 'Corner ID is required' });
+        return res.status(200).json({ success: true, id });
+      }
+      if (action === 'save_corner_item_cuts') {
+        const rawItems = Array.isArray(body.items) ? body.items : (body.dishId ? [body] : []);
+        if (rawItems.length === 0) {
+          return res.status(400).json({ error: 'At least one item pricing entry is required' });
+        }
+        const updated = rawItems.map(it => {
+          const cornerPrice = Math.max(0, Math.round(Number(it.cornerPrice ?? it.corner_price ?? 0) || 0));
+          const ownerMarkup = Math.max(0, Math.round(Number(it.ownerMarkup ?? it.owner_markup ?? 0) || 0));
+          return {
+            dish_id: String(it.dishId ?? it.dish_id ?? ''),
+            corner_id: String(it.cornerId ?? it.corner_id ?? '').trim().toLowerCase(),
+            corner_price: cornerPrice,
+            owner_markup: ownerMarkup,
+            customer_price: cornerPrice + ownerMarkup
+          };
+        });
+        return res.status(200).json({ success: true, items: updated });
+      }
+      if (action === 'corner_get_portal_data') {
+        const scope = resolveCornerScopeId(body, auth, userRole);
+        if (scope.error) return res.status(scope.status).json({ error: scope.error });
+        const simCorners = Array.isArray(body.simulateCorners) ? body.simulateCorners : [];
+        const rawCorner = simCorners.find(c => String(c.id || '').trim().toLowerCase() === scope.cornerId);
+        if (!rawCorner) return res.status(404).json({ error: 'Corner not found' });
+        const safeCorner = toStorefrontCorner(rawCorner);
+        if (safeCorner.cornerType !== 'outside') {
+          return res.status(403).json({ error: 'Personal corners do not have an external vendor portal' });
+        }
+        const todayKey = getOperationalDayKey();
+        const simDishes = (Array.isArray(body.simulateDishes) ? body.simulateDishes : []).map(d => ({
+          ...d,
+          in_stock: resolveEffectiveDishInStock(d, todayKey)
+        }));
+        const simPricing = Array.isArray(body.simulatePricing) ? body.simulatePricing : [];
+        const dishes = buildCornerPortalDishes(simDishes, simPricing, scope.cornerId);
+        return res.status(200).json({ success: true, corner: safeCorner, dishes, operationalDayKey: todayKey });
+      }
+      if (action === 'corner_toggle_open') {
+        const scope = resolveCornerScopeId(body, auth, userRole);
+        if (scope.error) return res.status(scope.status).json({ error: scope.error });
+        const simCorners = Array.isArray(body.simulateCorners) ? body.simulateCorners : [];
+        const rawCorner = simCorners.find(c => String(c.id || '').trim().toLowerCase() === scope.cornerId);
+        if (!rawCorner) return res.status(404).json({ error: 'Corner not found' });
+        if ((rawCorner.is_enabled_by_kitchen ?? rawCorner.isEnabledByKitchen) === false) {
+          return res.status(403).json({
+            error: 'This corner is locked OFF by Savera Main Kitchen. Contact Main Kitchen to re-enable.',
+            lockedByKitchen: true
+          });
+        }
+        const isOpen = Boolean(body.isOpen ?? body.is_open_by_corner);
+        return res.status(200).json({
+          success: true,
+          corner: toStorefrontCorner({ ...rawCorner, is_open_by_corner: isOpen })
+        });
+      }
+      if (action === 'corner_toggle_stock') {
+        const scope = resolveCornerScopeId(body, auth, userRole);
+        if (scope.error) return res.status(scope.status).json({ error: scope.error });
+        const dishId = String(body.id || '').trim();
+        if (!dishId) return res.status(400).json({ error: 'Dish ID is required' });
+        const simDishes = Array.isArray(body.simulateDishes) ? body.simulateDishes : [];
+        const existingDish = simDishes.find(d => String(d.id) === dishId);
+        if (existingDish && String(existingDish.corner_id ?? existingDish.cornerId ?? '').trim().toLowerCase() !== scope.cornerId) {
+          return res.status(403).json({ error: 'Forbidden: Dish belongs to another kitchen or corner' });
+        }
+        const rawMode = String(body.mode || (body.in_stock === true ? 'on' : (body.stock_out_mode || 'today'))).trim().toLowerCase();
+        const isOn = rawMode === 'on' || body.in_stock === true;
+        const stockOutMode = isOn ? null : (rawMode === 'manual' ? 'manual' : 'today');
+        const stockOutDate = isOn ? null : (stockOutMode === 'today' ? getOperationalDayKey() : null);
+        return res.status(200).json({
+          success: true,
+          dish: { id: dishId, corner_id: scope.cornerId, in_stock: isOn, stock_out_mode: stockOutMode, stock_out_date: stockOutDate }
+        });
+      }
+      if (action === 'list_corner_payouts') {
+        const ledger = computeCornerUnsettledAndLedger(
+          Array.isArray(body.simulateOrders) ? body.simulateOrders : [],
+          Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
+          Array.isArray(body.simulatePricing) ? body.simulatePricing : [],
+          Array.isArray(body.simulatePayouts) ? body.simulatePayouts : []
+        );
+        return res.status(200).json({ success: true, ...ledger });
+      }
+      if (action === 'mark_corner_paid') {
+        const cleanCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
+        if (!cleanCid) return res.status(400).json({ error: 'cornerId is required' });
+        const softwareFee = Math.max(0, Math.round(Number(body.softwareFee ?? body.software_fee ?? 0) || 0));
+        const ledger = computeCornerUnsettledAndLedger(
+          Array.isArray(body.simulateOrders) ? body.simulateOrders : [],
+          Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
+          Array.isArray(body.simulatePricing) ? body.simulatePricing : [],
+          Array.isArray(body.simulatePayouts) ? body.simulatePayouts : []
+        );
+        const st = ledger.corners.find(c => c.corner.id === cleanCid);
+        if (!st || st.unsettledOrderCount === 0) {
+          return res.status(400).json({ error: 'No unsettled delivered orders for this corner' });
+        }
+        const netPaid = Math.max(0, st.unsettledNetCornerShare - softwareFee);
+        const payout = {
+          id: `cpay_${cleanCid}_${Date.now()}`,
+          corner_id: cleanCid,
+          order_ids: st.unsettledOrderIds,
+          item_count: st.unsettledItemCount,
+          gross_corner_sales: st.unsettledGrossSales,
+          coupon_deduction_corner: st.unsettledCouponDeduction,
+          net_corner_share: st.unsettledNetCornerShare,
+          software_fee: softwareFee,
+          net_paid: netPaid,
+          payout_ref: body.payoutRef ? String(body.payoutRef).trim().slice(0, 80) : null,
+          note: body.note ? String(body.note).trim().slice(0, 240) : null,
+          paid_at: new Date().toISOString()
+        };
+        return res.status(200).json({ success: true, payout, updatedOrderIds: st.unsettledOrderIds });
+      }
     }
     return res.status(503).json({ error: 'Database service credentials not configured on server' });
   }
@@ -367,13 +732,16 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'Valid dish payload (id, name) is required' });
         }
         let dish = sanitizeDishFields(rawDish);
+        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
         let { data, error } = await sb.from('dishes').upsert([dish]).select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('r2_key') || String(error.message || '').includes('original_price') || String(error.message || '').includes('is_combo') || String(error.message || '').includes('sort_order') || String(error.message || '').includes('stock_out_date') || String(error.message || '').includes('combo_items'))) {
+        if (error && isMissingColumnError(error)) {
           delete dish.r2_key;
           delete dish.original_price;
           delete dish.is_combo;
           delete dish.sort_order;
           delete dish.stock_out_date;
+          delete dish.stock_out_mode;
+          delete dish.corner_id;
           delete dish.combo_items;
           const match = String(error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
           if (match && match[1]) {
@@ -384,6 +752,14 @@ export default async function handler(req, res) {
           error = retry.error;
         }
         if (error) throw error;
+        if (pricingRow) {
+          try {
+            await sb.from('corner_dish_pricing').upsert([pricingRow], { onConflict: 'dish_id' });
+            if (Array.isArray(data) && data[0]) {
+              data[0] = { ...data[0], corner_price: pricingRow.corner_price, owner_markup: pricingRow.owner_markup };
+            }
+          } catch {}
+        }
         return res.status(200).json({ success: true, data });
       }
 
@@ -393,13 +769,16 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'Valid dish payload (id, name) is required' });
         }
         let dish = sanitizeDishFields(rawDish);
+        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
         let { data, error } = await sb.from('dishes').insert([dish]).select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('r2_key') || String(error.message || '').includes('original_price') || String(error.message || '').includes('is_combo') || String(error.message || '').includes('sort_order') || String(error.message || '').includes('stock_out_date') || String(error.message || '').includes('combo_items'))) {
+        if (error && isMissingColumnError(error)) {
           delete dish.r2_key;
           delete dish.original_price;
           delete dish.is_combo;
           delete dish.sort_order;
           delete dish.stock_out_date;
+          delete dish.stock_out_mode;
+          delete dish.corner_id;
           delete dish.combo_items;
           const match = String(error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
           if (match && match[1]) {
@@ -410,6 +789,14 @@ export default async function handler(req, res) {
           error = retry.error;
         }
         if (error) throw error;
+        if (pricingRow) {
+          try {
+            await sb.from('corner_dish_pricing').upsert([pricingRow], { onConflict: 'dish_id' });
+            if (Array.isArray(data) && data[0]) {
+              data[0] = { ...data[0], corner_price: pricingRow.corner_price, owner_markup: pricingRow.owner_markup };
+            }
+          } catch {}
+        }
         return res.status(200).json({ success: true, data });
       }
 
@@ -419,13 +806,19 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'Dish ID and updates payload are required' });
         }
         let updates = sanitizeDishFields(rawUpdates);
+        const pricingRow = await prepareAndSyncCornerPricing(sb, { id, ...rawUpdates }, { id, ...updates });
+        if (pricingRow) {
+          updates.price = pricingRow.corner_price + pricingRow.owner_markup;
+        }
         let { data, error } = await sb.from('dishes').update(updates).eq('id', id).select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('r2_key') || String(error.message || '').includes('original_price') || String(error.message || '').includes('is_combo') || String(error.message || '').includes('sort_order') || String(error.message || '').includes('stock_out_date') || String(error.message || '').includes('combo_items'))) {
+        if (error && isMissingColumnError(error)) {
           delete updates.r2_key;
           delete updates.original_price;
           delete updates.is_combo;
           delete updates.sort_order;
           delete updates.stock_out_date;
+          delete updates.stock_out_mode;
+          delete updates.corner_id;
           delete updates.combo_items;
           const match = String(error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
           if (match && match[1]) {
@@ -442,12 +835,14 @@ export default async function handler(req, res) {
           // If dish record was not yet in table, upsert it with ID to ensure persistence
           const upsertPayload = { id, ...updates };
           let upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
-          if (upsertRes.error && (upsertRes.error.code === '42703' || String(upsertRes.error.message || '').includes('r2_key') || String(upsertRes.error.message || '').includes('original_price') || String(upsertRes.error.message || '').includes('is_combo') || String(upsertRes.error.message || '').includes('sort_order') || String(upsertRes.error.message || '').includes('stock_out_date') || String(upsertRes.error.message || '').includes('combo_items'))) {
+          if (upsertRes.error && isMissingColumnError(upsertRes.error)) {
             delete upsertPayload.r2_key;
             delete upsertPayload.original_price;
             delete upsertPayload.is_combo;
             delete upsertPayload.sort_order;
             delete upsertPayload.stock_out_date;
+            delete upsertPayload.stock_out_mode;
+            delete upsertPayload.corner_id;
             delete upsertPayload.combo_items;
             const match = String(upsertRes.error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
             if (match && match[1]) {
@@ -461,20 +856,27 @@ export default async function handler(req, res) {
         if (!data || data.length === 0) {
           return res.status(404).json({ error: `Dish '${id}' not found in database to update` });
         }
+        if (pricingRow) {
+          try {
+            await sb.from('corner_dish_pricing').upsert([pricingRow], { onConflict: 'dish_id' });
+            data[0] = { ...data[0], corner_price: pricingRow.corner_price, owner_markup: pricingRow.owner_markup };
+          } catch {}
+        }
         return res.status(200).json({ success: true, data });
       }
 
       case 'toggle_stock': {
-        const { id, in_stock, stock_out_date } = body;
+        const { id, in_stock, stock_out_date, stock_out_mode } = body;
         if (!id || typeof in_stock !== 'boolean') {
           return res.status(400).json({ error: 'Dish ID and in_stock boolean are required' });
         }
         const updateFields = {
           in_stock,
-          ...(stock_out_date !== undefined ? { stock_out_date: in_stock ? null : (stock_out_date || null) } : {})
+          ...(stock_out_date !== undefined ? { stock_out_date: in_stock ? null : (stock_out_date || null) } : {}),
+          ...(stock_out_mode !== undefined ? { stock_out_mode: in_stock ? null : (stock_out_mode === 'manual' ? 'manual' : 'today') } : {})
         };
         let { data, error } = await sb.from('dishes').update(updateFields).eq('id', id).select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('stock_out_date'))) {
+        if (error && (error.code === '42703' || String(error.message || '').includes('stock_out_date') || String(error.message || '').includes('stock_out_mode'))) {
           const retry = await sb.from('dishes').update({ in_stock }).eq('id', id).select();
           data = retry.data;
           error = retry.error;
@@ -485,12 +887,14 @@ export default async function handler(req, res) {
           if (rawDish && rawDish.name) {
             const upsertPayload = sanitizeDishFields({ ...rawDish, id, ...updateFields });
             let upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
-            if (upsertRes.error && (upsertRes.error.code === '42703' || String(upsertRes.error.message || '').includes('stock_out_date') || String(upsertRes.error.message || '').includes('sort_order') || String(upsertRes.error.message || '').includes('is_combo') || String(upsertRes.error.message || '').includes('original_price') || String(upsertRes.error.message || '').includes('r2_key') || String(upsertRes.error.message || '').includes('combo_items'))) {
+            if (upsertRes.error && isMissingColumnError(upsertRes.error)) {
               delete upsertPayload.r2_key;
               delete upsertPayload.original_price;
               delete upsertPayload.is_combo;
               delete upsertPayload.sort_order;
               delete upsertPayload.stock_out_date;
+              delete upsertPayload.stock_out_mode;
+              delete upsertPayload.corner_id;
               delete upsertPayload.combo_items;
               upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
             }
@@ -512,10 +916,10 @@ export default async function handler(req, res) {
         }
         let { data, error } = await sb
           .from('dishes')
-          .update({ in_stock: true, stock_out_date: null })
+          .update({ in_stock: true, stock_out_date: null, stock_out_mode: null })
           .in('id', cleanIds)
           .select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('stock_out_date'))) {
+        if (error && (error.code === '42703' || String(error.message || '').includes('stock_out_date') || String(error.message || '').includes('stock_out_mode'))) {
           const retry = await sb
             .from('dishes')
             .update({ in_stock: true })
@@ -531,6 +935,9 @@ export default async function handler(req, res) {
       case 'delete_dish': {
         const { id } = body;
         if (!id) return res.status(400).json({ error: 'Dish ID is required' });
+        try {
+          await sb.from('corner_dish_pricing').delete().eq('dish_id', id);
+        } catch {}
         const { data, error } = await sb.from('dishes').delete().eq('id', id).select();
         if (error) throw error;
         if (!data || data.length === 0) {
@@ -546,9 +953,10 @@ export default async function handler(req, res) {
         }
         const catPayload = sanitizeCategoryFields(category);
         let { data, error } = await sb.from('categories').upsert([catPayload]).select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('image') || String(error.message || '').includes('sort_order'))) {
+        if (error && (error.code === '42703' || String(error.message || '').includes('image') || String(error.message || '').includes('sort_order') || String(error.message || '').includes('corner_id'))) {
           if (String(error.message || '').includes('image')) delete catPayload.image;
           delete catPayload.sort_order;
+          delete catPayload.corner_id;
           const retry = await sb.from('categories').upsert([catPayload]).select();
           data = retry.data;
           error = retry.error;
@@ -564,9 +972,10 @@ export default async function handler(req, res) {
         }
         const catPayload = sanitizeCategoryFields(category);
         let { data, error } = await sb.from('categories').insert([catPayload]).select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('image') || String(error.message || '').includes('sort_order'))) {
+        if (error && (error.code === '42703' || String(error.message || '').includes('image') || String(error.message || '').includes('sort_order') || String(error.message || '').includes('corner_id'))) {
           if (String(error.message || '').includes('image')) delete catPayload.image;
           delete catPayload.sort_order;
+          delete catPayload.corner_id;
           const retry = await sb.from('categories').insert([catPayload]).select();
           data = retry.data;
           error = retry.error;
@@ -583,9 +992,10 @@ export default async function handler(req, res) {
         let cleanUpdates = sanitizeCategoryFields(updates);
         delete cleanUpdates.id;
         let { data, error } = await sb.from('categories').update(cleanUpdates).eq('id', id).select();
-        if (error && (error.code === '42703' || String(error.message || '').includes('image') || String(error.message || '').includes('sort_order'))) {
+        if (error && (error.code === '42703' || String(error.message || '').includes('image') || String(error.message || '').includes('sort_order') || String(error.message || '').includes('corner_id'))) {
           if (String(error.message || '').includes('image')) delete cleanUpdates.image;
           if (error.code === '42703' || String(error.message || '').includes('sort_order')) delete cleanUpdates.sort_order;
+          if (error.code === '42703' || String(error.message || '').includes('corner_id')) delete cleanUpdates.corner_id;
           if (Object.keys(cleanUpdates).length > 0) {
             const retry = await sb.from('categories').update(cleanUpdates).eq('id', id).select();
             data = retry.data;
@@ -600,9 +1010,10 @@ export default async function handler(req, res) {
         if ((!data || data.length === 0) && Object.keys(cleanUpdates).length > 0) {
           const upsertPayload = { id, ...cleanUpdates };
           let upsertRes = await sb.from('categories').upsert([upsertPayload]).select();
-          if (upsertRes.error && (upsertRes.error.code === '42703' || String(upsertRes.error.message || '').includes('image') || String(upsertRes.error.message || '').includes('sort_order'))) {
+          if (upsertRes.error && (upsertRes.error.code === '42703' || String(upsertRes.error.message || '').includes('image') || String(upsertRes.error.message || '').includes('sort_order') || String(upsertRes.error.message || '').includes('corner_id'))) {
             if (String(upsertRes.error.message || '').includes('image')) delete upsertPayload.image;
             if (upsertRes.error.code === '42703' || String(upsertRes.error.message || '').includes('sort_order')) delete upsertPayload.sort_order;
+            if (upsertRes.error.code === '42703' || String(upsertRes.error.message || '').includes('corner_id')) delete upsertPayload.corner_id;
             if (Object.keys(upsertPayload).length > 1) {
               upsertRes = await sb.from('categories').upsert([upsertPayload]).select();
             } else {
@@ -901,6 +1312,300 @@ export default async function handler(req, res) {
         invalidateOrderActionMemoryCache();
         invalidateKitchenPollCache();
         return res.status(200).json({ success: true, message: 'All orders cleared successfully', deletedCount: data || 0 });
+      }
+
+      case 'list_corners': {
+        const { data: cornersRows, error: cornersErr } = await sb
+          .from('corners')
+          .select('*')
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true });
+        if (cornersErr) {
+          if (cornersErr.code === '42P01' || String(cornersErr.message || '').includes('does not exist')) {
+            return res.status(200).json({ success: true, corners: [], pricingRows: [] });
+          }
+          throw cornersErr;
+        }
+        let pricingRows = [];
+        try {
+          const { data: pRows } = await sb.from('corner_dish_pricing').select('*');
+          if (Array.isArray(pRows)) pricingRows = pRows;
+        } catch {}
+        const safeCorners = (cornersRows || []).map(row => ({
+          ...normalizeCornerRecord(row),
+          hasPin: Boolean(row.pin_hash)
+        }));
+        return res.status(200).json({ success: true, corners: safeCorners, pricingRows });
+      }
+
+      case 'save_corner': {
+        const rawCorner = body.corner;
+        const clean = sanitizeCornerInput(rawCorner);
+        if (!clean) {
+          return res.status(400).json({ error: 'Valid corner payload (id, name) is required' });
+        }
+        const { data: existingCorner } = await sb
+          .from('corners')
+          .select('id, pin_hash, pin_salt')
+          .eq('id', clean.id)
+          .maybeSingle();
+
+        let pinHash = existingCorner?.pin_hash ?? null;
+        let pinSalt = existingCorner?.pin_salt ?? null;
+        const rawPin = rawCorner?.pin !== undefined && rawCorner?.pin !== null ? String(rawCorner.pin).trim() : '';
+
+        if (clean.corner_type === 'personal' || rawCorner?.clearPin === true) {
+          pinHash = null;
+          pinSalt = null;
+        } else if (rawPin) {
+          if (!/^\d{4,6}$/.test(rawPin)) {
+            return res.status(400).json({ error: 'Corner PIN must be 4 to 6 digits' });
+          }
+          if (getPinRole(rawPin)) {
+            return res.status(409).json({ error: 'PIN conflicts with Main Kitchen or Owner PIN' });
+          }
+          const { data: riderMatch } = await sb.from('riders').select('pin').eq('pin', rawPin).maybeSingle();
+          if (riderMatch) {
+            return res.status(409).json({ error: 'PIN is already assigned to a delivery rider' });
+          }
+          const { data: otherCorners } = await sb.from('corners').select('id, pin_hash, pin_salt').neq('id', clean.id);
+          const collision = (otherCorners || []).some(c => c.pin_hash && verifyCornerPinHash(rawPin, c.pin_salt || '', c.pin_hash));
+          if (collision) {
+            return res.status(409).json({ error: 'PIN already assigned to another corner' });
+          }
+          pinSalt = generateCornerPinSalt();
+          pinHash = hashCornerPin(rawPin, pinSalt);
+        }
+
+        const nowIso = new Date().toISOString();
+        const upsertRow = {
+          ...clean,
+          pin_hash: pinHash,
+          pin_salt: pinSalt,
+          updated_at: nowIso
+        };
+        const { data: savedRow, error: saveErr } = await sb
+          .from('corners')
+          .upsert([upsertRow], { onConflict: 'id' })
+          .select()
+          .single();
+        if (saveErr) throw saveErr;
+        invalidatePublicCornersCache();
+        invalidateOrderActionMemoryCache();
+        invalidateKitchenPollCache();
+        return res.status(200).json({
+          success: true,
+          corner: { ...normalizeCornerRecord(savedRow), hasPin: Boolean(savedRow.pin_hash) }
+        });
+      }
+
+      case 'delete_corner': {
+        const cleanCid = String(body.id || '').trim().toLowerCase();
+        if (!cleanCid) return res.status(400).json({ error: 'Corner ID is required' });
+        try { await sb.from('dishes').update({ corner_id: null }).eq('corner_id', cleanCid); } catch {}
+        try { await sb.from('categories').update({ corner_id: null }).eq('corner_id', cleanCid); } catch {}
+        try { await sb.from('corner_dish_pricing').delete().eq('corner_id', cleanCid); } catch {}
+        const { error: delErr } = await sb.from('corners').delete().eq('id', cleanCid);
+        if (delErr) throw delErr;
+        invalidatePublicCornersCache();
+        invalidateOrderActionMemoryCache();
+        invalidateKitchenPollCache();
+        return res.status(200).json({ success: true, id: cleanCid });
+      }
+
+      case 'save_corner_item_cuts': {
+        const rawItems = Array.isArray(body.items) ? body.items : (body.dishId ? [body] : []);
+        if (rawItems.length === 0) {
+          return res.status(400).json({ error: 'At least one item pricing entry is required' });
+        }
+        const nowIso = new Date().toISOString();
+        const results = [];
+        for (const it of rawItems) {
+          const dishId = String(it.dishId ?? it.dish_id ?? '').trim();
+          const cornerId = String(it.cornerId ?? it.corner_id ?? '').trim().toLowerCase();
+          if (!dishId || !cornerId) continue;
+          const cornerPrice = Math.max(0, Math.round(Number(it.cornerPrice ?? it.corner_price ?? 0) || 0));
+          const ownerMarkup = Math.max(0, Math.round(Number(it.ownerMarkup ?? it.owner_markup ?? 0) || 0));
+          const customerPrice = cornerPrice + ownerMarkup;
+          const { error: pErr } = await sb.from('corner_dish_pricing').upsert([{
+            dish_id: dishId,
+            corner_id: cornerId,
+            corner_price: cornerPrice,
+            owner_markup: ownerMarkup,
+            updated_at: nowIso
+          }], { onConflict: 'dish_id' });
+          if (pErr) throw pErr;
+          const { error: dErr } = await sb.from('dishes').update({ price: customerPrice }).eq('id', dishId);
+          if (dErr) throw dErr;
+          results.push({ dish_id: dishId, corner_id: cornerId, corner_price: cornerPrice, owner_markup: ownerMarkup, customer_price: customerPrice });
+        }
+        invalidateOrderActionMemoryCache();
+        return res.status(200).json({ success: true, items: results });
+      }
+
+      case 'corner_get_portal_data': {
+        const scope = resolveCornerScopeId(body, auth, userRole);
+        if (scope.error) return res.status(scope.status).json({ error: scope.error });
+        const { data: cornerRow, error: cErr } = await sb.from('corners').select('*').eq('id', scope.cornerId).maybeSingle();
+        if (cErr) throw cErr;
+        if (!cornerRow) return res.status(404).json({ error: 'Corner not found' });
+        if (cornerRow.corner_type !== 'outside') {
+          return res.status(403).json({ error: 'Personal corners do not have an external vendor portal' });
+        }
+        const [{ data: rawDishes, error: dErr }, { data: pricingRows }, { data: rawCats }] = await Promise.all([
+          sb.from('dishes').select('*').eq('corner_id', scope.cornerId).order('sort_order', { ascending: true }),
+          sb.from('corner_dish_pricing').select('dish_id, corner_id, corner_price').eq('corner_id', scope.cornerId),
+          sb.from('categories').select('id, name, emoji, slug, corner_id, sort_order').eq('corner_id', scope.cornerId).order('sort_order', { ascending: true })
+        ]);
+        if (dErr) throw dErr;
+        const todayKey = getOperationalDayKey();
+        const effectiveDishes = (rawDishes || []).map(d => ({
+          ...d,
+          in_stock: resolveEffectiveDishInStock(d, todayKey)
+        }));
+        const dishes = buildCornerPortalDishes(effectiveDishes, pricingRows || [], scope.cornerId);
+        return res.status(200).json({
+          success: true,
+          corner: toStorefrontCorner(cornerRow),
+          dishes,
+          categories: rawCats || [],
+          operationalDayKey: todayKey
+        });
+      }
+
+      case 'corner_toggle_open': {
+        const scope = resolveCornerScopeId(body, auth, userRole);
+        if (scope.error) return res.status(scope.status).json({ error: scope.error });
+        const { data: cornerRow, error: cErr } = await sb.from('corners').select('*').eq('id', scope.cornerId).maybeSingle();
+        if (cErr) throw cErr;
+        if (!cornerRow) return res.status(404).json({ error: 'Corner not found' });
+        if (cornerRow.is_enabled_by_kitchen === false) {
+          return res.status(403).json({
+            error: 'This corner is locked OFF by Savera Main Kitchen. Contact Main Kitchen to re-enable.',
+            lockedByKitchen: true
+          });
+        }
+        const isOpen = Boolean(body.isOpen ?? body.is_open_by_corner);
+        const { data: updated, error: uErr } = await sb
+          .from('corners')
+          .update({ is_open_by_corner: isOpen, updated_at: new Date().toISOString() })
+          .eq('id', scope.cornerId)
+          .select()
+          .single();
+        if (uErr) throw uErr;
+        invalidatePublicCornersCache();
+        invalidateOrderActionMemoryCache();
+        invalidateKitchenPollCache();
+        return res.status(200).json({ success: true, corner: toStorefrontCorner(updated) });
+      }
+
+      case 'corner_toggle_stock': {
+        const scope = resolveCornerScopeId(body, auth, userRole);
+        if (scope.error) return res.status(scope.status).json({ error: scope.error });
+        const dishId = String(body.id || '').trim();
+        if (!dishId) return res.status(400).json({ error: 'Dish ID is required' });
+        const { data: existingDish, error: dErr } = await sb.from('dishes').select('*').eq('id', dishId).maybeSingle();
+        if (dErr) throw dErr;
+        if (!existingDish) return res.status(404).json({ error: 'Dish not found' });
+        if (String(existingDish.corner_id || '').trim().toLowerCase() !== scope.cornerId) {
+          return res.status(403).json({ error: 'Forbidden: Dish belongs to another kitchen or corner' });
+        }
+        const rawMode = String(body.mode || (body.in_stock === true ? 'on' : (body.stock_out_mode || 'today'))).trim().toLowerCase();
+        const isOn = rawMode === 'on' || body.in_stock === true;
+        const stockOutMode = isOn ? null : (rawMode === 'manual' ? 'manual' : 'today');
+        const stockOutDate = isOn ? null : (stockOutMode === 'today' ? getOperationalDayKey() : null);
+
+        let { data: updatedRows, error: uErr } = await sb
+          .from('dishes')
+          .update({ in_stock: isOn, stock_out_mode: stockOutMode, stock_out_date: stockOutDate })
+          .eq('id', dishId)
+          .select();
+        if (uErr && (uErr.code === '42703' || String(uErr.message || '').includes('stock_out_mode') || String(uErr.message || '').includes('stock_out_date'))) {
+          const retry = await sb.from('dishes').update({ in_stock: isOn }).eq('id', dishId).select();
+          updatedRows = retry.data;
+          uErr = retry.error;
+        }
+        if (uErr) throw uErr;
+        invalidateOrderActionMemoryCache();
+        return res.status(200).json({ success: true, dish: updatedRows?.[0] || { id: dishId, corner_id: scope.cornerId, in_stock: isOn, stock_out_mode: stockOutMode, stock_out_date: stockOutDate } });
+      }
+
+      case 'list_corner_payouts': {
+        const [{ data: cornersRows, error: cErr }, { data: pricingRows }, { data: payoutsRows }, { data: ordersRows, error: oErr }] = await Promise.all([
+          sb.from('corners').select('*').order('sort_order', { ascending: true }),
+          sb.from('corner_dish_pricing').select('*'),
+          sb.from('corner_payouts').select('*').order('paid_at', { ascending: false }).limit(200),
+          sb.from('orders').select('id, status, items, address_details, settled_corners, created_at').eq('status', 'delivered').order('created_at', { ascending: false }).limit(1500)
+        ]);
+        if (cErr && (cErr.code === '42P01' || String(cErr.message || '').includes('does not exist'))) {
+          return res.status(200).json({ success: true, mainKitchenSummary: {}, corners: [] });
+        }
+        if (cErr) throw cErr;
+        if (oErr) throw oErr;
+        const ledger = computeCornerUnsettledAndLedger(ordersRows || [], cornersRows || [], pricingRows || [], payoutsRows || []);
+        return res.status(200).json({ success: true, ...ledger });
+      }
+
+      case 'mark_corner_paid': {
+        const cleanCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
+        if (!cleanCid) return res.status(400).json({ error: 'cornerId is required' });
+        const softwareFee = Math.max(0, Math.round(Number(body.softwareFee ?? body.software_fee ?? 0) || 0));
+
+        const [{ data: cornersRows, error: cErr }, { data: pricingRows }, { data: payoutsRows }, { data: ordersRows, error: oErr }] = await Promise.all([
+          sb.from('corners').select('*'),
+          sb.from('corner_dish_pricing').select('*'),
+          sb.from('corner_payouts').select('*'),
+          sb.from('orders').select('id, status, items, address_details, settled_corners, created_at').eq('status', 'delivered').order('created_at', { ascending: false }).limit(1500)
+        ]);
+        if (cErr) throw cErr;
+        if (oErr) throw oErr;
+
+        const ledger = computeCornerUnsettledAndLedger(ordersRows || [], cornersRows || [], pricingRows || [], payoutsRows || []);
+        const st = ledger.corners.find(c => c.corner.id === cleanCid);
+        if (!st || st.unsettledOrderCount === 0) {
+          return res.status(400).json({ error: 'No unsettled delivered orders to mark paid for this corner' });
+        }
+
+        const matchedOrders = (ordersRows || []).filter(o => st.unsettledOrderIds.includes(o.id));
+        const createdTimes = matchedOrders.map(o => Number(o.created_at) || 0).filter(Boolean);
+        const periodStart = createdTimes.length > 0 ? Math.min(...createdTimes) : Date.now();
+        const periodEnd = createdTimes.length > 0 ? Math.max(...createdTimes) : Date.now();
+        const netPaid = Math.max(0, st.unsettledNetCornerShare - softwareFee);
+        const payoutId = `cpay_${cleanCid}_${Date.now()}`;
+
+        const payoutPayload = {
+          id: payoutId,
+          corner_id: cleanCid,
+          period_start: periodStart,
+          period_end: periodEnd,
+          order_ids: st.unsettledOrderIds,
+          item_count: st.unsettledItemCount,
+          gross_corner_sales: st.unsettledGrossSales,
+          coupon_deduction_corner: st.unsettledCouponDeduction,
+          net_corner_share: st.unsettledNetCornerShare,
+          software_fee: softwareFee,
+          net_paid: netPaid,
+          payout_ref: body.payoutRef ? String(body.payoutRef).trim().slice(0, 80) : null,
+          note: body.note ? String(body.note).trim().slice(0, 240) : null,
+          paid_by: auth.payload?.role || 'owner',
+          paid_at: new Date().toISOString()
+        };
+
+        const { data: insertedPayout, error: pErr } = await sb.from('corner_payouts').insert([payoutPayload]).select().single();
+        if (pErr) throw pErr;
+
+        for (const order of matchedOrders) {
+          const prevSettled = (order.settled_corners && typeof order.settled_corners === 'object') ? order.settled_corners : {};
+          const nextSettled = { ...prevSettled, [cleanCid]: payoutId };
+          await sb.from('orders').update({ settled_corners: nextSettled }).eq('id', order.id);
+        }
+
+        invalidateOrderActionMemoryCache();
+        return res.status(200).json({
+          success: true,
+          payout: insertedPayout || payoutPayload,
+          updatedOrderIds: st.unsettledOrderIds
+        });
       }
 
       case 'settle_rider_cash': {

@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import crypto from 'crypto';
 import https from 'https';
 import fs from 'fs';
-import { verifyAdminToken, verifyAdminPin, createAdminToken, getPinRole, signData, safeEqual } from './api/_auth.js';
+import { verifyAdminToken, verifyAdminPin, createAdminToken, getPinRole, signData, safeEqual, authenticateCornerPin, verifyCornerSessionActive } from './api/_auth.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
@@ -63,6 +63,7 @@ function r2DevMiddlewarePlugin() {
           '/admin': '/admin.html',
           '/owner': '/owner.html',
           '/delivery': '/delivery.html',
+          '/corner': '/corner.html',
           '/about': '/about.html',
           '/contact': '/contact.html',
           '/pricing': '/pricing.html',
@@ -112,7 +113,7 @@ function r2DevMiddlewarePlugin() {
                     if (safeEqual(signature, expectedSignature)) {
                       try {
                         const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-                        if (payload && (payload.role === 'admin' || payload.role === 'owner' || payload.role === 'rider')) {
+                        if (payload && ['admin', 'owner', 'rider', 'corner'].includes(payload.role)) {
                           const maxRefreshAge = 24 * 60 * 60 * 1000;
                           if (payload.iat && (Date.now() - payload.iat < maxRefreshAge)) {
                             if (payload.role === 'rider' && payload.riderPin) {
@@ -135,11 +136,41 @@ function r2DevMiddlewarePlugin() {
                                 } catch {}
                               }
                             }
-                            const extraPayload = (payload.role === 'rider' && payload.riderPin) ? { riderPin: payload.riderPin } : {};
+                            let refreshedCorner = null;
+                            if (payload.role === 'corner') {
+                              if (!payload.cornerId) {
+                                res.statusCode = 401;
+                                res.setHeader('Content-Type', 'application/json');
+                                return res.end(JSON.stringify({ error: 'Corner session missing corner scope' }));
+                              }
+                              const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+                              const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+                              const cornerCheck = await verifyCornerSessionActive(payload.cornerId, {
+                                supabaseUrl,
+                                serviceKey,
+                                cornersList: body?.simulateCorners
+                              });
+                              if (!cornerCheck.valid) {
+                                res.statusCode = 401;
+                                res.setHeader('Content-Type', 'application/json');
+                                return res.end(JSON.stringify({ error: 'Corner counter is deactivated or no longer exists' }));
+                              }
+                              refreshedCorner = cornerCheck.corner;
+                            }
+                            const extraPayload = (payload.role === 'rider' && payload.riderPin)
+                              ? { riderPin: payload.riderPin }
+                              : ((payload.role === 'corner' && payload.cornerId) ? { cornerId: payload.cornerId } : {});
                             const refreshedToken = createAdminToken(undefined, payload.role, extraPayload);
                             res.statusCode = 200;
                             res.setHeader('Content-Type', 'application/json');
-                            return res.end(JSON.stringify({ success: true, token: refreshedToken, role: payload.role, ...(payload.riderPin ? { riderPin: payload.riderPin } : {}), expiresIn: 43200 }));
+                            return res.end(JSON.stringify({
+                              success: true,
+                              token: refreshedToken,
+                              role: payload.role,
+                              ...(payload.riderPin ? { riderPin: payload.riderPin } : {}),
+                              ...(payload.role === 'corner' && payload.cornerId ? { cornerId: payload.cornerId, ...(refreshedCorner ? { corner: refreshedCorner } : {}) } : {}),
+                              expiresIn: 43200
+                            }));
                           }
                         }
                       } catch {}
@@ -160,10 +191,14 @@ function r2DevMiddlewarePlugin() {
               };
 
               const pin = body.pin;
-              let role = getPinRole(pin);
+              const portalHint = String(body?.portal || '').trim().toLowerCase();
+              const requestedCornerId = body?.cornerId ? String(body.cornerId).trim().toLowerCase() : null;
+              let role = portalHint === 'corner' ? null : getPinRole(pin);
               let dynamicRider = null;
+              let dynamicCorner = null;
 
-              if (!role || role === 'rider') {
+              if (portalHint !== 'corner') {
+                if (!role || role === 'rider') {
                 const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
                 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
                 if (supabaseUrl && serviceKey) {
@@ -208,11 +243,29 @@ function r2DevMiddlewarePlugin() {
                     dynamicRider = matched;
                   }
                 }
+                }
+              }
+
+              if (portalHint === 'corner' || !role) {
+                const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+                const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+                const cornerAuth = await authenticateCornerPin(pin, {
+                  cornerId: requestedCornerId,
+                  supabaseUrl,
+                  serviceKey,
+                  cornersList: body?.simulateCorners
+                });
+                if (cornerAuth.matched && cornerAuth.corner) {
+                  role = 'corner';
+                  dynamicCorner = cornerAuth.corner;
+                }
               }
 
               if (role) {
                 const cleanPinStr = String(pin).trim();
-                const extraPayload = role === 'rider' ? { riderPin: cleanPinStr } : {};
+                const extraPayload = role === 'rider'
+                  ? { riderPin: cleanPinStr }
+                  : (role === 'corner' && dynamicCorner?.id ? { cornerId: dynamicCorner.id } : {});
                 const token = createAdminToken(undefined, role, extraPayload);
                 let safeRiderProfile = null;
                 if (role === 'rider') {
@@ -248,6 +301,10 @@ function r2DevMiddlewarePlugin() {
                   ...(role === 'rider' ? {
                     riderPin: cleanPinStr,
                     rider: safeRiderProfile
+                  } : {}),
+                  ...(role === 'corner' && dynamicCorner ? {
+                    cornerId: dynamicCorner.id,
+                    corner: dynamicCorner
                   } : {}),
                   expiresIn: 43200
                 }));
@@ -929,6 +986,7 @@ export default defineConfig({
         admin: resolve(__dirname, 'admin.html'),
         delivery: resolve(__dirname, 'delivery.html'),
         owner: resolve(__dirname, 'owner.html'),
+        corner: resolve(__dirname, 'corner.html'),
         contact: resolve(__dirname, 'contact.html'),
         pricing: resolve(__dirname, 'pricing.html'),
         terms: resolve(__dirname, 'terms.html'),

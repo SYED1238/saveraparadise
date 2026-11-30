@@ -6,7 +6,7 @@
  * Implements persistent serverless rate limiting using both in-memory caching
  * and signed cryptographic state cookies to withstand container cold starts.
  */
-import { verifyAdminPin, createAdminToken, signPayload, verifySignedPayload, signData, safeEqual, getPinRole } from './_auth.js';
+import { verifyAdminPin, createAdminToken, signPayload, verifySignedPayload, signData, safeEqual, getPinRole, authenticateCornerPin, verifyCornerSessionActive } from './_auth.js';
 
 // Fast in-memory rate limiting layer for active container lifetime
 const FAILED_ATTEMPTS = new Map();
@@ -141,9 +141,11 @@ export default async function handler(req, res) {
         if (safeEqual(signature, expectedSignature)) {
           try {
             const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-            if (payload && (payload.role === 'admin' || payload.role === 'owner' || payload.role === 'rider')) {
+            if (payload && ['admin', 'owner', 'rider', 'corner'].includes(payload.role)) {
               const maxRefreshAge = 24 * 60 * 60 * 1000;
               if (Date.now() - (payload.iat || 0) < maxRefreshAge) {
+                const isProdEnv = process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production';
+                const isTestMode = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
                 if (payload.role === 'rider' && payload.riderPin) {
                   const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
                   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -162,13 +164,33 @@ export default async function handler(req, res) {
                     } catch {}
                   }
                 }
-                const extraPayload = (payload.role === 'rider' && payload.riderPin) ? { riderPin: payload.riderPin } : {};
+                let refreshedCorner = null;
+                if (payload.role === 'corner') {
+                  if (!payload.cornerId) {
+                    return res.status(401).json({ error: 'Corner session missing corner scope' });
+                  }
+                  const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+                  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+                  const cornerCheck = await verifyCornerSessionActive(payload.cornerId, {
+                    supabaseUrl,
+                    serviceKey,
+                    cornersList: (!isProdEnv && isTestMode) ? body?.simulateCorners : null
+                  });
+                  if (!cornerCheck.valid) {
+                    return res.status(401).json({ error: 'Corner counter is deactivated or no longer exists' });
+                  }
+                  refreshedCorner = cornerCheck.corner;
+                }
+                const extraPayload = (payload.role === 'rider' && payload.riderPin)
+                  ? { riderPin: payload.riderPin }
+                  : ((payload.role === 'corner' && payload.cornerId) ? { cornerId: payload.cornerId } : {});
                 const refreshedToken = createAdminToken(undefined, payload.role, extraPayload);
                 return res.status(200).json({
                   success: true,
                   token: refreshedToken,
                   role: payload.role,
                   ...(payload.riderPin ? { riderPin: payload.riderPin } : {}),
+                  ...(payload.role === 'corner' && payload.cornerId ? { cornerId: payload.cornerId, ...(refreshedCorner ? { corner: refreshedCorner } : {}) } : {}),
                   expiresIn: 43200
                 });
               }
@@ -193,12 +215,18 @@ export default async function handler(req, res) {
     '8811': { name: 'Arif Khan', phone: '+91 95555 44444', vehicle: '⚡ Ather 450X EV', avatar: '⚡', avatarImg: DEFAULT_RIDER_AVATAR_URL, maxActiveOrders: 1 }
   };
 
-  let role = getPinRole(pin);
-  let dynamicRiderRecord = null;
+  const portalHint = String(body?.portal || '').trim().toLowerCase();
+  const requestedCornerId = body?.cornerId ? String(body.cornerId).trim().toLowerCase() : null;
+  const isProdEnv = process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production';
+  const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 
-  // Always query Supabase public.riders when (!role || role === 'rider') so full rider profile is hydrated
-  if (!role || role === 'rider') {
-    const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+  let role = portalHint === 'corner' ? null : getPinRole(pin);
+  let dynamicRiderRecord = null;
+  let dynamicCornerRecord = null;
+
+  // Always query Supabase public.riders when (portalHint !== 'corner' && (!role || role === 'rider')) so full rider profile is hydrated
+  if (portalHint !== 'corner') {
+    if (!role || role === 'rider') {
     const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
@@ -226,7 +254,7 @@ export default async function handler(req, res) {
       } catch (err) {
         console.warn('[AdminAuth] Error checking dynamic riders table:', err?.message);
       }
-    } else if (isTestEnv && body?.simulateDynamicRiders) {
+    } else if (!isProdEnv && isTestEnv && body?.simulateDynamicRiders) {
       const dynamicList = body.simulateDynamicRiders;
       const matched = Array.isArray(dynamicList) ? dynamicList.find(r => String(r.pin).trim() === String(pin).trim()) : null;
       if (matched) {
@@ -239,6 +267,23 @@ export default async function handler(req, res) {
         role = 'rider';
         dynamicRiderRecord = matched;
       }
+    }
+    }
+  }
+
+  // Authenticate Outside Corner PINs when portalHint === 'corner' or no admin/owner/rider matched
+  if (portalHint === 'corner' || !role) {
+    const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const cornerAuth = await authenticateCornerPin(pin, {
+      cornerId: requestedCornerId,
+      supabaseUrl,
+      serviceKey,
+      cornersList: (!isProdEnv && isTestEnv) ? body?.simulateCorners : null
+    });
+    if (cornerAuth.matched && cornerAuth.corner) {
+      role = 'corner';
+      dynamicCornerRecord = cornerAuth.corner;
     }
   }
 
@@ -256,7 +301,9 @@ export default async function handler(req, res) {
 
   FAILED_ATTEMPTS.delete(clientIp);
   clearRateLimitCookie(res);
-  const extraPayload = role === 'rider' ? { riderPin: String(pin).trim() } : {};
+  const extraPayload = role === 'rider'
+    ? { riderPin: String(pin).trim() }
+    : (role === 'corner' && dynamicCornerRecord?.id ? { cornerId: dynamicCornerRecord.id } : {});
   const token = createAdminToken(undefined, role, extraPayload);
   let safeRiderProfile = null;
   if (role === 'rider') {
@@ -302,6 +349,7 @@ export default async function handler(req, res) {
     token,
     role,
     ...(role === 'rider' ? { riderPin: String(pin).trim(), rider: safeRiderProfile } : {}),
+    ...(role === 'corner' && dynamicCornerRecord ? { cornerId: dynamicCornerRecord.id, corner: dynamicCornerRecord } : {}),
     expiresIn: 43200 // 12 hours in seconds
   });
 }

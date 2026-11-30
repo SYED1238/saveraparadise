@@ -153,6 +153,7 @@
     <div class="mobile-nav-drawer" id="mobile-nav-drawer">
       <nav class="mobile-nav-links">
         <a href="#menu-section" class="mobile-nav-item">🍔 Explore Menu</a>
+        <button type="button" class="mobile-nav-item" id="mobile-nav-corners" style="display: none; background: none; border: none; text-align: left; width: 100%; cursor: pointer;">🏪 Corners</button>
         <a href="#special-offers" class="mobile-nav-item" id="mobile-nav-offers">🔥 Special Offers</a>
         <a href="#track-order" class="mobile-nav-item" id="mobile-nav-track">🛵 Track Orders</a>
         <button type="button" class="mobile-nav-item" id="mobile-nav-my-orders" style="background: none; border: none; text-align: left; width: 100%; cursor: pointer;">🛍️ My Orders</button>
@@ -339,6 +340,9 @@
             <button class="clear-search-btn" id="clear-search-btn" style="display: none;">✕</button>
           </div>
         </div>
+
+        <!-- Storefront Partner Corners Switcher (Auto-hidden when all corners disabled) -->
+        <div class="corners-storefront-bar" id="corners-storefront-bar" style="display: none;" aria-label="Savera Corners"></div>
 
         <!-- Category Header Row with Small View All -->
         <div class="category-header-row" id="category-header-row">
@@ -4170,6 +4174,14 @@
           <path d="M12 3.5C7.8 3.5 4.3 6 4 9.5h16c-.3-3.5-3.8-6-8-6zM3.5 12h17a1 1 0 0 1 1 1v.5a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1v-.5a1 1 0 0 1 1-1zm1 4.5h15c-.4 2.8-3.6 4.8-7.5 4.8s-7.1-2-7.5-4.8z"/>
         </svg>
         <span class="capsule-label">Menu</span>
+      </button>
+
+      <!-- Corners Button (Auto-hidden when every corner disabled by Kitchen) -->
+      <button class="capsule-nav-btn" id="nav-btn-corners" aria-label="Explore Corners" title="Corners" style="display: none;">
+        <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M4 4h16l1.2 4.8A2.2 2.2 0 0 1 19 11.5a2.3 2.3 0 0 1-2-.9 2.3 2.3 0 0 1-3.3 0 2.3 2.3 0 0 1-3.4 0 2.3 2.3 0 0 1-3.3 0 2.3 2.3 0 0 1-2 .9 2.2 2.2 0 0 1-2.2-2.7L4 4zm1 9.5h14V20a1 1 0 0 1-1 1h-4v-5H10v5H6a1 1 0 0 1-1-1v-6.5z"/>
+        </svg>
+        <span class="capsule-label">Corners</span>
       </button>
 
       <!-- Category Button -->

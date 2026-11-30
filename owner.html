@@ -291,7 +291,16 @@
             <span class="owner-nav-label">Fleet</span>
           </button>
 
-          <!-- 6. CALENDAR & REPORTS -->
+          <!-- 6. CORNERS LEDGER & MARKUPS -->
+          <button type="button" class="owner-nav-btn" id="owner-nav-corners" data-target="view-owner-corners" aria-label="Corners Ledger & Settlements">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-store"></i>
+              <span class="owner-nav-badge" id="nav-badge-corners" style="display: none;">0</span>
+            </div>
+            <span class="owner-nav-label">Corners</span>
+          </button>
+
+          <!-- 7. CALENDAR & REPORTS -->
           <button type="button" class="owner-nav-btn" id="owner-nav-reports" data-target="view-reports" aria-label="Sales Calendar & Reports">
             <div class="owner-icon-bubble">
               <i class="fa-solid fa-calendar-days"></i>
@@ -1609,6 +1618,89 @@
           </div><!-- End #report-dynamic-content -->
         </section>
       </div><!-- End #view-reports -->
+
+      <!-- ========================================================== -->
+      <!-- VIEW 7: CORNERS SEPARATED LEDGER, MARKUPS & PAYOUTS        -->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab" id="view-owner-corners" style="display: none;">
+        <section class="owner-section">
+          <div class="section-header-row" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-store"></i> Savera Corners — Separate Ledger &amp; Payouts</h2>
+              <p class="section-sub">Main Kitchen + Personal counters stay 100% separate from Outside Corner partner sales, item markups, software fee deductions &amp; manual settlements.</p>
+            </div>
+            <button type="button" class="btn-owner-action" id="btn-owner-refresh-corners">
+              <i class="fa-solid fa-rotate"></i> Refresh Corner Ledger
+            </button>
+          </div>
+
+          <!-- Separated Summary Tiles -->
+          <div class="owner-corners-summary-grid" id="owner-corners-summary-row">
+            <div class="owner-corner-kpi-card">
+              <span class="ock-label">Main Kitchen + Personal Revenue</span>
+              <strong class="ock-val" id="owner-corner-main-sales">₹0</strong>
+              <span class="ock-sub">Excludes Outside Corner pass-through</span>
+            </div>
+            <div class="owner-corner-kpi-card">
+              <span class="ock-label">Outside Corners Gross Base</span>
+              <strong class="ock-val" id="owner-corner-base-sales">₹0</strong>
+              <span class="ock-sub">Partner rate subtotal across orders</span>
+            </div>
+            <div class="owner-corner-kpi-card is-gold">
+              <span class="ock-label">Owner Item Cut / Markup Earned</span>
+              <strong class="ock-val" id="owner-corner-markup-earned">₹0</strong>
+              <span class="ock-sub">Extra per-item margin added by Owner</span>
+            </div>
+            <div class="owner-corner-kpi-card is-emerald">
+              <span class="ock-label">Unsettled Due to Corners</span>
+              <strong class="ock-val" id="owner-corner-due-total">₹0</strong>
+              <span class="ock-sub">Before software fee deduction</span>
+            </div>
+          </div>
+
+          <!-- Master Offer Controls -->
+          <div class="owner-corners-master-bar" id="owner-corners-master-bar">
+            <label class="oc-toggle-label">
+              <input type="checkbox" id="owner-toggle-corners-coupons" checked>
+              <span>Allow Promo Coupons on Outside Corners</span>
+            </label>
+            <label class="oc-toggle-label">
+              <input type="checkbox" id="owner-toggle-corners-dynamic" checked>
+              <span>Allow Dynamic Deals on Outside Corners</span>
+            </label>
+            <span class="oc-personal-note"><i class="fa-solid fa-snowflake"></i> Personal / Inside counters flow directly inside Main Kitchen without separate billing or markups.</span>
+          </div>
+
+          <!-- Outside Corner Manual Settlements -->
+          <h3 class="owner-corner-subhead"><i class="fa-solid fa-money-check-dollar"></i> Outside Corner Payouts (Manual)</h3>
+          <div class="owner-corners-settlement-list" id="owner-corners-settlement-list">
+            <div style="padding:18px; color:#64748B;">Loading corner settlement balances...</div>
+          </div>
+
+          <!-- Owner Per-Item Cut / Markup Editor -->
+          <div style="margin-top:26px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+              <div>
+                <h3 class="owner-corner-subhead" style="margin:0;"><i class="fa-solid fa-tags"></i> Corner Menu Item Cuts (Corner Rate + Owner Cut = Storefront Price)</h3>
+                <p style="margin:3px 0 0; font-size:0.8rem; color:#64748B;">Outside Corners see ONLY Corner Rate on their portal &amp; bills. Customers pay Corner Rate + Owner Cut.</p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select id="owner-cut-corner-select" class="owner-form-input" style="min-width:190px; padding:8px 12px;"></select>
+                <button type="button" class="btn-mark-payout-paid" id="btn-publish-corner-cuts">
+                  <i class="fa-solid fa-cloud-arrow-up"></i> Publish Cuts to Menu
+                </button>
+              </div>
+            </div>
+            <div class="owner-corners-markup-editor" id="owner-corners-markup-editor"></div>
+          </div>
+
+          <!-- Payout History -->
+          <div style="margin-top:26px;">
+            <h3 class="owner-corner-subhead"><i class="fa-solid fa-clock-rotate-left"></i> Corner Payout History</h3>
+            <div id="owner-corners-payout-history"></div>
+          </div>
+        </section>
+      </div><!-- End #view-owner-corners -->
 
     </main>
 

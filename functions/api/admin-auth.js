@@ -4,7 +4,7 @@
  * Validates the manager PIN against server-side configuration and issues
  * a cryptographically signed HMAC bearer token for privileged operations.
  */
-import { verifyAdminPin, createAdminToken, signPayload, verifySignedPayload, getPinRole, safeEqual, signData } from './_auth.js';
+import { verifyAdminPin, createAdminToken, signPayload, verifySignedPayload, getPinRole, safeEqual, signData, authenticateCornerPin, verifyCornerSessionActive } from './_auth.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
 
 const FAILED_ATTEMPTS = new Map();
@@ -97,9 +97,15 @@ export async function onRequest(context) {
         if (safeEqual(signature, expectedSignature)) {
           try {
             const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-            if (payload && (payload.role === 'admin' || payload.role === 'owner' || payload.role === 'rider')) {
+            if (payload && ['admin', 'owner', 'rider', 'corner'].includes(payload.role)) {
               const maxRefreshAge = 24 * 60 * 60 * 1000;
               if (payload.iat && (Date.now() - payload.iat < maxRefreshAge)) {
+                const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+                  (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+                const isTestEnv = Boolean(
+                  (env && (env.NODE_ENV === 'test' || env.ENVIRONMENT === 'test')) ||
+                  (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))))
+                );
                 if (payload.role === 'rider' && payload.riderPin) {
                   const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
                     (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
@@ -120,13 +126,35 @@ export async function onRequest(context) {
                     } catch {}
                   }
                 }
-                const extraPayload = (payload.role === 'rider' && payload.riderPin) ? { riderPin: payload.riderPin } : {};
+                let refreshedCorner = null;
+                if (payload.role === 'corner') {
+                  if (!payload.cornerId) {
+                    return jsonResponse({ error: 'Corner session missing corner scope' }, 401, Object.fromEntries(corsHeaders.entries()));
+                  }
+                  const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+                    (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
+                  const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+                    (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+                  const cornerCheck = await verifyCornerSessionActive(payload.cornerId, {
+                    supabaseUrl,
+                    serviceKey,
+                    cornersList: (!isProdEnv && isTestEnv) ? body?.simulateCorners : null
+                  });
+                  if (!cornerCheck.valid) {
+                    return jsonResponse({ error: 'Corner counter is deactivated or no longer exists' }, 401, Object.fromEntries(corsHeaders.entries()));
+                  }
+                  refreshedCorner = cornerCheck.corner;
+                }
+                const extraPayload = (payload.role === 'rider' && payload.riderPin)
+                  ? { riderPin: payload.riderPin }
+                  : ((payload.role === 'corner' && payload.cornerId) ? { cornerId: payload.cornerId } : {});
                 const refreshedToken = createAdminToken(undefined, payload.role, env, extraPayload);
                 return jsonResponse({
                   success: true,
                   token: refreshedToken,
                   role: payload.role,
                   ...(payload.riderPin ? { riderPin: payload.riderPin } : {}),
+                  ...(payload.role === 'corner' && payload.cornerId ? { cornerId: payload.cornerId, ...(refreshedCorner ? { corner: refreshedCorner } : {}) } : {}),
                   expiresIn: 43200
                 }, 200, Object.fromEntries(corsHeaders.entries()));
               }
@@ -151,16 +179,22 @@ export async function onRequest(context) {
     '8811': { name: 'Arif Khan', phone: '+91 95555 44444', vehicle: '⚡ Ather 450X EV', avatar: '⚡', avatarImg: DEFAULT_RIDER_AVATAR_URL, maxActiveOrders: 1 }
   };
 
-  let role = getPinRole(inputPin, env);
+  const portalHint = String(body?.portal || '').trim().toLowerCase();
+  const requestedCornerId = body?.cornerId ? String(body.cornerId).trim().toLowerCase() : null;
+  const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  const isTestEnv = Boolean(
+    (env && (env.NODE_ENV === 'test' || env.ENVIRONMENT === 'test')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))))
+  );
+
+  let role = portalHint === 'corner' ? null : getPinRole(inputPin, env);
   let dynamicRiderRecord = null;
+  let dynamicCornerRecord = null;
 
-  // Always query Supabase public.riders when (!role || role === 'rider') so full rider profile is hydrated
-  if (!role || role === 'rider') {
-    const isTestEnv = Boolean(
-      (env && (env.NODE_ENV === 'test' || env.ENVIRONMENT === 'test')) ||
-      (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))))
-    );
-
+  // Always query Supabase public.riders when (portalHint !== 'corner' && (!role || role === 'rider')) so full rider profile is hydrated
+  if (portalHint !== 'corner') {
+    if (!role || role === 'rider') {
     const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
       (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
     const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
@@ -190,7 +224,7 @@ export async function onRequest(context) {
       } catch (err) {
         console.warn('[AdminAuth] Error checking dynamic riders table:', err?.message);
       }
-    } else if (isTestEnv && body?.simulateDynamicRiders) {
+    } else if (!isProdEnv && isTestEnv && body?.simulateDynamicRiders) {
       const dynamicList = body.simulateDynamicRiders;
       const matched = Array.isArray(dynamicList) ? dynamicList.find(r => String(r.pin).trim() === String(inputPin).trim()) : null;
       if (matched) {
@@ -203,6 +237,25 @@ export async function onRequest(context) {
         role = 'rider';
         dynamicRiderRecord = matched;
       }
+    }
+    }
+  }
+
+  // Authenticate Outside Corner PINs when portalHint === 'corner' or no admin/owner/rider matched
+  if (portalHint === 'corner' || !role) {
+    const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+      (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
+    const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+      (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const cornerAuth = await authenticateCornerPin(inputPin, {
+      cornerId: requestedCornerId,
+      supabaseUrl,
+      serviceKey,
+      cornersList: (!isProdEnv && isTestEnv) ? body?.simulateCorners : null
+    });
+    if (cornerAuth.matched && cornerAuth.corner) {
+      role = 'corner';
+      dynamicCornerRecord = cornerAuth.corner;
     }
   }
 
@@ -232,7 +285,9 @@ export async function onRequest(context) {
   FAILED_ATTEMPTS.delete(clientIp);
   corsHeaders.set('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Secure; Path=/api/admin-auth; Max-Age=0`);
 
-  const extraPayload = role === 'rider' ? { riderPin: String(inputPin).trim() } : {};
+  const extraPayload = role === 'rider'
+    ? { riderPin: String(inputPin).trim() }
+    : (role === 'corner' && dynamicCornerRecord?.id ? { cornerId: dynamicCornerRecord.id } : {});
   const token = createAdminToken(undefined, role, env, extraPayload);
   let safeRiderProfile = null;
   if (role === 'rider') {
@@ -278,6 +333,7 @@ export async function onRequest(context) {
     token,
     role,
     ...(role === 'rider' ? { riderPin: String(inputPin).trim(), rider: safeRiderProfile } : {}),
+    ...(role === 'corner' && dynamicCornerRecord ? { cornerId: dynamicCornerRecord.id, corner: dynamicCornerRecord } : {}),
     expiresIn: 43200
   }, 200, Object.fromEntries(corsHeaders.entries()));
 }

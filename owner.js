@@ -297,6 +297,9 @@ if (typeof document !== 'undefined') {
     dataService.on('orders', () => renderDashboard());
     dataService.on('riders', () => renderDashboard());
     dataService.on('cash_settled', () => renderDashboard());
+    dataService.on('corners', () => {
+      if (activeView === 'view-owner-corners') renderOwnerCornersView();
+    });
   }
 
   // Fallback checkers for Hardware Back / Gesture Navigation
@@ -537,7 +540,8 @@ function unlockOwnerPortal() {
   renderDashboard();
   Promise.allSettled([
     dataService.syncOrdersFromSupabase(true),
-    dataService.syncRidersFromSupabase(true)
+    dataService.syncRidersFromSupabase(true),
+    typeof dataService.listCorners === 'function' ? dataService.listCorners(true) : Promise.resolve([])
   ]).then(() => {
     renderDashboard();
   }).catch(() => {});
@@ -890,6 +894,8 @@ function renderDashboard() {
       renderKmPayoutsView(orders);
     } else if (activeView === 'view-reports') {
       renderReportsView();
+    } else if (activeView === 'view-owner-corners') {
+      renderOwnerCornersView();
     } else if (activeView === 'view-overview' || !activeView) {
       // Overview tab is active; renderKPICards & updateCounterCashDrawerSummary populated the cards
     }
@@ -910,6 +916,33 @@ function renderDashboard() {
 // ==============================================================
 // 7. KPI CARDS & FINANCIAL CALCULATIONS
 // ==============================================================
+export function splitOrderMainVsCornerAmount(order) {
+  const rawTotal = Number(String(order?.total || '0').replace(/[^0-9.]/g, '')) || 0;
+  const scope = String(order?.orderScope || order?.order_scope || 'main_only');
+  const acct = order?.cornerAccounting || order?.corner_accounting || null;
+  if (!acct || (scope !== 'outside_only' && scope !== 'mixed')) {
+    return { rawTotal, mainShare: rawTotal, outsidePassThrough: 0, ownerMarkup: 0 };
+  }
+  const cornersObj = acct.corners && typeof acct.corners === 'object' ? acct.corners : {};
+  let outsidePassThrough = 0;
+  let ownerMarkup = Number(acct.ownerMarkupTotal ?? acct.owner_markup_total ?? 0) || 0;
+  Object.values(cornersObj).forEach(entry => {
+    if (!entry || entry.cornerType === 'personal') return;
+    const netShare = Number(
+      entry.netCornerShare ??
+      entry.cornerNetShare ??
+      Math.max(0, (Number(entry.cornerSubtotal ?? entry.baseSales ?? 0) || 0) - (Number(entry.couponCornerBearerShare ?? entry.couponBearerShare ?? 0) || 0))
+    ) || 0;
+    outsidePassThrough += Math.max(0, netShare);
+    if (!acct.ownerMarkupTotal && !acct.owner_markup_total) {
+      ownerMarkup += Number(entry.ownerMarkupTotal ?? entry.ownerMarkup ?? 0) || 0;
+    }
+  });
+  outsidePassThrough = Math.round(outsidePassThrough * 100) / 100;
+  const mainShare = Math.max(0, Math.round((rawTotal - outsidePassThrough) * 100) / 100);
+  return { rawTotal, mainShare, outsidePassThrough, ownerMarkup: Math.round(ownerMarkup * 100) / 100 };
+}
+
 function renderKPICards(orders) {
   let totalRevenue = 0;
   let codRevenue = 0;
@@ -936,7 +969,7 @@ function renderKPICards(orders) {
 
   orders.forEach(o => {
     const status = String(o.status || '').toLowerCase();
-    const rawTotal = Number(String(o.total || '0').replace(/[^0-9.]/g, '')) || 0;
+    const { mainShare: rawTotal } = splitOrderMainVsCornerAmount(o);
     const subtotal = Number(o.subtotal || o.subTotal || 0) || (Array.isArray(o.items) ? o.items.reduce((s, it) => s + (Number(it.price || 0) * (it.quantity || 1)), 0) : rawTotal);
     const delFee = Number(o.deliveryFee || o.delivery_fee || 0);
     const disc = Number(o.discount || o.discountAmount || 0);
@@ -2920,11 +2953,11 @@ function switchOwnerView(viewId, recordStep = true) {
   });
 
   if (viewId === 'view-overview') {
-    ['view-fleet', 'view-orders', 'view-cash', 'view-payouts', 'view-reports'].forEach(v => {
+    ['view-fleet', 'view-orders', 'view-cash', 'view-payouts', 'view-owner-corners', 'view-reports'].forEach(v => {
       ownerBackNav.removeStepDirect('owner-view-' + v);
     });
   } else {
-    ['view-fleet', 'view-orders', 'view-cash', 'view-payouts', 'view-reports'].forEach(v => {
+    ['view-fleet', 'view-orders', 'view-cash', 'view-payouts', 'view-owner-corners', 'view-reports'].forEach(v => {
       if (v !== viewId) ownerBackNav.removeStepDirect('owner-view-' + v);
     });
     if (recordStep) {
@@ -4885,7 +4918,7 @@ function renderReportsView() {
 
     orders.forEach(o => {
       const status = String(o.status || '').toLowerCase();
-      const rawTotal = Number(String(o.total || '0').replace(/[^0-9.]/g, '')) || 0;
+      const { mainShare: rawTotal } = splitOrderMainVsCornerAmount(o);
       const isOnline = isOnlineOrderPayment(o);
 
       if (status === 'delivered') {
@@ -5504,5 +5537,320 @@ function exportCalendarReportCSV() {
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ==============================================================
+// 15. CORNERS SEPARATED LEDGER, ITEM CUTS & MANUAL PAYOUTS
+// ==============================================================
+let ownerCornerLedgerCache = null;
+
+export async function renderOwnerCornersView(forceFetch = true) {
+  const mainSalesEl = document.getElementById('owner-corner-main-sales');
+  const baseSalesEl = document.getElementById('owner-corner-base-sales');
+  const markupEarnedEl = document.getElementById('owner-corner-markup-earned');
+  const dueTotalEl = document.getElementById('owner-corner-due-total');
+  const settleListEl = document.getElementById('owner-corners-settlement-list');
+  const cutSelectEl = document.getElementById('owner-cut-corner-select');
+  const cutEditorEl = document.getElementById('owner-corners-markup-editor');
+  const historyEl = document.getElementById('owner-corners-payout-history');
+  const couponsToggleEl = document.getElementById('owner-toggle-corners-coupons');
+  const dynamicToggleEl = document.getElementById('owner-toggle-corners-dynamic');
+  const navBadgeEl = document.getElementById('nav-badge-corners');
+
+  const settings = typeof dataService.getSettings === 'function' ? dataService.getSettings() : {};
+  if (couponsToggleEl) couponsToggleEl.checked = settings.cornersCouponsMasterEnabled !== false;
+  if (dynamicToggleEl) dynamicToggleEl.checked = settings.cornersDynamicPricingMasterEnabled !== false;
+
+  if (forceFetch || !ownerCornerLedgerCache) {
+    try {
+      if (typeof dataService.listCornerPayouts === 'function') {
+        ownerCornerLedgerCache = await dataService.listCornerPayouts();
+      }
+      if (typeof dataService.listCorners === 'function') {
+        await dataService.listCorners(true);
+      }
+    } catch (err) {
+      console.warn('[Owner Corners] Failed to fetch corner payouts ledger:', err?.message || err);
+    }
+  }
+
+  const ledger = ownerCornerLedgerCache || {};
+  const mainSummary = ledger.mainKitchenSummary || {};
+  const ledgerCorners = Array.isArray(ledger.corners) ? ledger.corners : [];
+  const allCorners = typeof dataService.getCorners === 'function' ? (dataService.getCorners() || []) : [];
+  const outsideCorners = allCorners.filter(c => c.cornerType !== 'personal');
+  const payouts = Array.isArray(ledger.payouts) ? ledger.payouts : [];
+  const pricingRows = Array.isArray(ledger.pricing)
+    ? ledger.pricing
+    : (typeof dataService.getCornerPricing === 'function' ? dataService.getCornerPricing() : []);
+
+  const pricingMap = new Map();
+  (pricingRows || []).forEach(p => {
+    const id = String(p?.dishId || p?.dish_id || '').trim();
+    if (id) pricingMap.set(id, p);
+  });
+
+  // Compute totals across all outside corners
+  let totalBaseSales = 0;
+  let totalMarkup = 0;
+  let totalUnsettledDue = 0;
+  let unsettledCornerCount = 0;
+
+  ledgerCorners.forEach(lc => {
+    totalBaseSales += Number(lc.baseSales ?? lc.unsettledBaseSales ?? 0) || 0;
+    totalMarkup += Number(lc.ownerMarkup ?? lc.unsettledMarkup ?? 0) || 0;
+    const due = Number(lc.netCornerShare ?? lc.unsettledNetShare ?? 0) || 0;
+    totalUnsettledDue += due;
+    if (due > 0) unsettledCornerCount++;
+  });
+
+  if (navBadgeEl) {
+    navBadgeEl.textContent = String(unsettledCornerCount);
+    navBadgeEl.style.display = unsettledCornerCount > 0 ? '' : 'none';
+  }
+  if (mainSalesEl) {
+    const mainRev = Number(mainSummary.totalRevenue ?? mainSummary.mainRevenue ?? 0) || 0;
+    mainSalesEl.textContent = `₹${Math.round(mainRev).toLocaleString('en-IN')}`;
+  }
+  if (baseSalesEl) baseSalesEl.textContent = `₹${Math.round(totalBaseSales).toLocaleString('en-IN')}`;
+  if (markupEarnedEl) markupEarnedEl.textContent = `₹${Math.round(totalMarkup).toLocaleString('en-IN')}`;
+  if (dueTotalEl) dueTotalEl.textContent = `₹${Math.round(totalUnsettledDue).toLocaleString('en-IN')}`;
+
+  // Render Settlement Cards
+  if (settleListEl) {
+    if (outsideCorners.length === 0 && ledgerCorners.length === 0) {
+      settleListEl.innerHTML = `<div style="padding:18px; background:#FFF; border:1px dashed #CBD5E1; border-radius:12px; color:#64748B;">No Outside Corners configured yet. Main Kitchen can add Corners in Admin &rarr; Corners.</div>`;
+    } else {
+      const ledgerById = new Map(ledgerCorners.map(lc => [String(lc.cornerId || lc.id), lc]));
+      const cardsSource = outsideCorners.length > 0 ? outsideCorners : ledgerCorners;
+      settleListEl.innerHTML = cardsSource.map(c => {
+        const cid = String(c.id || c.cornerId || '');
+        const lc = ledgerById.get(cid) || c;
+        const cornerName = escapeHtml(c.name || lc.cornerName || 'Outside Corner');
+        const cornerEmoji = escapeHtml(c.emoji || '🧁');
+        const unsettledOrders = Number(lc.unsettledOrderCount ?? lc.unsettledCount ?? 0) || 0;
+        const baseSales = Number(lc.baseSales ?? lc.unsettledBaseSales ?? 0) || 0;
+        const ownerMarkup = Number(lc.ownerMarkup ?? lc.unsettledMarkup ?? 0) || 0;
+        const couponDeduct = Number(lc.couponCornerShare ?? lc.couponDeduction ?? 0) || 0;
+        const netShare = Number(lc.netCornerShare ?? lc.unsettledNetShare ?? 0) || 0;
+        const defaultFee = Number(c.softwareFeeDefault ?? c.software_fee_default ?? lc.softwareFeeDefault ?? 0) || 0;
+        const initialFinal = Math.max(0, Math.round((netShare - defaultFee) * 100) / 100);
+
+        return `
+          <article class="owner-corner-settle-card" data-corner-id="${escapeHtml(cid)}">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div>
+                <div style="font-weight:800; font-size:1.05rem;">${cornerEmoji} ${cornerName}</div>
+                <div style="font-size:0.75rem; color:#64748B;">${unsettledOrders} unsettled order${unsettledOrders === 1 ? '' : 's'} &bull; Bearer: ${escapeHtml(String(c.couponBearerMode || 'savera'))}</div>
+              </div>
+              <span style="padding:4px 10px; border-radius:9999px; font-size:0.74rem; font-weight:800; background:${c.isEnabledByKitchen === false ? '#FEE2E2' : '#D1FAE5'}; color:${c.isEnabledByKitchen === false ? '#991B1B' : '#065F46'};">
+                ${c.isEnabledByKitchen === false ? 'Kitchen Locked' : 'Active'}
+              </span>
+            </div>
+
+            <div class="owner-corner-math-row"><span>Corner Base Sales</span><strong>₹${baseSales.toFixed(2)}</strong></div>
+            <div class="owner-corner-math-row"><span>Owner Cut / Markup Kept</span><strong style="color:#B45309;">+₹${ownerMarkup.toFixed(2)}</strong></div>
+            ${couponDeduct > 0 ? `<div class="owner-corner-math-row"><span>Corner Coupon Share</span><strong style="color:#DC2626;">−₹${couponDeduct.toFixed(2)}</strong></div>` : ''}
+            <div class="owner-corner-math-row" style="border-top:1px dashed #E2E8F0; padding-top:6px;">
+              <span>Net Corner Share</span><strong>₹${netShare.toFixed(2)}</strong>
+            </div>
+
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <label style="font-size:0.8rem; font-weight:700; color:#475569;">Software Fee (₹):</label>
+              <input type="number" min="0" step="1" class="owner-cut-input owner-corner-software-fee" value="${defaultFee}" data-net-share="${netShare}" data-cid="${escapeHtml(cid)}">
+            </div>
+
+            <div class="owner-corner-math-row" style="background:#ECFDF5; padding:8px 10px; border-radius:8px; font-weight:800; color:#065F46;">
+              <span>Final Net Payout</span>
+              <span class="owner-corner-final-payout" id="corner-final-payout-${escapeHtml(cid)}">₹${initialFinal.toFixed(2)}</span>
+            </div>
+
+            <div style="display:flex; gap:8px;">
+              <input type="text" class="owner-form-input owner-corner-payout-ref" placeholder="UPI / Cash Ref (optional)" style="flex:1; padding:8px 10px; font-size:0.8rem;" data-cid="${escapeHtml(cid)}">
+              <button type="button" class="btn-mark-payout-paid btn-mark-corner-paid" data-cid="${escapeHtml(cid)}" ${netShare <= 0 ? 'disabled style="opacity:0.55;"' : ''}>
+                <i class="fa-solid fa-check-double"></i> Mark Paid
+              </button>
+            </div>
+          </article>`;
+      }).join('');
+
+      settleListEl.querySelectorAll('.owner-corner-software-fee').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const cid = inp.getAttribute('data-cid');
+          const netShare = Number(inp.getAttribute('data-net-share')) || 0;
+          const fee = Math.max(0, Number(inp.value) || 0);
+          const finalEl = document.getElementById(`corner-final-payout-${cid}`);
+          if (finalEl) {
+            finalEl.textContent = `₹${Math.max(0, Math.round((netShare - fee) * 100) / 100).toFixed(2)}`;
+          }
+        });
+      });
+
+      settleListEl.querySelectorAll('.btn-mark-corner-paid').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cid = btn.getAttribute('data-cid');
+          const card = btn.closest('.owner-corner-settle-card');
+          const feeInput = card?.querySelector('.owner-corner-software-fee');
+          const refInput = card?.querySelector('.owner-corner-payout-ref');
+          const softwareFee = Math.max(0, Number(feeInput?.value) || 0);
+          const payoutRef = String(refInput?.value || '').trim();
+          btn.disabled = true;
+          try {
+            await dataService.markCornerPaid({ cornerId: cid, softwareFee, payoutRef });
+            showToast('✓ Corner payout marked as Paid!', 'success');
+            await renderOwnerCornersView(true);
+          } catch (err) {
+            btn.disabled = false;
+            showToast(`⚠️ ${err?.message || 'Failed to mark corner paid'}`, 'error');
+          }
+        });
+      });
+    }
+  }
+
+  // Render Per-Item Owner Cut Editor
+  if (cutSelectEl && cutEditorEl) {
+    const prevSelected = cutSelectEl.value;
+    cutSelectEl.innerHTML = outsideCorners.length === 0
+      ? '<option value="">No Outside Corners yet</option>'
+      : outsideCorners.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.emoji || '🧁')} ${escapeHtml(c.name)}</option>`).join('');
+    if (prevSelected && outsideCorners.some(c => c.id === prevSelected)) {
+      cutSelectEl.value = prevSelected;
+    }
+
+    const renderCutRows = () => {
+      const selectedCid = cutSelectEl.value;
+      const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+      const cornerDishes = allDishes.filter(d => String(d?.cornerId || d?.corner_id || '') === selectedCid);
+      if (!selectedCid || cornerDishes.length === 0) {
+        cutEditorEl.innerHTML = '<div style="padding:16px; background:#FFF; border:1px dashed #CBD5E1; border-radius:12px; color:#64748B;">No menu items linked to this outside corner yet.</div>';
+        return;
+      }
+      cutEditorEl.innerHTML = `
+        <table class="owner-cut-table">
+          <thead>
+            <tr>
+              <th>Dish Item</th>
+              <th>Corner Rate (₹)</th>
+              <th>Owner Cut / Markup (₹)</th>
+              <th>Customer Selling Price (₹)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${cornerDishes.map(d => {
+              const pr = pricingMap.get(d.id);
+              const baseRate = pr ? (Number(pr.cornerPrice ?? pr.corner_price ?? d.price) || 0) : (Number(d.price) || 0);
+              const markup = pr ? (Number(pr.ownerMarkup ?? pr.owner_markup ?? 0) || 0) : 0;
+              const selling = Math.round((baseRate + markup) * 100) / 100;
+              return `
+                <tr data-dish-id="${escapeHtml(d.id)}">
+                  <td><strong>${escapeHtml(d.name || '')}</strong></td>
+                  <td><input type="number" min="0" step="1" class="owner-cut-input js-cut-base" value="${baseRate}"></td>
+                  <td><input type="number" min="0" step="1" class="owner-cut-input js-cut-markup" value="${markup}"></td>
+                  <td><strong class="js-cut-total" style="color:#059669;">₹${selling}</strong></td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`;
+
+      cutEditorEl.querySelectorAll('tr[data-dish-id]').forEach(row => {
+        const baseEl = row.querySelector('.js-cut-base');
+        const markupEl = row.querySelector('.js-cut-markup');
+        const totalEl = row.querySelector('.js-cut-total');
+        const recalc = () => {
+          const sum = (Math.max(0, Number(baseEl?.value) || 0)) + (Math.max(0, Number(markupEl?.value) || 0));
+          if (totalEl) totalEl.textContent = `₹${Math.round(sum * 100) / 100}`;
+        };
+        baseEl?.addEventListener('input', recalc);
+        markupEl?.addEventListener('input', recalc);
+      });
+    };
+
+    cutSelectEl.onchange = renderCutRows;
+    renderCutRows();
+  }
+
+  // Render Payout History
+  if (historyEl) {
+    if (payouts.length === 0) {
+      historyEl.innerHTML = '<div style="padding:14px; color:#64748B; font-size:0.84rem;">No corner settlements recorded yet.</div>';
+    } else {
+      historyEl.innerHTML = `
+        <table class="owner-cut-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Corner</th>
+              <th>Net Share</th>
+              <th>Software Fee</th>
+              <th>Final Net Paid</th>
+              <th>Reference</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${payouts.slice(0, 30).map(p => {
+              const dt = p.paidAt || p.paid_at || p.createdAt || p.created_at;
+              const dateStr = dt ? new Date(dt).toLocaleString('en-IN') : '--';
+              return `
+                <tr>
+                  <td>${escapeHtml(dateStr)}</td>
+                  <td><strong>${escapeHtml(p.cornerName || p.corner_name || p.cornerId || p.corner_id || '')}</strong></td>
+                  <td>₹${Number(p.netCornerShare ?? p.net_corner_share ?? 0).toFixed(2)}</td>
+                  <td style="color:#DC2626;">−₹${Number(p.softwareFee ?? p.software_fee ?? 0).toFixed(2)}</td>
+                  <td style="color:#059669; font-weight:800;">₹${Number(p.finalNetPayout ?? p.final_net_payout ?? 0).toFixed(2)}</td>
+                  <td>${escapeHtml(p.payoutRef || p.payout_ref || 'Manual')}</td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`;
+    }
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('btn-owner-refresh-corners')?.addEventListener('click', () => {
+      renderOwnerCornersView(true).then(() => showToast('✓ Refreshed corner ledgers', 'success'));
+    });
+
+    document.getElementById('owner-toggle-corners-coupons')?.addEventListener('change', async (e) => {
+      const enabled = Boolean(e.target.checked);
+      try {
+        await dataService.updateSettings({ cornersCouponsMasterEnabled: enabled });
+        showToast(enabled ? 'Coupons enabled for Outside Corners' : 'Coupons disabled for Outside Corners (Main only)', 'success');
+      } catch (err) {
+        showToast(err?.message || 'Failed to update coupon master setting', 'error');
+      }
+    });
+
+    document.getElementById('owner-toggle-corners-dynamic')?.addEventListener('change', async (e) => {
+      const enabled = Boolean(e.target.checked);
+      try {
+        await dataService.updateSettings({ cornersDynamicPricingMasterEnabled: enabled });
+        showToast(enabled ? 'Dynamic pricing enabled for Outside Corners' : 'Dynamic pricing turned OFF for Outside Corners', 'success');
+      } catch (err) {
+        showToast(err?.message || 'Failed to update dynamic pricing setting', 'error');
+      }
+    });
+
+    document.getElementById('btn-publish-corner-cuts')?.addEventListener('click', async () => {
+      const editorEl = document.getElementById('owner-corners-markup-editor');
+      if (!editorEl) return;
+      const rows = Array.from(editorEl.querySelectorAll('tr[data-dish-id]'));
+      if (rows.length === 0) return;
+      const items = rows.map(r => ({
+        dishId: r.getAttribute('data-dish-id'),
+        cornerPrice: Math.max(0, Number(r.querySelector('.js-cut-base')?.value) || 0),
+        ownerMarkup: Math.max(0, Number(r.querySelector('.js-cut-markup')?.value) || 0)
+      }));
+      try {
+        await dataService.saveCornerItemCuts(items);
+        showToast(`✓ Published ${items.length} corner item prices to storefront menu!`, 'success');
+        await renderOwnerCornersView(true);
+      } catch (err) {
+        showToast(`⚠️ ${err?.message || 'Could not publish corner cuts'}`, 'error');
+      }
+    });
+  });
 }
 

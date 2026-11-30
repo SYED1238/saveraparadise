@@ -173,10 +173,20 @@ public class MainActivity extends AppCompatActivity {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
 
-        // Turn screen on and show over lock screen ONLY for dedicated Kitchen Admin tablet.
+        // Turn screen on and show over lock screen ONLY for dedicated Kitchen/Corner tablet.
         // For Rider smartphones, do NOT permanently show over lock screen to prevent double phone-unlock.
         boolean isKitchenTablet = getPackageName().toLowerCase().contains("kitchen");
         if (isKitchenTablet) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true);
+                setTurnScreenOn(true);
+            } else {
+                getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                );
+            }
+        } else if (getPackageName().toLowerCase().contains("corner")) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(true);
                 setTurnScreenOn(true);
@@ -199,11 +209,12 @@ public class MainActivity extends AppCompatActivity {
 
         boolean isRiderPackage = getPackageName().toLowerCase().contains("rider");
         boolean isKitchenPlayPackage = getPackageName().toLowerCase().contains("foodbliz.kitchen");
+        boolean isCornerPlayPackage = getPackageName().toLowerCase().contains("foodbliz.corner");
 
-        // Kitchen tablet and Rider app run background OrderMonitorService
+        // Kitchen tablet, Corner partner, and Rider app run background OrderMonitorService
         if (shouldRunOrderMonitorService()) {
             startOrderMonitorService();
-            if (!isRiderPackage && !isKitchenPlayPackage) {
+            if (!isRiderPackage && !isKitchenPlayPackage && !isCornerPlayPackage) {
                 requestBatteryOptimizationExemption();
             }
         }
@@ -223,6 +234,14 @@ public class MainActivity extends AppCompatActivity {
                 String savedBase = prefs != null ? prefs.getString("saved_restaurant_base_url", null) : null;
                 if (savedBase != null && savedBase.startsWith("https://")) {
                     targetUrl = savedBase.replaceAll("/+$", "") + "/admin";
+                }
+            } catch (Exception ignored) {}
+        } else if (isCornerPlayPackage) {
+            try {
+                android.content.SharedPreferences prefs = getSharedPreferences("savera_kitchen_prefs", MODE_PRIVATE);
+                String savedBase = prefs != null ? prefs.getString("saved_restaurant_base_url", null) : null;
+                if (savedBase != null && savedBase.startsWith("https://")) {
+                    targetUrl = savedBase.replaceAll("/+$", "") + "/corner";
                 }
             } catch (Exception ignored) {}
         }
@@ -417,7 +436,7 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean shouldRunOrderMonitorService() {
         String pkg = getPackageName().toLowerCase();
-        boolean isTargetApp = pkg.contains("kitchen") || pkg.contains("rider");
+        boolean isTargetApp = pkg.contains("kitchen") || pkg.contains("rider") || pkg.contains("corner");
         if (!isTargetApp) {
             return false;
         }

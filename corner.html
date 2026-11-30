@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>FoodBliz Corner — Live Orders & Stock Control</title>
+  <meta name="description" content="FoodBliz Corner Partner Portal. Real-time outside corner order alerts, Savera main kitchen lobby handover, and 2-mode instant stock control.">
+  <meta name="robots" content="noindex, nofollow">
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <!-- FontAwesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+
+  <!-- PWA & Mobile Web App Meta -->
+  <link rel="manifest" href="/manifest-corner.json">
+  <link rel="icon" type="image/x-icon" href="/favicon-admin.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-admin-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-admin-16x16.png">
+  <link rel="icon" type="image/svg+xml" href="/icon-admin-192.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-admin-apple-touch.png">
+  <meta name="theme-color" content="#0F172A">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="FoodBliz Corner">
+
+  <!-- Styles -->
+  <link rel="stylesheet" href="/passcodeLock.css">
+  <link rel="stylesheet" href="/corner.css">
+  <link rel="stylesheet" href="/pwa.css">
+</head>
+<body class="corner-body portal-admin">
+
+  <!-- ============================================================== -->
+  <!-- 1. CORNER PARTNER PASSCODE LOCK OVERLAY                        -->
+  <!-- ============================================================== -->
+  <div class="portal-lock-overlay" id="corner-lock-overlay" role="dialog" aria-modal="true" aria-label="Corner Partner Passcode Lock">
+    <div class="ios-passcode-glow glow-rider" aria-hidden="true"></div>
+    <div class="ios-passcode-wrap">
+      <div class="ios-passcode-badge">
+        <i class="fa-solid fa-store"></i>
+        <span>FoodBliz Corner Partner</span>
+      </div>
+      <h1 class="ios-passcode-title">Enter Corner PIN</h1>
+      <p class="ios-passcode-subtitle" id="corner-pin-subtitle">Enter your 4-digit Corner partner passcode</p>
+
+      <div class="ios-passcode-dots" id="corner-pin-dots" aria-live="polite">
+        <span class="ios-dot"></span>
+        <span class="ios-dot"></span>
+        <span class="ios-dot"></span>
+        <span class="ios-dot"></span>
+      </div>
+
+      <div class="ios-keypad-grid" id="corner-keypad" role="group" aria-label="Corner PIN Keypad">
+        <button type="button" class="ios-key" data-key="1"><span class="key-digit">1</span></button>
+        <button type="button" class="ios-key" data-key="2"><span class="key-digit">2</span><span class="key-sub">ABC</span></button>
+        <button type="button" class="ios-key" data-key="3"><span class="key-digit">3</span><span class="key-sub">DEF</span></button>
+        <button type="button" class="ios-key" data-key="4"><span class="key-digit">4</span><span class="key-sub">GHI</span></button>
+        <button type="button" class="ios-key" data-key="5"><span class="key-digit">5</span><span class="key-sub">JKL</span></button>
+        <button type="button" class="ios-key" data-key="6"><span class="key-digit">6</span><span class="key-sub">MNO</span></button>
+        <button type="button" class="ios-key" data-key="7"><span class="key-digit">7</span><span class="key-sub">PQRS</span></button>
+        <button type="button" class="ios-key" data-key="8"><span class="key-digit">8</span><span class="key-sub">TUV</span></button>
+        <button type="button" class="ios-key" data-key="9"><span class="key-digit">9</span><span class="key-sub">WXYZ</span></button>
+        <div class="ios-key-spacer" aria-hidden="true"></div>
+        <button type="button" class="ios-key" data-key="0"><span class="key-digit">0</span></button>
+        <button type="button" class="ios-key ios-key-action" data-action="delete" aria-label="Delete digit">Delete</button>
+      </div>
+
+      <p class="ios-passcode-subtitle" id="corner-pin-hint" style="margin-top: 22px; font-size: 0.78rem;">
+        Your orders &amp; stock are securely isolated to your corner.
+      </p>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 2. TOP BAR                                                     -->
+  <!-- ============================================================== -->
+  <header class="corner-topbar">
+    <div class="corner-topbar-inner">
+      <div class="corner-brand">
+        <div class="corner-emoji-badge" id="corner-brand-emoji" aria-hidden="true">🧁</div>
+        <div>
+          <h1 class="corner-title" id="corner-portal-name">Corner Partner</h1>
+          <p class="corner-sub" id="corner-portal-subtitle">Corner Rate View &bull; Live Dispatch</p>
+        </div>
+      </div>
+
+      <div class="corner-top-actions">
+        <button type="button" class="corner-status-btn is-open" id="btn-corner-shop-toggle" title="Toggle shop Open or Closed">
+          <i class="fa-solid fa-circle-check"></i>
+          <span id="corner-shop-toggle-label">Open</span>
+        </button>
+        <button type="button" class="corner-icon-btn" id="btn-corner-sound" title="Toggle alarm sound" aria-label="Toggle alarm sound">
+          <i class="fa-solid fa-volume-high"></i>
+        </button>
+        <button type="button" class="corner-icon-btn" id="btn-corner-refresh" title="Refresh orders & menu" aria-label="Refresh orders and menu">
+          <i class="fa-solid fa-rotate"></i>
+        </button>
+        <button type="button" class="corner-icon-btn" id="btn-corner-logout" title="Lock Corner Portal" aria-label="Lock Corner Portal">
+          <i class="fa-solid fa-lock"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Hard-locked banner when Main Kitchen disables this corner -->
+  <div class="corner-locked-banner" id="corner-locked-banner" role="alert">
+    <i class="fa-solid fa-ban"></i>
+    <strong>Locked by Savera Main Kitchen:</strong> Your corner is currently turned off by Main Kitchen. Please contact Savera Main Kitchen to re-enable orders.
+  </div>
+
+  <!-- Loud Corner Siren / Unacknowledged Order Banner -->
+  <div class="corner-alarm-banner" id="corner-alarm-banner" role="alert">
+    <div>
+      <div style="font-weight: 800; font-size: 1rem;">
+        <i class="fa-solid fa-bell fa-shake"></i> New Corner Order Incoming!
+      </div>
+      <div style="font-size: 0.82rem; opacity: 0.92;" id="corner-alarm-summary">Accept order to silence siren.</div>
+    </div>
+    <button type="button" id="btn-corner-stop-alarm" style="background: #FFFFFF; color: #B91C1C; border: none; border-radius: 9999px; padding: 9px 16px; font-weight: 800; cursor: pointer;">
+      <i class="fa-solid fa-volume-xmark"></i> Stop Alarm
+    </button>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 3. MAIN WORKSPACE (2 TABS ONLY: LIVE ORDERS & MENU STOCK)      -->
+  <!-- ============================================================== -->
+  <main class="corner-main">
+
+    <!-- VIEW 1: LIVE ORDERS -->
+    <section class="corner-view active" id="corner-view-orders" aria-label="Live Corner Orders">
+      <div class="corner-filter-bar" id="corner-orders-filters">
+        <button type="button" class="corner-filter-btn active" data-filter="active">
+          Active Queue <span id="corner-filter-active-count">(0)</span>
+        </button>
+        <button type="button" class="corner-filter-btn" data-filter="all">
+          All Recent <span id="corner-filter-all-count">(0)</span>
+        </button>
+      </div>
+
+      <div class="corner-orders-grid" id="corner-orders-grid">
+        <div class="corner-empty">Waiting for live corner orders...</div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: MENU & STOCK CONTROL -->
+    <section class="corner-view" id="corner-view-menu" aria-label="Corner Menu and Stock Control">
+      <div style="background: #FFFFFF; border: 1.5px solid var(--corner-border); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; font-size: 0.84rem; color: #4B5563;">
+        <i class="fa-solid fa-shield-halved" style="color: #EA580C;"></i>
+        <strong>Corner Rate Menu:</strong> Prices shown below are your corner rates managed by Savera Main Kitchen. Tap a stock button anytime an item sells out.
+      </div>
+
+      <div class="corner-menu-grid" id="corner-menu-grid">
+        <div class="corner-empty">Loading your corner menu...</div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ============================================================== -->
+  <!-- 4. FLOATING 2-TAB NAVIGATION PILL                              -->
+  <!-- ============================================================== -->
+  <nav class="corner-floating-nav" aria-label="Corner Portal Navigation">
+    <button type="button" class="corner-nav-pill active" id="corner-tab-orders" data-view="orders">
+      <i class="fa-solid fa-receipt"></i>
+      <span>Live Orders</span>
+      <span id="corner-active-count" style="background: rgba(255,255,255,0.22); padding: 2px 7px; border-radius: 9999px; font-size: 0.75rem;">0</span>
+    </button>
+    <button type="button" class="corner-nav-pill" id="corner-tab-menu" data-view="menu">
+      <i class="fa-solid fa-boxes-stacked"></i>
+      <span>Menu &amp; Stock</span>
+    </button>
+  </nav>
+
+  <div class="corner-toast-container" id="corner-toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/corner.js"></script>
+</body>
+</html>

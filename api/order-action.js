@@ -10,6 +10,11 @@ import { verifyAdminToken, verifySignedPayload } from './_auth.js';
 import crypto from 'crypto';
 import { verifyPgOrderPayment, initiatePgOrderRefund, reconcilePendingCashfreeOrders } from './_cashfree.js';
 import { invalidateRidersListCache } from './admin-store.js';
+import {
+  buildOrderCornerRouting,
+  extractOrderCornerIds,
+  applyCornerLobbyTransition
+} from './_corners.js';
 
 const ALLOWED_ORIGINS = [
   'http://localhost:5173',
@@ -43,8 +48,12 @@ const PENDING_CASHFREE_EMPTY_TTL_MS = 180000;
 
 const riderProfileCache = new Map();
 const riderDutyPollCache = new Map();
+const cornerStatusCache = new Map();
+const CORNER_STATUS_CACHE_TTL_MS = 60000;
 let kitchenPollCache = null;
 let kitchenPollCachedAt = 0;
+let sharedActiveOrdersSnapshot = null;
+let sharedActiveOrdersSnapshotAt = 0;
 let kitchenPollStoreSettingsCache = null;
 let kitchenPollStoreSettingsCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
@@ -137,6 +146,9 @@ function computeOrdersVersion(orders) {
 export function invalidateOrderActionMemoryCache(options = {}) {
   kitchenPollCachedAt = 0;
   kitchenPollCache = null;
+  sharedActiveOrdersSnapshotAt = 0;
+  sharedActiveOrdersSnapshot = null;
+  cornerStatusCache.clear();
   if (options?.invalidateSettings === true) {
     kitchenPollStoreSettingsCachedAt = 0;
     kitchenPollStoreSettingsCache = null;
@@ -251,6 +263,130 @@ function filterOrdersForRider(orders, riderPin) {
       delete copy.trackingToken;
       return copy;
     });
+}
+
+async function isCornerClosedInDb(sb, cornerId, now = Date.now()) {
+  const cleanCid = String(cornerId || '').trim().toLowerCase();
+  if (!cleanCid) return true;
+  const cached = cornerStatusCache.get(cleanCid);
+  if (cached && (now - cached.cachedAt) < CORNER_STATUS_CACHE_TTL_MS) {
+    return !cached.accepting;
+  }
+  if (!sb) return false;
+  try {
+    const { data, error } = await sb
+      .from('corners')
+      .select('id, corner_type, is_enabled_by_kitchen, is_open_by_corner')
+      .eq('id', cleanCid)
+      .maybeSingle();
+    if (!error && data) {
+      const accepting = data.corner_type === 'outside' &&
+        data.is_enabled_by_kitchen !== false &&
+        data.is_open_by_corner !== false;
+      cornerStatusCache.set(cleanCid, { accepting, cachedAt: now });
+      return !accepting;
+    }
+  } catch {}
+  return false;
+}
+
+function getEffectiveOrderScope(order) {
+  return String(
+    order?.order_scope ??
+    order?.orderScope ??
+    order?.address_details?.orderScope ??
+    'main_only'
+  ).trim().toLowerCase();
+}
+
+function getEffectiveCornerStatuses(order) {
+  if (order?.corner_statuses && typeof order.corner_statuses === 'object') return order.corner_statuses;
+  if (order?.cornerStatuses && typeof order.cornerStatuses === 'object') return order.cornerStatuses;
+  if (order?.address_details?.cornerStatuses && typeof order.address_details.cornerStatuses === 'object') {
+    return order.address_details.cornerStatuses;
+  }
+  return null;
+}
+
+function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
+  if (!order) return null;
+  const cleanCid = String(targetCornerId || '').trim().toLowerCase();
+  const statuses = getEffectiveCornerStatuses(order) || {};
+  const mySlot = statuses[cleanCid] || null;
+  const filteredItems = (Array.isArray(order.items) ? order.items : [])
+    .filter(it => String(it?.cornerId ?? it?.corner_id ?? '').trim().toLowerCase() === cleanCid)
+    .map(it => {
+      const pRow = pricingMap instanceof Map ? pricingMap.get(String(it.id || '')) : null;
+      const baseUnit = it.cornerPrice !== undefined
+        ? Math.max(0, Number(it.cornerPrice) || 0)
+        : (pRow ? Math.max(0, Number(pRow.corner_price) || 0) : Math.max(0, Number(it.price) || 0));
+      const qty = Math.max(1, Number(it.quantity ?? it.qty ?? 1) || 1);
+      return {
+        id: it.id,
+        name: it.name,
+        category: it.category,
+        cornerId: cleanCid,
+        quantity: qty,
+        price: baseUnit,
+        cornerPrice: baseUnit,
+        total: baseUnit * qty,
+        spice: it.spice,
+        sauce: it.sauce,
+        comboItems: it.comboItems || it.combo_items || null
+      };
+    });
+  const cornerSubtotal = filteredItems.reduce((s, it) => s + it.total, 0);
+  const myAcct = order?.address_details?.cornerAccounting?.[cleanCid] || null;
+  return {
+    id: order.id,
+    created_at: order.created_at,
+    status: order.status,
+    status_label: order.status_label,
+    step_index: order.step_index,
+    pickup_code: order.pickup_code || '',
+    order_scope: getEffectiveOrderScope(order),
+    corner_statuses: statuses,
+    my_corner_status: mySlot?.status || order.status || 'pending',
+    handover_mode: mySlot?.handoverMode || (getEffectiveOrderScope(order) === 'mixed' ? 'bring_to_savera' : 'rider_direct'),
+    pickup_location_type: order.pickup_location_type || order.address_details?.pickupLocationType || 'savera_main',
+    pickup_corner_id: order.pickup_corner_id || order.address_details?.pickupCornerId || null,
+    assigned_rider_name: order.assigned_rider_name || null,
+    items: filteredItems,
+    corner_subtotal: cornerSubtotal,
+    corner_net_share: myAcct ? Number(myAcct.netCornerShare ?? cornerSubtotal) : cornerSubtotal,
+    total: `₹${cornerSubtotal}`,
+    customer_first_name: String(order.customer_name || 'Guest').trim().split(/\s+/)[0] || 'Guest'
+  };
+}
+
+function isOrderWaitingForCorner(order, targetCornerId) {
+  if (!order || ['pending_payment', 'delivered', 'undelivered', 'cancelled'].includes(order.status)) return false;
+  const cleanCid = String(targetCornerId || '').trim().toLowerCase();
+  if (!extractOrderCornerIds(order).includes(cleanCid)) return false;
+  const statuses = getEffectiveCornerStatuses(order) || {};
+  const myStatus = String(statuses[cleanCid]?.status || order.status || 'pending').toLowerCase();
+  return !['handed_over', 'ready'].includes(myStatus);
+}
+
+function stripMissingCornerOrderColumns(payload, error) {
+  if (!error || !payload || typeof payload !== 'object') return false;
+  const msg = String(error.message || '');
+  if (
+    error.code === '42703' ||
+    msg.includes('order_scope') ||
+    msg.includes('corner_statuses') ||
+    msg.includes('pickup_location_type') ||
+    msg.includes('pickup_corner_id') ||
+    msg.includes('settled_corners')
+  ) {
+    delete payload.order_scope;
+    delete payload.corner_statuses;
+    delete payload.pickup_location_type;
+    delete payload.pickup_corner_id;
+    delete payload.settled_corners;
+    return true;
+  }
+  return false;
 }
 
 function parseOrderCreatedAtMs(val) {
@@ -403,7 +539,7 @@ export default async function handler(req, res) {
 
   const queryAction = req.query?.action || (req.url ? new URL(req.url, 'http://localhost').searchParams.get('action') : null);
 
-  if (req.method === 'GET' && queryAction !== 'kitchen_poll') {
+  if (req.method === 'GET' && queryAction !== 'kitchen_poll' && queryAction !== 'corner_poll') {
     res.setHeader('Allow', 'POST, OPTIONS');
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -422,7 +558,17 @@ export default async function handler(req, res) {
   const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 
   // 1. Role Gate: Enforce authentication for staff-restricted actions
-  if (['sync_orders', 'sync_rider_profile', 'update_status', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
+  if (action === 'sync_orders') {
+    const auth = verifyAdminToken(req, ['admin', 'owner', 'rider', 'corner']);
+    if (!auth || !auth.valid) {
+      return res.status(401).json({ error: auth?.error || 'Unauthorized: Staff, Rider, or Corner session required' });
+    }
+  } else if (action === 'corner_order_action') {
+    const auth = verifyAdminToken(req, ['corner', 'admin', 'owner']);
+    if (!auth || !auth.valid) {
+      return res.status(401).json({ error: auth?.error || 'Unauthorized: Corner or Staff session required' });
+    }
+  } else if (['sync_rider_profile', 'update_status', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
     const auth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
     if (!auth || !auth.valid) {
       return res.status(401).json({ error: auth?.error || 'Unauthorized: Staff or Rider session required' });
@@ -448,6 +594,17 @@ export default async function handler(req, res) {
     const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
     if (kitchenSecret && !isStaff && !isKeyValid && !isTestEnv) {
       return res.status(401).json({ error: 'Unauthorized: Staff session or valid kitchen poll key required' });
+    }
+  }
+
+  if (action === 'corner_poll') {
+    const kitchenSecret = process.env?.KITCHEN_POLL_SECRET;
+    const providedKey = req.headers['x-kitchen-poll-key'] || req.query?.key;
+    const auth = verifyAdminToken(req, ['corner', 'admin', 'owner']);
+    const isStaff = auth && auth.valid;
+    const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+    if (!isStaff && !isKeyValid && !isTestEnv) {
+      return res.status(401).json({ error: 'Unauthorized: Corner session or poll key required' });
     }
   }
 
@@ -544,6 +701,10 @@ export default async function handler(req, res) {
       const enforcedItems = (Array.isArray(decoded?.items) && decoded.items.length > 0)
         ? decoded.items
         : (orderData.items || []);
+      const routing = decoded?.routing || buildOrderCornerRouting(enforcedItems, new Map(), {});
+      const targetStatus = routing.orderScope === 'outside_only'
+        ? 'pending'
+        : ((orderData.status && ['accepted', 'pending'].includes(orderData.status)) ? orderData.status : 'accepted');
       const itemsSummary = (Array.isArray(enforcedItems) && enforcedItems.length > 0)
         ? enforcedItems.map(i => {
             const custom = [];
@@ -559,12 +720,18 @@ export default async function handler(req, res) {
         order: {
           ...orderData,
           id: cleanId,
+          status: targetStatus,
           payment_method: paymentMethod,
           payment_status: paymentStatus,
           is_paid_online: isPaidOnline,
           total: enforcedTotal,
           items: enforcedItems,
           items_summary: itemsSummary,
+          order_scope: routing.orderScope,
+          corner_statuses: routing.cornerStatuses,
+          pickup_location_type: routing.pickupLocationType,
+          pickup_corner_id: routing.pickupCornerId,
+          ...(decoded?.cornerAccounting && Object.keys(decoded.cornerAccounting).length > 0 ? { cornerAccounting: decoded.cornerAccounting } : {}),
           discount: typeof decoded?.discount === 'number' ? decoded.discount : (orderData.discount || 0),
           discountAmount: typeof decoded?.discount === 'number' ? decoded.discount : (orderData.discount || 0),
           deliveryFee: typeof decoded?.deliveryFee === 'number' ? decoded.deliveryFee : (orderData.deliveryFee || 0),
@@ -684,20 +851,53 @@ export default async function handler(req, res) {
 
     if (isTestEnv && action === 'kitchen_poll') {
       const auth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+      const isRiderCaller = Boolean(auth && auth.valid && auth.payload?.role === 'rider');
       const simStatus = body?.simulateRiderStatus || req.query?.simulateRiderStatus;
       if (await isAuthenticatedRiderOffDuty(null, auth, simStatus)) {
         res.setHeader('Cache-Control', 'private, no-store');
         return res.status(200).json([]);
       }
-      const sample = [
-        { id: '#QB-101', status: 'ready_for_pickup', customer_name: 'Test Customer', total: '₹500', created_at: new Date().toISOString(), assigned_rider_pin: 'ASSIGNED' }
+      const rawSample = Array.isArray(body?.simulateOrders) ? body.simulateOrders : [
+        { id: '#QB-101', status: 'ready_for_pickup', customer_name: 'Test Customer', total: '₹500', created_at: new Date().toISOString(), assigned_rider_pin: 'ASSIGNED', order_scope: 'main_only' }
       ];
+      const filteredSample = rawSample
+        .filter(o => isRiderCaller ? true : getEffectiveOrderScope(o) !== 'outside_only')
+        .map(o => ({
+          id: o.id,
+          status: o.status,
+          customer_name: o.customer_name || 'Customer',
+          total: o.total,
+          created_at: o.created_at,
+          assigned_rider_pin: o.assigned_rider_pin ? 'ASSIGNED' : ''
+        }));
       res.setHeader('Cache-Control', KITCHEN_POLL_CACHE_HEADER);
-      return res.status(200).json(sample);
+      return res.status(200).json(filteredSample);
     }
 
-    if (isTestEnv && ['sync_orders', 'sync_rider_profile', 'update_status', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
-      const auth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+    if (isTestEnv && action === 'corner_poll') {
+      const auth = verifyAdminToken(req, ['corner', 'admin', 'owner']);
+      const requestedCorner = String(req.query?.corner_id || body?.cornerId || body?.corner_id || '').trim().toLowerCase();
+      const targetCornerId = auth?.valid && auth.payload?.role === 'corner'
+        ? String(auth.payload.cornerId || '').trim().toLowerCase()
+        : requestedCorner;
+      if (auth?.valid && auth.payload?.role === 'corner' && requestedCorner && requestedCorner !== targetCornerId) {
+        return res.status(403).json({ error: 'Forbidden: Corner scope mismatch' });
+      }
+      if (!targetCornerId) {
+        return res.status(400).json({ error: 'corner_id is required' });
+      }
+      const simOrders = Array.isArray(body?.simulateOrders) ? body.simulateOrders : [];
+      const matching = simOrders
+        .filter(o => isOrderWaitingForCorner(o, targetCornerId))
+        .map(o => projectOrderForCorner(o, targetCornerId));
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.status(200).json(matching);
+    }
+
+    if (isTestEnv && ['sync_orders', 'sync_rider_profile', 'update_status', 'corner_order_action', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
+      const auth = verifyAdminToken(req, action === 'sync_orders'
+        ? ['admin', 'owner', 'rider', 'corner']
+        : (action === 'corner_order_action' ? ['corner', 'admin', 'owner'] : ['admin', 'owner', 'rider']));
       if (!auth || !auth.valid) {
         return res.status(401).json({ error: auth?.error || 'Unauthorized: Staff session required' });
       }
@@ -731,6 +931,16 @@ export default async function handler(req, res) {
       }
 
       if (action === 'sync_orders') {
+        if (auth.payload?.role === 'corner') {
+          const cid = String(auth.payload.cornerId || '').trim().toLowerCase();
+          if (!cid) {
+            return res.status(403).json({ error: 'Forbidden: Corner token missing cornerId' });
+          }
+          const filtered = testOrders
+            .filter(o => o && o.status !== 'pending_payment' && extractOrderCornerIds(o).includes(cid))
+            .map(o => projectOrderForCorner(o, cid));
+          return res.status(200).json({ success: true, orders: filtered, version: 1 });
+        }
         if (auth.payload?.role === 'rider') {
           const riderPin = String(auth.payload.riderPin || '').trim();
           const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
@@ -749,6 +959,46 @@ export default async function handler(req, res) {
           return res.status(200).json({ success: true, orders: filtered, version: 1 });
         }
         return res.status(200).json({ success: true, orders: testOrders, version: 1 });
+      }
+
+      if (action === 'corner_order_action') {
+        const requestedCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
+        const tokenCid = String(auth.payload?.cornerId || '').trim().toLowerCase();
+        if (auth.payload?.role === 'corner' && (!tokenCid || (requestedCid && requestedCid !== tokenCid))) {
+          return res.status(403).json({ error: 'Forbidden: Corner scope mismatch' });
+        }
+        const actorCornerId = auth.payload?.role === 'corner' ? tokenCid : requestedCid;
+        const { orderId } = body;
+        const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
+        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready'].includes(targetCornerStatus)) {
+          return res.status(400).json({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready) are required' });
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const existing = testOrders.find(o => o && String(o.id).replace(/^#/, '') === cleanId);
+        if (!existing) return res.status(404).json({ error: 'Order not found' });
+        if (!extractOrderCornerIds(existing).includes(actorCornerId)) {
+          return res.status(403).json({ error: 'Forbidden: Order does not belong to this corner' });
+        }
+        if (existing.status === 'pending_payment' || ['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return res.status(400).json({ error: `Cannot update corner order in status ${existing.status}` });
+        }
+        const lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus);
+        if (lobby.error) return res.status(400).json({ error: lobby.error });
+        const updated = {
+          ...existing,
+          status: lobby.nextOrderStatus,
+          status_label: lobby.nextStatusLabel,
+          step_index: lobby.nextStepIndex,
+          corner_statuses: lobby.cornerStatuses
+        };
+        const tIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
+        if (tIdx !== -1) testOrders[tIdx] = updated;
+        return res.status(200).json({
+          success: true,
+          order: projectOrderForCorner(updated, actorCornerId),
+          lobbyReady: lobby.lobbyReady,
+          pendingParticipants: lobby.pendingParticipants
+        });
       }
 
       if (action === 'update_status') {
@@ -897,11 +1147,29 @@ export default async function handler(req, res) {
           testAddressDetails.riderWaitingAtDoorstep = false;
         }
 
+        let finalTestStatus = status;
+        let finalTestStepIndex = status === 'delivered' ? 4 : (inputStepIndex !== undefined ? inputStepIndex : existing.step_index);
+        let finalTestStatusLabel = status === 'delivered' ? 'Delivered' : (status === 'undelivered' ? 'Undelivered' : (inputStatusLabel || existing.status_label));
+        let nextTestCornerStatuses = getEffectiveCornerStatuses(existing);
+
+        const existingScope = getEffectiveOrderScope(existing);
+        if (existingScope === 'mixed' && ['admin', 'owner'].includes(auth.payload?.role) && ['accepted', 'cooking', 'ready_for_pickup'].includes(status)) {
+          const mainTarget = status === 'ready_for_pickup' ? 'ready' : status;
+          const lobby = applyCornerLobbyTransition(existing, 'main', mainTarget);
+          if (!lobby.error) {
+            nextTestCornerStatuses = lobby.cornerStatuses;
+            finalTestStatus = lobby.nextOrderStatus;
+            finalTestStatusLabel = lobby.nextStatusLabel;
+            finalTestStepIndex = lobby.nextStepIndex;
+          }
+        }
+
         const updated = {
           ...existing,
-          status,
-          step_index: status === 'delivered' ? 4 : (inputStepIndex !== undefined ? inputStepIndex : existing.step_index),
-          status_label: status === 'delivered' ? 'Delivered' : (status === 'undelivered' ? 'Undelivered' : (inputStatusLabel || existing.status_label)),
+          status: finalTestStatus,
+          step_index: finalTestStepIndex,
+          status_label: finalTestStatusLabel,
+          ...(nextTestCornerStatuses ? { corner_statuses: nextTestCornerStatuses } : {}),
           cash_collected: enforcedCash,
           payment_status: enforcedPaymentStatus,
           is_paid_online: enforcedIsPaidOnline,
@@ -1310,7 +1578,7 @@ export default async function handler(req, res) {
             return res.status(200).json([]);
           }
           res.setHeader('Cache-Control', hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER);
-          return res.status(200).json(projectPollRows(kitchenPollCache));
+          return res.status(200).json(projectPollRows(kitchenPollCache).filter((_, idx) => isRiderCaller || kitchenPollCache[idx]?.order_scope !== 'outside_only'));
         }
 
         // Fast clock check: between 1:00 AM and 9:00 AM IST (closed night quiet hours), short-circuit with 0 DB queries
@@ -1352,13 +1620,25 @@ export default async function handler(req, res) {
         }
 
         // Prioritize active orders (cooking, ready_for_pickup, accepted, pending) so active kitchen prep orders never drop off
-        const { data: activeOrders, error: activeErr } = await sb
+        let { data: activeOrders, error: activeErr } = await sb
           .from('orders')
-          .select('id, status, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, address_details')
+          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
           .neq('status', 'pending_payment')
           .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
           .order('created_at', { ascending: false })
           .limit(16);
+
+        if (activeErr && (activeErr.code === '42703' || String(activeErr.message || '').includes('order_scope') || String(activeErr.message || '').includes('corner_statuses'))) {
+          const retryActive = await sb
+            .from('orders')
+            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, address_details, items')
+            .neq('status', 'pending_payment')
+            .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
+            .order('created_at', { ascending: false })
+            .limit(16);
+          activeOrders = retryActive.data;
+          activeErr = retryActive.error;
+        }
 
         if (activeErr) throw activeErr;
 
@@ -1412,6 +1692,9 @@ export default async function handler(req, res) {
           invalidateKitchenPollCache();
         }
 
+        sharedActiveOrdersSnapshot = combined;
+        sharedActiveOrdersSnapshotAt = now;
+
         kitchenPollCache = combined.map(row => ({
           id: row.id,
           status: row.status,
@@ -1419,7 +1702,8 @@ export default async function handler(req, res) {
           total: row.total,
           pickup_code: row.pickup_code || '',
           created_at: row.created_at,
-          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : ''
+          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          order_scope: getEffectiveOrderScope(row)
         }));
         kitchenPollCachedAt = now;
         updateActiveOrderTracker(kitchenPollCache, now);
@@ -1430,12 +1714,84 @@ export default async function handler(req, res) {
         }
 
         res.setHeader('Cache-Control', hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER);
-        return res.status(200).json(projectPollRows(kitchenPollCache));
+        return res.status(200).json(projectPollRows(kitchenPollCache).filter((_, idx) => isRiderCaller || kitchenPollCache[idx]?.order_scope !== 'outside_only'));
       }
 
-      // 1. Authenticated Staff Sync (Admin, Delivery, Owner — 30s Shared In-Memory Cache with Version Deltas)
+      case 'corner_poll': {
+        const auth = verifyAdminToken(req, ['corner', 'admin', 'owner']);
+        const isStaff = auth && auth.valid;
+        const requestedCorner = String(req.query?.corner_id || body?.cornerId || body?.corner_id || '').trim().toLowerCase();
+        const targetCornerId = isStaff && auth.payload?.role === 'corner'
+          ? String(auth.payload.cornerId || '').trim().toLowerCase()
+          : requestedCorner;
+        if (isStaff && auth.payload?.role === 'corner' && requestedCorner && requestedCorner !== targetCornerId) {
+          return res.status(403).json({ error: 'Forbidden: Corner scope mismatch' });
+        }
+        if (!targetCornerId) {
+          return res.status(400).json({ error: 'corner_id is required' });
+        }
+
+        const now = Date.now();
+        if (sharedActiveOrdersSnapshot && (now - sharedActiveOrdersSnapshotAt < KITCHEN_POLL_CACHE_TTL_MS)) {
+          const matching = sharedActiveOrdersSnapshot
+            .filter(o => isOrderWaitingForCorner(o, targetCornerId))
+            .map(o => projectOrderForCorner(o, targetCornerId));
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.status(200).json(matching);
+        }
+
+        if (await isCornerClosedInDb(sb, targetCornerId, now)) {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.status(200).json([]);
+        }
+
+        let { data: activeOrders, error: activeErr } = await sb
+          .from('orders')
+          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
+          .neq('status', 'pending_payment')
+          .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
+          .order('created_at', { ascending: false })
+          .limit(16);
+
+        if (activeErr && (activeErr.code === '42703' || String(activeErr.message || '').includes('order_scope') || String(activeErr.message || '').includes('corner_statuses'))) {
+          const retryActive = await sb
+            .from('orders')
+            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, address_details, items')
+            .neq('status', 'pending_payment')
+            .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
+            .order('created_at', { ascending: false })
+            .limit(16);
+          activeOrders = retryActive.data;
+          activeErr = retryActive.error;
+        }
+        if (activeErr) throw activeErr;
+
+        const combined = activeOrders || [];
+        sharedActiveOrdersSnapshot = combined;
+        sharedActiveOrdersSnapshotAt = now;
+        kitchenPollCache = combined.map(row => ({
+          id: row.id,
+          status: row.status,
+          customer_name: row.customer_name || 'Customer',
+          total: row.total,
+          pickup_code: row.pickup_code || '',
+          created_at: row.created_at,
+          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          order_scope: getEffectiveOrderScope(row)
+        }));
+        kitchenPollCachedAt = now;
+        updateActiveOrderTracker(kitchenPollCache, now);
+
+        const matching = combined
+          .filter(o => isOrderWaitingForCorner(o, targetCornerId))
+          .map(o => projectOrderForCorner(o, targetCornerId));
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).json(matching);
+      }
+
+      // 1. Authenticated Staff Sync (Admin, Delivery, Owner, Corner — 30s Shared In-Memory Cache with Version Deltas)
       case 'sync_orders': {
-        const auth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+        const auth = verifyAdminToken(req, ['admin', 'owner', 'rider', 'corner']);
         if (!auth || !auth.valid) {
           return res.status(401).json({ error: auth?.error || 'Unauthorized: Staff session required' });
         }
@@ -1484,6 +1840,24 @@ export default async function handler(req, res) {
             return res.status(200).json({ success: true, unchanged: true, version: syncOrdersVersion });
           }
           sourceOrders = syncOrdersCache.slice(0, limit);
+        }
+
+        if (auth.payload?.role === 'corner') {
+          const tokenCid = String(auth.payload.cornerId || '').trim().toLowerCase();
+          if (!tokenCid) {
+            return res.status(403).json({ error: 'Forbidden: Corner session missing cornerId scope' });
+          }
+          const pricingMap = new Map();
+          try {
+            const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', tokenCid);
+            for (const pr of (pRows || [])) {
+              if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+            }
+          } catch {}
+          const filteredCornerOrders = (sourceOrders || [])
+            .filter(o => o && o.status !== 'pending_payment' && extractOrderCornerIds(o).includes(tokenCid))
+            .map(o => projectOrderForCorner(o, tokenCid, pricingMap));
+          return res.status(200).json({ success: true, orders: filteredCornerOrders, version: syncOrdersVersion });
         }
 
         if (auth.payload?.role === 'rider') {
@@ -1683,6 +2057,22 @@ export default async function handler(req, res) {
           eta: eta !== undefined ? eta : existing.eta
         };
 
+        const existingScope = getEffectiveOrderScope(existing);
+        if (existingScope === 'mixed' && ['admin', 'owner'].includes(auth.payload?.role) && ['accepted', 'cooking', 'ready_for_pickup'].includes(status)) {
+          const mainTarget = status === 'ready_for_pickup' ? 'ready' : status;
+          const lobby = applyCornerLobbyTransition(existing, 'main', mainTarget);
+          if (!lobby.error) {
+            updatePayload.status = lobby.nextOrderStatus;
+            updatePayload.status_label = lobby.nextStatusLabel;
+            updatePayload.step_index = lobby.nextStepIndex;
+            updatePayload.corner_statuses = lobby.cornerStatuses;
+            updatePayload.address_details = {
+              ...(existing.address_details || {}),
+              cornerStatuses: lobby.cornerStatuses
+            };
+          }
+        }
+
         if (deliveredAt || status === 'delivered') updatePayload.delivered_at = Number(deliveredAt) || Date.now();
         if (hasCancellationReason || status === 'undelivered') updatePayload.cancellation_reason = hasCancellationReason ? cancellationReason : (status === 'undelivered' ? 'Marked undelivered by rider' : existing.cancellation_reason);
         if (status !== 'delivered' && typeof doorstepUpi === 'boolean' && auth.payload?.role === 'owner') updatePayload.doorstep_upi = doorstepUpi;
@@ -1809,7 +2199,19 @@ export default async function handler(req, res) {
           query = query.eq('status', existing.status);
         }
 
-        const { data: updatedList, error: updateErr } = await query.select();
+        let { data: updatedList, error: updateErr } = await query.select();
+        if (updateErr && stripMissingCornerOrderColumns(updatePayload, updateErr)) {
+          let retryQ = sb
+            .from('orders')
+            .update(updatePayload)
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+          retryQ = auth.payload?.role === 'rider'
+            ? retryQ.eq('assigned_rider_pin', String(auth.payload.riderPin || '').trim()).eq('status', 'on_the_way')
+            : retryQ.eq('status', existing.status);
+          const retryRes = await retryQ.select();
+          updatedList = retryRes.data;
+          updateErr = retryRes.error;
+        }
 
         if (updateErr) throw updateErr;
 
@@ -1822,6 +2224,96 @@ export default async function handler(req, res) {
         const updated = updatedList && updatedList.length > 0 ? updatedList[0] : null;
         invalidateKitchenPollCache();
         return res.status(200).json({ success: true, order: updated });
+      }
+
+      case 'corner_order_action': {
+        const auth = verifyAdminToken(req, ['corner', 'admin', 'owner']);
+        if (!auth || !auth.valid) {
+          return res.status(401).json({ error: auth?.error || 'Unauthorized: Corner or Staff session required' });
+        }
+        const userRole = auth.payload?.role;
+        const requestedCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
+        const tokenCid = String(auth.payload?.cornerId || '').trim().toLowerCase();
+        if (userRole === 'corner' && (!tokenCid || (requestedCid && requestedCid !== tokenCid))) {
+          return res.status(403).json({ error: 'Forbidden: Corner scope mismatch' });
+        }
+        const actorCornerId = userRole === 'corner' ? tokenCid : requestedCid;
+        const { orderId } = body;
+        const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
+        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready'].includes(targetCornerStatus)) {
+          return res.status(400).json({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready) are required' });
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) return res.status(400).json({ error: 'Invalid orderId format' });
+
+        const { data: existing, error: fetchErr } = await sb
+          .from('orders')
+          .select('*')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+        if (fetchErr) throw fetchErr;
+        if (!existing) return res.status(404).json({ error: 'Order not found' });
+
+        if (!extractOrderCornerIds(existing).includes(actorCornerId)) {
+          return res.status(403).json({ error: 'Forbidden: Order does not belong to this corner' });
+        }
+        if (existing.status === 'pending_payment' || ['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return res.status(400).json({ error: `Cannot update corner order in status ${existing.status}` });
+        }
+
+        const lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus);
+        if (lobby.error) {
+          return res.status(400).json({ error: lobby.error });
+        }
+
+        const updatePayload = {
+          status: lobby.nextOrderStatus,
+          status_label: lobby.nextStatusLabel,
+          step_index: lobby.nextStepIndex,
+          corner_statuses: lobby.cornerStatuses,
+          address_details: {
+            ...(existing.address_details || {}),
+            cornerStatuses: lobby.cornerStatuses
+          }
+        };
+
+        let { data: updatedList, error: uErr } = await sb
+          .from('orders')
+          .update(updatePayload)
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .eq('status', existing.status)
+          .select();
+
+        if (uErr && stripMissingCornerOrderColumns(updatePayload, uErr)) {
+          const retry = await sb
+            .from('orders')
+            .update(updatePayload)
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .eq('status', existing.status)
+            .select();
+          updatedList = retry.data;
+          uErr = retry.error;
+        }
+        if (uErr) throw uErr;
+        if (!updatedList || updatedList.length === 0) {
+          return res.status(409).json({ error: 'Order status changed concurrently; please refresh' });
+        }
+
+        const pricingMap = new Map();
+        try {
+          const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', actorCornerId);
+          for (const pr of (pRows || [])) {
+            if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+          }
+        } catch {}
+
+        invalidateKitchenPollCache();
+        return res.status(200).json({
+          success: true,
+          order: projectOrderForCorner(updatedList[0], actorCornerId, pricingMap),
+          lobbyReady: lobby.lobbyReady,
+          pendingParticipants: lobby.pendingParticipants
+        });
       }
 
       // 3b. Delivery Rider Stage 1 Accept Order (Heading to Restaurant)
@@ -2709,6 +3201,8 @@ export default async function handler(req, res) {
         let enforcedDeliveryFee = orderData.deliveryFee || 0;
         let enforcedPlatformFee = orderData.platformFee || 0;
         let enforcedItems = orderData.items || [];
+        let enforcedRouting = null;
+        let enforcedCornerAccounting = null;
 
         if (!isStaff) {
           if (!checkoutToken) {
@@ -2746,6 +3240,8 @@ export default async function handler(req, res) {
           enforcedDiscount = typeof decoded.discount === 'number' ? decoded.discount : 0;
           enforcedDeliveryFee = typeof decoded.deliveryFee === 'number' ? decoded.deliveryFee : 0;
           enforcedPlatformFee = typeof decoded.platformFee === 'number' ? decoded.platformFee : 0;
+          enforcedRouting = decoded.routing || null;
+          enforcedCornerAccounting = decoded.cornerAccounting || null;
 
           // Enforce signed items: Cart items strictly sourced from verified checkout token
           if (!Array.isArray(decoded.items) || decoded.items.length === 0) {
@@ -2757,9 +3253,18 @@ export default async function handler(req, res) {
           enforcedItems = decoded.items;
         }
 
+        if (!enforcedRouting) {
+          enforcedRouting = buildOrderCornerRouting(enforcedItems, new Map(), {});
+        }
+
         const allowedStatuses = ['accepted', 'pending'];
-        const targetStatus = (orderData.status && allowedStatuses.includes(orderData.status)) ? orderData.status : 'accepted';
-        const targetStatusLabel = targetStatus === 'pending' ? 'Pending Confirmation' : 'Accepted';
+        const defaultInitialStatus = enforcedRouting.orderScope === 'outside_only' ? 'pending' : 'accepted';
+        const targetStatus = (orderData.status && allowedStatuses.includes(orderData.status))
+          ? orderData.status
+          : defaultInitialStatus;
+        const targetStatusLabel = targetStatus === 'pending'
+          ? (enforcedRouting.orderScope === 'outside_only' ? 'Waiting for Corner Acceptance' : 'Pending Confirmation')
+          : 'Accepted';
 
         // Authoritative payment security boundary:
         // Unauthenticated customers must NEVER be able to declare or forge 'Paid' or 'is_paid_online'.
@@ -2801,6 +3306,15 @@ export default async function handler(req, res) {
         if (enforcedDiscount) addressDetails.discount = enforcedDiscount;
         if (enforcedDeliveryFee) addressDetails.deliveryFee = enforcedDeliveryFee;
         if (enforcedPlatformFee) addressDetails.platformFee = enforcedPlatformFee;
+        if (enforcedCornerAccounting && Object.keys(enforcedCornerAccounting).length > 0) {
+          addressDetails.cornerAccounting = enforcedCornerAccounting;
+        }
+        if (enforcedRouting && enforcedRouting.orderScope !== 'main_only') {
+          addressDetails.orderScope = enforcedRouting.orderScope;
+          addressDetails.cornerStatuses = enforcedRouting.cornerStatuses;
+          addressDetails.pickupLocationType = enforcedRouting.pickupLocationType;
+          addressDetails.pickupCornerId = enforcedRouting.pickupCornerId;
+        }
 
         const insertPayload = {
           id: cleanId,
@@ -2826,14 +3340,29 @@ export default async function handler(req, res) {
           lat: (orderData.lat !== undefined && !isNaN(Number(orderData.lat))) ? Number(orderData.lat) : (addressDetails.lat ? Number(addressDetails.lat) : null),
           lng: (orderData.lng !== undefined && !isNaN(Number(orderData.lng))) ? Number(orderData.lng) : (addressDetails.lng ? Number(addressDetails.lng) : null),
           address_details: Object.keys(addressDetails).length > 0 ? addressDetails : null,
-          tracking_token: trackingToken
+          tracking_token: trackingToken,
+          order_scope: enforcedRouting.orderScope,
+          corner_statuses: enforcedRouting.cornerStatuses,
+          pickup_location_type: enforcedRouting.pickupLocationType,
+          pickup_corner_id: enforcedRouting.pickupCornerId,
+          settled_corners: {}
         };
 
-        const { data: inserted, error: insertErr } = await sb
+        let { data: inserted, error: insertErr } = await sb
           .from('orders')
           .insert([insertPayload])
           .select('id, tracking_token, status, total, created_at')
           .single();
+
+        if (insertErr && stripMissingCornerOrderColumns(insertPayload, insertErr)) {
+          const retryIns = await sb
+            .from('orders')
+            .insert([insertPayload])
+            .select('id, tracking_token, status, total, created_at')
+            .single();
+          inserted = retryIns.data;
+          insertErr = retryIns.error;
+        }
 
         if (!insertErr) {
           invalidateKitchenPollCache();

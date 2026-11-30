@@ -1484,6 +1484,53 @@
 
     </section>
 
+    <!-- ============================================================== -->
+    <!-- VIEW 6: FOOD CORNERS & INSIDE COUNTERS MANAGEMENT              -->
+    <!-- ============================================================== -->
+    <section class="admin-view" id="view-corners">
+      <div class="section-title-bar" style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
+        <div>
+          <div class="title-with-count">
+            <span class="section-icon">🏪</span>
+            <h2>Food Corners &amp; Inside Counters</h2>
+            <span class="count-badge" id="corners-count-badge">0 Corners</span>
+          </div>
+          <span class="section-hint">Create &amp; control Personal (Inside Savera) counters and independent Outside Corner partner shops. If ALL corners are locked OFF, Corners hides on the customer menu automatically.</span>
+        </div>
+        <button type="button" class="btn btn-brand-primary" id="btn-open-add-corner">
+          <i class="fa-solid fa-plus"></i> + Add Corner
+        </button>
+      </div>
+
+      <!-- Global Multi-Corner Dispatch Settings -->
+      <div class="admin-card-section" style="margin-bottom:20px; padding:16px 18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
+          <div>
+            <h3 style="margin:0 0 4px 0; font-size:0.98rem;">🎮 Multi-Corner Pickup Mode (When Order Has 2+ Outside Corners Only)</h3>
+            <p style="margin:0; font-size:0.82rem; color:var(--admin-text-muted);">Choose whether Outside Corners bring food to Savera Main Counter (simple for riders) or riders collect from each corner directly.</p>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <select id="admin-multi-corner-mode" style="padding:8px 12px; border-radius:10px; border:1px solid var(--admin-border); font-weight:600; font-size:0.86rem;">
+              <option value="bring_to_savera">🏃 Corners Bring to Savera Main (Default)</option>
+              <option value="rider_direct">🛵 Rider Visits Each Corner Directly</option>
+            </select>
+            <button type="button" class="btn btn-brand-primary" id="btn-save-multi-corner-mode" style="padding:8px 14px;">Save Rule</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Corners Directory Grid -->
+      <div class="admin-corners-grid" id="admin-corners-grid">
+        <!-- Populated dynamically via admin.js -->
+      </div>
+      <div class="admin-empty-state" id="corners-empty-state" style="display:none; text-align:center; padding:36px 16px;">
+        <div style="font-size:2.4rem; margin-bottom:8px;">🏪</div>
+        <h3 style="margin:0 0 6px 0;">No Food Corners Configured Yet</h3>
+        <p style="margin:0 0 14px 0; color:var(--admin-text-muted);">Add a Personal Inside Counter (e.g. Ice Cream) or an Outside Corner shop (e.g. Fast Food / Juice).</p>
+        <button type="button" class="btn btn-brand-primary" id="btn-empty-add-corner">+ Create First Corner</button>
+      </div>
+    </section>
+
   </main>
 
   <!-- ============================================================== -->
@@ -1547,6 +1594,17 @@
         <span class="capsule-label">Delivery</span>
       </button>
 
+      <!-- BUTTON 6: Food Corners -->
+      <button class="capsule-nav-btn admin-nav-btn" id="capsule-btn-corners" data-target="view-corners" aria-label="Food Corners and Counters">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M20 4H4v2h16V4zm1 10v-2l-1-5H4l-1 5v2h1v6h10v-6h4v6h2v-6h1zm-9 4H6v-4h6v4z"/>
+          </svg>
+          <span class="capsule-badge-pill" id="capsule-corners-badge" style="display:none;">0</span>
+        </div>
+        <span class="capsule-label">Corners</span>
+      </button>
+
     </div>
 
     <!-- Quick action circle button (Customer Store preview - Temporarily Hidden) -->
@@ -1578,6 +1636,13 @@
         <div class="form-group">
           <label for="cat-name-input">Category Name *</label>
           <input type="text" id="cat-name-input" placeholder="e.g. Crispy Specials, Gourmet Bowls" required>
+        </div>
+
+        <div class="form-group" id="cat-corner-group">
+          <label for="cat-corner-select">Kitchen / Corner Assignment</label>
+          <select id="cat-corner-select">
+            <option value="">🍽️ Savera Main Kitchen</option>
+          </select>
         </div>
 
         <div class="form-group" id="cat-sort-order-group">
@@ -1701,9 +1766,27 @@
           </div>
         </div>
 
+        <div class="form-group" id="dish-corner-group" style="margin-bottom:12px;">
+          <label for="dish-corner-select">Kitchen / Corner Ownership</label>
+          <select id="dish-corner-select">
+            <option value="">🍽️ Savera Main Kitchen</option>
+          </select>
+        </div>
+
+        <div class="form-row-2" id="dish-two-price-row" style="display:none; background:rgba(245, 158, 11, 0.08); border:1px solid rgba(245, 158, 11, 0.3); padding:10px 12px; border-radius:10px; margin-bottom:12px;">
+          <div class="form-group" style="margin:0;">
+            <label for="dish-corner-price-input">🏪 Corner Price (₹) <small>(Shown to Corner)</small></label>
+            <input type="number" id="dish-corner-price-input" step="1" min="0" placeholder="80">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label for="dish-owner-markup-input">👑 Owner Cut / Markup (₹)</label>
+            <input type="number" id="dish-owner-markup-input" step="1" min="0" placeholder="20">
+          </div>
+        </div>
+
         <div class="form-row-2">
           <div class="form-group">
-            <label for="dish-price-input">Price (₹) *</label>
+            <label for="dish-price-input">Price (₹) * <small id="dish-price-hint" style="font-weight:500; color:#6B7280;"></small></label>
             <input type="number" id="dish-price-input" step="any" min="10" placeholder="240" required>
           </div>
 
@@ -2098,6 +2181,220 @@
           </button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: ADD / EDIT FOOD CORNER (PERSONAL OR OUTSIDE + GPS MAP)  -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-corner-backdrop">
+    <div class="admin-modal-card" style="max-width: 680px;">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="modal-corner-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon" id="corner-modal-icon">🏪</div>
+        <div>
+          <h3 class="modal-card-title" id="corner-modal-title">Add Food Corner</h3>
+          <p class="modal-card-sub" id="corner-modal-sub">Configure a Savera Inside Counter or independent Outside Corner partner.</p>
+        </div>
+      </div>
+
+      <form id="form-corner" class="admin-form" novalidate>
+        <input type="hidden" id="corner-edit-id" value="">
+
+        <div class="form-group">
+          <label>Corner Type *</label>
+          <div class="corner-type-selector" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <label class="corner-type-pill">
+              <input type="radio" name="corner-type-radio" id="corner-type-outside" value="outside" checked>
+              <span><strong>🏪 Outside Corner</strong><small style="display:block; font-weight:400; color:#6B7280;">Separate Portal, Payouts &amp; GPS Pin</small></span>
+            </label>
+            <label class="corner-type-pill">
+              <input type="radio" name="corner-type-radio" id="corner-type-personal" value="personal">
+              <span><strong>❄️ Personal / Inside Corner</strong><small style="display:block; font-weight:400; color:#6B7280;">Main Kitchen Queue · Offer ON/OFF Only</small></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="corner-name-input">Corner Name *</label>
+            <input type="text" id="corner-name-input" placeholder="e.g. Fast Food Corner or Ice Cream Freezer" required maxlength="80">
+          </div>
+          <div class="form-group">
+            <label for="corner-emoji-input">Emoji Icon</label>
+            <input type="text" id="corner-emoji-input" value="🏪" maxlength="6">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="corner-image-input">Cover Image URL (Optional)</label>
+            <input type="text" id="corner-image-input" placeholder="/images/hero-bg.png or https://...">
+          </div>
+          <div class="form-group">
+            <label for="corner-sort-order-input">Display Order #</label>
+            <input type="number" id="corner-sort-order-input" min="0" max="999" value="1">
+          </div>
+        </div>
+
+        <!-- Hard Kitchen Lock Switch -->
+        <div class="modal-combo-feature-row" style="margin-bottom:14px;">
+          <div class="combo-feature-info">
+            <span class="combo-feature-title">🔒 Kitchen Master Switch (Enabled on App)</span>
+            <span class="combo-feature-sub">When OFF, Corner cannot turn itself ON ("Contact Main Kitchen") and disappears when all corners are OFF.</span>
+          </div>
+          <label class="admin-switch">
+            <input type="checkbox" id="corner-kitchen-enabled-toggle" checked>
+            <span class="admin-slider"></span>
+          </label>
+        </div>
+
+        <!-- PERSONAL CORNER ONLY SECTION -->
+        <div id="corner-personal-section" style="display:none; background:rgba(14, 165, 233, 0.08); border:1px solid rgba(14, 165, 233, 0.3); border-radius:12px; padding:14px; margin-bottom:14px;">
+          <div class="modal-combo-feature-row" style="margin:0; border:none; padding:0; background:transparent;">
+            <div class="combo-feature-info">
+              <span class="combo-feature-title">🎁 Offers &amp; Dynamic Deals Active</span>
+              <span class="combo-feature-sub">Only toggle needed for Personal/Inside Corners. Orders come straight to Main Kitchen.</span>
+            </div>
+            <label class="admin-switch">
+              <input type="checkbox" id="corner-personal-offers-toggle" checked>
+              <span class="admin-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- OUTSIDE CORNER ONLY SECTION -->
+        <div id="corner-outside-section">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="corner-pin-input">🔑 Corner Portal Login PIN (4-6 digits)</label>
+              <input type="password" inputmode="numeric" id="corner-pin-input" maxlength="6" placeholder="e.g. 5151 (blank preserves existing)">
+            </div>
+            <div class="form-group">
+              <label for="corner-software-fee-input">💻 Default Software Fee Deduction (₹)</label>
+              <input type="number" id="corner-software-fee-input" min="0" step="1" value="0">
+            </div>
+          </div>
+
+          <!-- Interactive Corner Map Picker -->
+          <div class="form-group corner-map-picker-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+              <label style="margin:0;">📍 Exact Corner GPS Location (Tap / Drag Pin on Map)</label>
+              <span class="corner-distance-badge" id="corner-distance-badge">📍 At Savera Main</span>
+            </div>
+            <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+              <input type="text" id="corner-map-search-input" placeholder="Search landmark or street near Ramanagara..." style="flex:1; min-width:180px;">
+              <button type="button" class="btn btn-secondary" id="btn-corner-map-search" style="padding:8px 12px;">🔍 Search</button>
+              <button type="button" class="btn btn-secondary" id="btn-corner-map-anchor" style="padding:8px 12px;">🏠 Center on Savera</button>
+            </div>
+            <div id="corner-map-search-results" class="corner-map-search-results" style="display:none;"></div>
+            <div id="corner-leaflet-map" style="width:100%; height:220px; border-radius:12px; border:1px solid var(--admin-border); overflow:hidden; margin-bottom:8px; z-index:1;"></div>
+            <div class="form-row-2">
+              <div class="form-group" style="margin:0;">
+                <label for="corner-lat-input" style="font-size:0.78rem;">Latitude</label>
+                <input type="number" id="corner-lat-input" step="any" placeholder="12.7208891">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label for="corner-lng-input" style="font-size:0.78rem;">Longitude</label>
+                <input type="number" id="corner-lng-input" step="any" placeholder="77.2805103">
+              </div>
+            </div>
+            <div class="form-group" style="margin-top:8px; margin-bottom:0;">
+              <label for="corner-address-input" style="font-size:0.78rem;">Corner Landmark / Shop Label (Shown to Riders)</label>
+              <input type="text" id="corner-address-input" placeholder="e.g. 50m right of Savera Paradise, Main Road" maxlength="200">
+            </div>
+          </div>
+
+          <!-- Handover & Delivery Rules -->
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="corner-handover-mode">🤝 Dispatch Handover Rule</label>
+              <select id="corner-handover-mode">
+                <option value="auto">Auto (Mixed→Savera, Corner-Only→Setting)</option>
+                <option value="always_savera">🏃 Always Bring to Savera Main</option>
+                <option value="always_direct">🛵 Always Rider Pickup at Corner</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="corner-delivery-mode">🚚 Corner-Only Delivery Charge</label>
+              <select id="corner-delivery-mode">
+                <option value="free">Free Delivery (₹0)</option>
+                <option value="fixed">Fixed Delivery Fee (₹)</option>
+                <option value="rider_distance">Rider Distance Formula (From Corner GPS)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group" id="corner-fixed-fee-group" style="display:none;">
+            <label for="corner-delivery-fee-input">Fixed Corner Delivery Fee (₹)</label>
+            <input type="number" id="corner-delivery-fee-input" min="0" step="1" value="20">
+          </div>
+
+          <!-- Per-Corner Coupons & Dynamic Deals -->
+          <div class="corner-offers-box">
+            <div class="corner-offers-header">🎟️ Corner Coupons &amp; Dynamic Deals Settings</div>
+            <div class="modal-combo-feature-row" style="margin-bottom:10px;">
+              <div class="combo-feature-info">
+                <span class="combo-feature-title">Allow Promo Coupons for this Corner</span>
+              </div>
+              <label class="admin-switch">
+                <input type="checkbox" id="corner-promo-allowed">
+                <span class="admin-slider"></span>
+              </label>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="corner-promo-code">Corner Promo Code (Optional)</label>
+                <input type="text" id="corner-promo-code" placeholder="e.g. JUICE15" maxlength="24" style="text-transform:uppercase;">
+              </div>
+              <div class="form-group">
+                <label for="corner-coupon-bearer">3-Way Coupon Cost Bearer</label>
+                <select id="corner-coupon-bearer">
+                  <option value="savera">🏠 100% Savera Absorbs</option>
+                  <option value="split_50_50">⚖️ 50 / 50 Split (Half Owner, Half Corner)</option>
+                  <option value="corner">🏪 100% Corner Absorbs</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="corner-promo-max-pct">Max Coupon % Cap (1–50%)</label>
+                <input type="number" id="corner-promo-max-pct" min="0" max="50" step="1" placeholder="e.g. 20">
+              </div>
+              <div class="form-group">
+                <label for="corner-promo-max-amt">Max Coupon ₹ Cap</label>
+                <input type="number" id="corner-promo-max-amt" min="0" step="1" placeholder="e.g. 40">
+              </div>
+            </div>
+
+            <div class="modal-combo-feature-row" style="margin-top:8px; margin-bottom:10px;">
+              <div class="combo-feature-info">
+                <span class="combo-feature-title">Corner Threshold Dynamic Pricing (Deals)</span>
+              </div>
+              <label class="admin-switch">
+                <input type="checkbox" id="corner-dynamic-enabled">
+                <span class="admin-slider"></span>
+              </label>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="corner-dynamic-min">Deal Min Subtotal (₹)</label>
+                <input type="number" id="corner-dynamic-min" min="0" step="1" placeholder="199">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="corner-dynamic-pct">Deal Discount %</label>
+                <input type="number" id="corner-dynamic-pct" min="0" max="50" step="1" placeholder="10">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-card-actions" style="margin-top:18px;">
+          <button type="button" class="btn btn-modal-cancel" id="btn-cancel-corner">Cancel</button>
+          <button type="submit" class="btn btn-brand-primary" id="btn-save-corner">Save Corner</button>
+        </div>
+      </form>
     </div>
   </div>
 

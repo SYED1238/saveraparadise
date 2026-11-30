@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FoodBliz Corner — Connect Restaurant</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0F172A; color: #F8FAFC; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .card { width: 100%; max-width: 400px; background: #1E293B; border: 1px solid #334155; border-radius: 18px; padding: 24px; box-shadow: 0 20px 45px rgba(0,0,0,0.45); }
+    h1 { margin: 0 0 8px; font-size: 1.35rem; }
+    p { margin: 0 0 18px; color: #94A3B8; font-size: 0.9rem; }
+    input, select, button { width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 10px; border: 1px solid #475569; font-size: 0.95rem; margin-bottom: 12px; }
+    input, select { background: #0F172A; color: #F8FAFC; }
+    button { background: #EA580C; border-color: #EA580C; color: #FFF; font-weight: 800; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🧁 FoodBliz Corner Partner</h1>
+    <p>Enter your main restaurant code or select a partnered kitchen to launch your Corner Order &amp; Stock Portal.</p>
+    <select id="restaurant-select"></select>
+    <input type="text" id="restaurant-code" placeholder="Or type code (e.g. savera)" value="savera">
+    <button type="button" id="btn-launch">Launch Corner Portal</button>
+  </div>
+  <script>
+    (async function () {
+      const sel = document.getElementById('restaurant-select');
+      const codeInput = document.getElementById('restaurant-code');
+      let list = [{ code: 'savera', name: 'Savera Paradise Corners', baseUrl: 'https://saveraparadise.foodbliz.in' }];
+      try {
+        const res = await fetch('./corners.json', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.restaurants) && data.restaurants.length > 0) list = data.restaurants;
+        }
+      } catch {}
+      sel.innerHTML = list.map(r => `<option value="${r.baseUrl}">${r.name}</option>`).join('');
+      document.getElementById('btn-launch').addEventListener('click', () => {
+        const typed = String(codeInput.value || '').trim().toLowerCase();
+        const found = list.find(r => r.code === typed);
+        const base = (found ? found.baseUrl : sel.value).replace(/\/+$/, '');
+        try {
+          if (window.AndroidNative && typeof window.AndroidNative.setRestaurantBaseUrl === 'function') {
+            window.AndroidNative.setRestaurantBaseUrl(base);
+          }
+        } catch {}
+        window.location.href = base + '/corner';
+      });
+    })();
+  </script>
+</body>
+</html>

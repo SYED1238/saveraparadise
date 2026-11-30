@@ -103,14 +103,14 @@ export function createAdminToken(customExpiresInMs = TOKEN_MAX_AGE_MS, role = 'a
   let extra = extraPayload;
   let env = null;
   if (envOrExtra && typeof envOrExtra === 'object') {
-    if ('riderPin' in envOrExtra || !('SESSION_SECRET' in envOrExtra || 'NODE_ENV' in envOrExtra)) {
+    if ('riderPin' in envOrExtra || 'cornerId' in envOrExtra || !('SESSION_SECRET' in envOrExtra || 'NODE_ENV' in envOrExtra)) {
       extra = { ...envOrExtra, ...extraPayload };
     } else {
       env = envOrExtra;
     }
   }
   const now = Date.now();
-  const validRole = (role === 'owner') ? 'owner' : ((role === 'rider') ? 'rider' : 'admin');
+  const validRole = ['owner', 'rider', 'corner', 'admin'].includes(role) ? role : 'admin';
   const payload = {
     role: validRole,
     iat: now,
@@ -234,4 +234,125 @@ export function getPinRole(inputPin) {
  */
 export function verifyAdminPin(inputPin) {
   return getPinRole(inputPin) !== null;
+}
+
+export function generateCornerPinSalt() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+export function hashCornerPin(pin, salt = '') {
+  const cleanPin = String(pin || '').trim();
+  const cleanSalt = String(salt || '').trim();
+  return crypto.createHash('sha256').update(`corner_pin_v1:${cleanSalt}:${cleanPin}`).digest('hex');
+}
+
+export function verifyCornerPinHash(pin, salt, expectedHash) {
+  const cleanPin = String(pin || '').trim();
+  if (!/^\d{4,8}$/.test(cleanPin)) return false;
+  if (!expectedHash || typeof expectedHash !== 'string') return false;
+  const computed = hashCornerPin(cleanPin, salt);
+  return safeEqual(computed, expectedHash.trim());
+}
+
+export function buildSafeCornerAuthProfile(row) {
+  if (!row || typeof row !== 'object') return null;
+  return {
+    id: String(row.id || ''),
+    name: String(row.name || 'Corner Counter'),
+    emoji: String(row.emoji || '🏪'),
+    image: String(row.image || ''),
+    locationLabel: String(row.location_label ?? row.locationLabel ?? ''),
+    cornerType: (row.corner_type ?? row.cornerType) === 'personal' ? 'personal' : 'outside',
+    isEnabledByKitchen: (row.is_enabled_by_kitchen ?? row.isEnabledByKitchen) !== false,
+    isOpenByCorner: (row.is_open_by_corner ?? row.isOpenByCorner) !== false,
+    handoverMode: String(row.handover_mode ?? row.handoverMode ?? 'auto'),
+    cornerOnlyDeliveryMode: String(row.corner_only_delivery_mode ?? row.cornerOnlyDeliveryMode ?? 'free'),
+    cornerOnlyDeliveryFee: Number(row.corner_only_delivery_fee ?? row.cornerOnlyDeliveryFee ?? 0) || 0,
+    offersEnabled: Boolean(row.offers_enabled ?? row.offersEnabled ?? false),
+    promoAllowed: Boolean(row.promo_allowed ?? row.promoAllowed ?? false),
+    promoCode: row.promo_code ?? row.promoCode ?? null,
+    promoMaxPercent: row.promo_max_percent ?? row.promoMaxPercent ?? null,
+    promoMaxAmount: row.promo_max_amount ?? row.promoMaxAmount ?? null,
+    couponBearerMode: String(row.coupon_bearer_mode ?? row.couponBearerMode ?? 'savera'),
+    dynamicPricingEnabled: Boolean(row.dynamic_pricing_enabled ?? row.dynamicPricingEnabled ?? false),
+    dynamicPricingMinOrder: row.dynamic_pricing_min_order ?? row.dynamicPricingMinOrder ?? null,
+    dynamicPricingDiscountPct: row.dynamic_pricing_discount_pct ?? row.dynamicPricingDiscountPct ?? null,
+    lat: row.lat !== null && row.lat !== undefined ? Number(row.lat) : null,
+    lng: row.lng !== null && row.lng !== undefined ? Number(row.lng) : null,
+    addressLabel: String(row.address_label ?? row.addressLabel ?? ''),
+    sortOrder: Number(row.sort_order ?? row.sortOrder ?? 0) || 0
+  };
+}
+
+export async function authenticateCornerPin(inputPin, { cornerId = null, cornersList = null, supabaseUrl = null, serviceKey = null } = {}) {
+  const cleanPin = String(inputPin || '').trim();
+  if (!/^\d{4,8}$/.test(cleanPin)) {
+    return { matched: false, corner: null };
+  }
+  const normalizedTargetId = cornerId ? String(cornerId).trim().toLowerCase() : null;
+
+  let candidates = [];
+  if (supabaseUrl && serviceKey) {
+    try {
+      const { createClient } = await import('@supabase/supabase-js');
+      const sb = createClient(supabaseUrl, serviceKey);
+      let query = sb.from('corners').select('*').eq('corner_type', 'outside');
+      if (normalizedTargetId) {
+        query = query.eq('id', normalizedTargetId);
+      }
+      const { data, error } = await query;
+      if (!error && Array.isArray(data)) {
+        candidates = data;
+      }
+    } catch {}
+  } else if (Array.isArray(cornersList)) {
+    candidates = cornersList.filter(c => c && (c.corner_type ?? c.cornerType ?? 'outside') === 'outside');
+  }
+
+  for (const row of candidates) {
+    if (!row || !row.id) continue;
+    if (normalizedTargetId && String(row.id).trim().toLowerCase() !== normalizedTargetId) continue;
+
+    const pinHash = row.pin_hash ?? row.pinHash ?? null;
+    const pinSalt = row.pin_salt ?? row.pinSalt ?? '';
+    if (pinHash && verifyCornerPinHash(cleanPin, pinSalt, pinHash)) {
+      return { matched: true, corner: buildSafeCornerAuthProfile(row) };
+    }
+    if (!pinHash && row.pin !== undefined && row.pin !== null && safeEqual(cleanPin, String(row.pin).trim())) {
+      return { matched: true, corner: buildSafeCornerAuthProfile(row) };
+    }
+  }
+
+  return { matched: false, corner: null };
+}
+
+export async function verifyCornerSessionActive(cornerId, { supabaseUrl = null, serviceKey = null, cornersList = null } = {}) {
+  const cleanId = String(cornerId || '').trim().toLowerCase();
+  if (!cleanId) return { valid: false, corner: null };
+
+  if (supabaseUrl && serviceKey) {
+    try {
+      const { createClient } = await import('@supabase/supabase-js');
+      const sb = createClient(supabaseUrl, serviceKey);
+      const { data, error } = await sb
+        .from('corners')
+        .select('*')
+        .eq('id', cleanId)
+        .eq('corner_type', 'outside')
+        .maybeSingle();
+      if (error || !data) {
+        return { valid: false, corner: null };
+      }
+      return { valid: true, corner: buildSafeCornerAuthProfile(data) };
+    } catch {
+      return { valid: false, corner: null };
+    }
+  }
+
+  if (Array.isArray(cornersList)) {
+    const matched = cornersList.find(c => c && String(c.id).trim().toLowerCase() === cleanId && (c.corner_type ?? c.cornerType ?? 'outside') === 'outside');
+    return matched ? { valid: true, corner: buildSafeCornerAuthProfile(matched) } : { valid: false, corner: null };
+  }
+
+  return { valid: true, corner: null };
 }

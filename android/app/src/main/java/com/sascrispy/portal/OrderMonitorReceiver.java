@@ -26,7 +26,7 @@ public class OrderMonitorReceiver extends BroadcastReceiver {
         OrderMonitorService.registerAppContext(context);
 
         String pkg = context.getPackageName().toLowerCase();
-        boolean shouldRun = pkg.contains("kitchen") || pkg.contains("rider");
+        boolean shouldRun = pkg.contains("kitchen") || pkg.contains("rider") || pkg.contains("corner");
         if (!shouldRun) return;
 
         if (pkg.contains("rider") && !OrderMonitorService.isRiderOnDuty(context)) {

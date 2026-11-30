@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS public.categories (
 );
 
 ALTER TABLE public.categories ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT NULL;
+ALTER TABLE public.categories ADD COLUMN IF NOT EXISTS corner_id TEXT DEFAULT NULL;
 
 CREATE TABLE IF NOT EXISTS public.dishes (
   id TEXT PRIMARY KEY,
@@ -49,6 +50,8 @@ ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS is_combo BOOLEAN DEFAULT NULL
 ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT NULL;
 ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS stock_out_date TEXT DEFAULT NULL;
 ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS combo_items JSONB DEFAULT NULL;
+ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS corner_id TEXT DEFAULT NULL;
+ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS stock_out_mode TEXT DEFAULT NULL;
 
 CREATE TABLE IF NOT EXISTS public.orders (
   id TEXT PRIMARY KEY,
@@ -117,6 +120,11 @@ ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS dispatch_time TIMESTAMPTZ;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS tip_amount NUMERIC DEFAULT 0;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS tracking_token UUID DEFAULT gen_random_uuid();
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS order_scope TEXT DEFAULT 'main_only';
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS corner_statuses JSONB DEFAULT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS pickup_location_type TEXT DEFAULT 'savera_main';
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS pickup_corner_id TEXT DEFAULT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS settled_corners JSONB DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_orders_tracking_token ON public.orders(tracking_token);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at_desc ON public.orders(created_at DESC);
 
@@ -1053,4 +1061,93 @@ REVOKE ALL ON FUNCTION public.delete_category_cascade(TEXT, TEXT) FROM authentic
 
 -- Grant execution strictly and exclusively to service_role (used by secure backend admin endpoints)
 GRANT EXECUTE ON FUNCTION public.delete_category_cascade(TEXT, TEXT) TO service_role;
+
+-- ==============================================================================
+-- 12. PERSONAL & OUTSIDE CORNERS ARCHITECTURE (MIGRATION 20)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.corners (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  emoji TEXT DEFAULT '🏪',
+  image TEXT DEFAULT '',
+  location_label TEXT DEFAULT '',
+  corner_type TEXT NOT NULL DEFAULT 'outside',
+  pin_salt TEXT DEFAULT NULL,
+  pin_hash TEXT DEFAULT NULL,
+  is_enabled_by_kitchen BOOLEAN NOT NULL DEFAULT TRUE,
+  is_open_by_corner BOOLEAN NOT NULL DEFAULT TRUE,
+  lat NUMERIC DEFAULT NULL,
+  lng NUMERIC DEFAULT NULL,
+  address_label TEXT DEFAULT '',
+  handover_mode TEXT NOT NULL DEFAULT 'auto',
+  corner_only_delivery_mode TEXT NOT NULL DEFAULT 'free',
+  corner_only_delivery_fee NUMERIC NOT NULL DEFAULT 0,
+  offers_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  promo_allowed BOOLEAN NOT NULL DEFAULT FALSE,
+  promo_code TEXT DEFAULT NULL,
+  promo_max_percent NUMERIC DEFAULT NULL,
+  promo_max_amount NUMERIC DEFAULT NULL,
+  coupon_bearer_mode TEXT NOT NULL DEFAULT 'savera',
+  dynamic_pricing_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  dynamic_pricing_min_order NUMERIC DEFAULT NULL,
+  dynamic_pricing_discount_pct NUMERIC DEFAULT NULL,
+  default_software_fee NUMERIC NOT NULL DEFAULT 0,
+  sort_order INTEGER DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+ALTER TABLE public.corners ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_manage_corners" ON public.corners;
+REVOKE ALL ON TABLE public.corners FROM anon, authenticated, public;
+GRANT ALL ON TABLE public.corners TO service_role;
+CREATE POLICY "service_role_manage_corners" ON public.corners FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE TABLE IF NOT EXISTS public.corner_dish_pricing (
+  dish_id TEXT PRIMARY KEY REFERENCES public.dishes(id) ON DELETE CASCADE,
+  corner_id TEXT NOT NULL REFERENCES public.corners(id) ON DELETE CASCADE,
+  corner_price NUMERIC NOT NULL,
+  owner_markup NUMERIC NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+ALTER TABLE public.corner_dish_pricing ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_manage_corner_dish_pricing" ON public.corner_dish_pricing;
+REVOKE ALL ON TABLE public.corner_dish_pricing FROM anon, authenticated, public;
+GRANT ALL ON TABLE public.corner_dish_pricing TO service_role;
+CREATE POLICY "service_role_manage_corner_dish_pricing" ON public.corner_dish_pricing FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE TABLE IF NOT EXISTS public.corner_payouts (
+  id TEXT PRIMARY KEY,
+  corner_id TEXT NOT NULL REFERENCES public.corners(id) ON DELETE RESTRICT,
+  period_from BIGINT DEFAULT NULL,
+  period_to BIGINT DEFAULT NULL,
+  order_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  order_count INTEGER NOT NULL DEFAULT 0,
+  item_count INTEGER NOT NULL DEFAULT 0,
+  corner_gross_sales NUMERIC NOT NULL DEFAULT 0,
+  coupon_deduction NUMERIC NOT NULL DEFAULT 0,
+  net_corner_share NUMERIC NOT NULL DEFAULT 0,
+  owner_markup_earned NUMERIC NOT NULL DEFAULT 0,
+  software_fee NUMERIC NOT NULL DEFAULT 0,
+  net_paid NUMERIC NOT NULL DEFAULT 0,
+  payment_method TEXT DEFAULT 'manual',
+  notes TEXT DEFAULT '',
+  paid_by TEXT DEFAULT 'owner',
+  paid_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+ALTER TABLE public.corner_payouts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_manage_corner_payouts" ON public.corner_payouts;
+REVOKE ALL ON TABLE public.corner_payouts FROM anon, authenticated, public;
+GRANT ALL ON TABLE public.corner_payouts TO service_role;
+CREATE POLICY "service_role_manage_corner_payouts" ON public.corner_payouts FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE INDEX IF NOT EXISTS idx_categories_corner_id ON public.categories(corner_id);
+CREATE INDEX IF NOT EXISTS idx_dishes_corner_id ON public.dishes(corner_id);
+CREATE INDEX IF NOT EXISTS idx_corner_dish_pricing_corner_id ON public.corner_dish_pricing(corner_id);
+CREATE INDEX IF NOT EXISTS idx_orders_order_scope ON public.orders(order_scope);
+CREATE INDEX IF NOT EXISTS idx_corner_payouts_corner_id ON public.corner_payouts(corner_id, paid_at DESC);
+
 

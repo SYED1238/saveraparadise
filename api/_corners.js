@@ -1,0 +1,990 @@
+/**
+ * Shared Corner Pricing, Stock, Offers, Delivery & PUBG Lobby Engine
+ * Pure ES module with zero Node/platform built-ins so it runs identically across:
+ * - Node / Vercel serverless APIs (api/*)
+ * - Cloudflare Pages Functions (functions/api/*)
+ * - Vite browser storefront & portals (dataService.js)
+ */
+
+export const RESTAURANT_ANCHOR = {
+  lat: 12.7208891,
+  lng: 77.2805103
+};
+
+export const IST_SHIFT_OFFSET_MS = 4.5 * 60 * 60 * 1000; // UTC+5:30 minus 1:00 AM IST boundary
+
+export function getOperationalDayKey(refTime = Date.now()) {
+  const num = Number(refTime);
+  const safeMs = Number.isFinite(num) ? num : Date.now();
+  return new Date(safeMs + IST_SHIFT_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+export function normalizeOperationalDayKey(val) {
+  if (!val || typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Resolves effective dish stock honoring 2-mode corner/dish stock-out:
+ * - stockOutMode === 'today': auto-restocks the next operational day regardless of global setting
+ * - stockOutMode === 'manual': stays out of stock across days until manually turned Stock On
+ * - stockOutMode === null/empty: follows legacy settings.returnStockEveryDay behavior
+ */
+export function resolveEffectiveDishInStock(dish, settings = null, refTime = Date.now()) {
+  if (!dish) return true;
+  const rawInStock = dish.is_available !== false && dish.in_stock !== false && dish.inStock !== false;
+  if (rawInStock) return true;
+
+  const mode = String(dish.stockOutMode ?? dish.stock_out_mode ?? '').trim().toLowerCase();
+  const todayKey = getOperationalDayKey(refTime);
+  const outDay = normalizeOperationalDayKey(dish.stockOutDate ?? dish.stock_out_date);
+
+  if (mode === 'manual') {
+    return false;
+  }
+  if (mode === 'today') {
+    return todayKey > (outDay || todayKey);
+  }
+
+  if (!settings || settings.returnStockEveryDay !== true) return false;
+  const enabledDay = normalizeOperationalDayKey(settings.returnStockEnabledDate);
+  const effectiveAnchor = (enabledDay && (!outDay || enabledDay > outDay))
+    ? enabledDay
+    : (outDay || todayKey);
+  return todayKey > effectiveAnchor;
+}
+
+export function computeRoadDistanceKm(lat1, lng1, lat2, lng2) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!Number.isFinite(aLat) || !Number.isFinite(aLng) || !Number.isFinite(bLat) || !Number.isFinite(bLng)) {
+    return null;
+  }
+  if ((aLat === 0 && aLng === 0) || (bLat === 0 && bLng === 0)) {
+    return null;
+  }
+  const R = 6371;
+  const dLat = (bLat - aLat) * (Math.PI / 180);
+  const dLng = (bLng - aLng) * (Math.PI / 180);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(aLat * (Math.PI / 180)) *
+    Math.cos(bLat * (Math.PI / 180)) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  return Math.round(R * c * 1.55 * 10) / 10;
+}
+
+export function computeCornerRiderDistanceFee(distanceKm, storeSettings = {}) {
+  const cfg = storeSettings?.payoutConfig || {};
+  const activeMethod = String(cfg.activeMethod || 'tiered_standard');
+  const dist = (Number.isFinite(Number(distanceKm)) && Number(distanceKm) > 0) ? Number(distanceKm) : 1.0;
+
+  if (activeMethod === 'flat_linear') {
+    const ratePerKm = Number(cfg.flatLinear?.ratePerKm ?? storeSettings?.kmPayoutRate ?? 30);
+    return Math.max(0, Math.round(dist * (Number.isFinite(ratePerKm) ? ratePerKm : 30)));
+  }
+
+  const tier = activeMethod === 'tiered_milestone'
+    ? (cfg.tieredMilestone || {})
+    : (cfg.tieredStandard || {});
+  const basePay = Number.isFinite(Number(tier.basePay)) ? Number(tier.basePay) : 25;
+  const baseKm = Number.isFinite(Number(tier.baseKm)) && Number(tier.baseKm) > 0 ? Number(tier.baseKm) : 1.0;
+  const extraKmRate = Number.isFinite(Number(tier.extraKmRate)) ? Number(tier.extraKmRate) : 10;
+  const extraKm = Math.max(0, dist - baseKm);
+  return Math.max(0, Math.round(basePay + (extraKm * extraKmRate)));
+}
+
+export function normalizeCornerRecord(row) {
+  if (!row || typeof row !== 'object') return null;
+  const id = String(row.id || '').trim().toLowerCase();
+  if (!id) return null;
+  const cornerType = (row.corner_type ?? row.cornerType) === 'personal' ? 'personal' : 'outside';
+  const handoverRaw = String(row.handover_mode ?? row.handoverMode ?? 'auto').trim().toLowerCase();
+  const handoverMode = ['auto', 'always_savera', 'always_direct'].includes(handoverRaw) ? handoverRaw : 'auto';
+  const delivRaw = String(row.corner_only_delivery_mode ?? row.cornerOnlyDeliveryMode ?? 'free').trim().toLowerCase();
+  const cornerOnlyDeliveryMode = ['free', 'fixed', 'rider_distance'].includes(delivRaw) ? delivRaw : 'free';
+  const bearerRaw = String(row.coupon_bearer_mode ?? row.couponBearerMode ?? 'savera').trim().toLowerCase();
+  const couponBearerMode = ['savera', 'split_50_50', 'corner'].includes(bearerRaw) ? bearerRaw : 'savera';
+
+  const promoCodeRaw = row.promo_code ?? row.promoCode ?? null;
+  const promoCode = promoCodeRaw && String(promoCodeRaw).trim() ? String(promoCodeRaw).trim().toUpperCase() : null;
+
+  const parseNullableNum = (val) => {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  return {
+    id,
+    name: String(row.name || 'Corner Counter').trim(),
+    emoji: String(row.emoji || (cornerType === 'personal' ? '🍨' : '🏪')).trim(),
+    image: String(row.image || '').trim(),
+    locationLabel: String(row.location_label ?? row.locationLabel ?? (cornerType === 'personal' ? 'Inside Corner' : 'Outside Corner')).trim(),
+    cornerType,
+    isEnabledByKitchen: (row.is_enabled_by_kitchen ?? row.isEnabledByKitchen) !== false,
+    isOpenByCorner: cornerType === 'personal' ? true : ((row.is_open_by_corner ?? row.isOpenByCorner) !== false),
+    lat: parseNullableNum(row.lat),
+    lng: parseNullableNum(row.lng),
+    addressLabel: String(row.address_label ?? row.addressLabel ?? '').trim(),
+    handoverMode,
+    cornerOnlyDeliveryMode,
+    cornerOnlyDeliveryFee: Math.max(0, Number(row.corner_only_delivery_fee ?? row.cornerOnlyDeliveryFee ?? 0) || 0),
+    offersEnabled: Boolean(row.offers_enabled ?? row.offersEnabled ?? false),
+    promoAllowed: cornerType === 'personal'
+      ? Boolean(row.offers_enabled ?? row.offersEnabled ?? false)
+      : Boolean(row.promo_allowed ?? row.promoAllowed ?? false),
+    promoCode,
+    promoMaxPercent: parseNullableNum(row.promo_max_percent ?? row.promoMaxPercent),
+    promoMaxAmount: parseNullableNum(row.promo_max_amount ?? row.promoMaxAmount),
+    couponBearerMode,
+    dynamicPricingEnabled: cornerType === 'personal'
+      ? Boolean(row.offers_enabled ?? row.offersEnabled ?? false)
+      : Boolean(row.dynamic_pricing_enabled ?? row.dynamicPricingEnabled ?? false),
+    dynamicPricingMinOrder: parseNullableNum(row.dynamic_pricing_min_order ?? row.dynamicPricingMinOrder),
+    dynamicPricingDiscountPct: parseNullableNum(row.dynamic_pricing_discount_pct ?? row.dynamicPricingDiscountPct),
+    defaultSoftwareFee: Math.max(0, Number(row.default_software_fee ?? row.defaultSoftwareFee ?? 0) || 0),
+    sortOrder: Number(row.sort_order ?? row.sortOrder ?? 0) || 0
+  };
+}
+
+export function toStorefrontCorner(row) {
+  const c = normalizeCornerRecord(row);
+  if (!c) return null;
+  const { defaultSoftwareFee: _omitFee, couponBearerMode: _omitBearer, ...safePublic } = c;
+  return safePublic;
+}
+
+export function splitDiscountByBearer(amount, bearerMode = 'savera') {
+  const safeAmt = Math.max(0, Math.round(Number(amount) || 0));
+  if (safeAmt === 0) {
+    return { cornerDeduction: 0, ownerDeduction: 0 };
+  }
+  if (bearerMode === 'corner') {
+    return { cornerDeduction: safeAmt, ownerDeduction: 0 };
+  }
+  if (bearerMode === 'split_50_50') {
+    const cornerDeduction = Math.floor(safeAmt / 2);
+    return { cornerDeduction, ownerDeduction: safeAmt - cornerDeduction };
+  }
+  return { cornerDeduction: 0, ownerDeduction: safeAmt };
+}
+
+export function resolveCornerItemHandoverMode(corner, orderScope, outsideCornerCount, storeSettings = {}) {
+  if (!corner || corner.cornerType !== 'outside') return null;
+  const raw = String(corner.handoverMode || 'auto');
+  const multiCornerMode = String(storeSettings?.multiCornerPickupMode || 'bring_to_savera').trim().toLowerCase();
+
+  if (orderScope === 'mixed') {
+    return raw === 'always_direct' ? 'rider_direct' : 'bring_to_savera';
+  }
+  if (outsideCornerCount >= 2) {
+    if (raw === 'always_savera') return 'bring_to_savera';
+    return multiCornerMode === 'rider_direct' ? 'rider_direct' : 'bring_to_savera';
+  }
+  return raw === 'always_savera' ? 'bring_to_savera' : 'rider_direct';
+}
+
+export function buildOrderCornerRouting(verifiedItems = [], cornersMap = new Map(), storeSettings = {}, now = Date.now()) {
+  const hasMainOrPersonalItems = verifiedItems.some(it => (it.cornerType || null) !== 'outside');
+  const outsideCornerIds = Array.from(new Set(
+    verifiedItems
+      .filter(it => it.cornerType === 'outside' && it.cornerId)
+      .map(it => String(it.cornerId).trim().toLowerCase())
+  )).sort();
+
+  const orderScope = outsideCornerIds.length === 0
+    ? 'main_only'
+    : (hasMainOrPersonalItems ? 'mixed' : 'outside_only');
+
+  const cornerStatuses = {};
+  if (hasMainOrPersonalItems) {
+    cornerStatuses.main = {
+      status: 'accepted',
+      type: 'main',
+      updatedAt: now
+    };
+  }
+
+  const directCorners = [];
+  let needsSavera = hasMainOrPersonalItems;
+
+  for (const cid of outsideCornerIds) {
+    const corner = cornersMap.get(cid) || { id: cid, name: cid, cornerType: 'outside', handoverMode: 'auto' };
+    const effectiveHandover = resolveCornerItemHandoverMode(corner, orderScope, outsideCornerIds.length, storeSettings);
+    cornerStatuses[cid] = {
+      status: 'pending',
+      type: 'outside',
+      cornerId: cid,
+      cornerName: corner.name || cid,
+      handoverMode: effectiveHandover,
+      updatedAt: now
+    };
+    if (effectiveHandover === 'rider_direct') {
+      directCorners.push(cid);
+    } else {
+      needsSavera = true;
+    }
+  }
+
+  let pickupLocationType = 'savera_main';
+  let pickupCornerId = null;
+
+  if (needsSavera && directCorners.length === 0) {
+    pickupLocationType = 'savera_main';
+    pickupCornerId = null;
+  } else if (!needsSavera && directCorners.length === 1) {
+    pickupLocationType = 'outside_corner';
+    pickupCornerId = directCorners[0];
+  } else {
+    pickupLocationType = 'multi_corner';
+    pickupCornerId = directCorners[0] || null;
+  }
+
+  return {
+    orderScope,
+    cornerStatuses: outsideCornerIds.length > 0 ? cornerStatuses : null,
+    pickupLocationType,
+    pickupCornerId,
+    outsideCornerIds,
+    hasMainOrPersonalItems
+  };
+}
+
+function resolveThresholdTierDiscount(eligibleSubtotal, settings = {}) {
+  if (!eligibleSubtotal || eligibleSubtotal <= 0) return { discount: 0, appliedDeal: null };
+  if (Array.isArray(settings?.unlockedDealsThresholds) && settings.unlockedDealsThresholds.length > 0) {
+    const sorted = [...settings.unlockedDealsThresholds].sort((a, b) => (Number(b.minSpend) || 0) - (Number(a.minSpend) || 0));
+    const matched = sorted.find(t => eligibleSubtotal >= (Number(t.minSpend) || 0));
+    if (matched) {
+      const rawPct = Number(matched.discountPercent) || 0;
+      const safePct = Math.min(Math.max(rawPct, 0), 50);
+      return {
+        discount: Math.round((eligibleSubtotal * safePct) / 100),
+        appliedDeal: {
+          label: matched.label || `${safePct}% Deal`,
+          discountPercent: safePct,
+          minSpend: Number(matched.minSpend) || 0
+        }
+      };
+    }
+  }
+  const dealsMin = (settings?.unlockedDealsMinOrder !== null && settings?.unlockedDealsMinOrder !== undefined && settings?.unlockedDealsMinOrder !== '' && Number.isFinite(Number(settings.unlockedDealsMinOrder)))
+    ? Math.max(10, Number(settings.unlockedDealsMinOrder))
+    : 299;
+  const dealsPct = (settings?.unlockedDealsDiscountPct !== null && settings?.unlockedDealsDiscountPct !== undefined && settings?.unlockedDealsDiscountPct !== '' && Number.isFinite(Number(settings.unlockedDealsDiscountPct)))
+    ? Math.min(50, Math.max(1, Number(settings.unlockedDealsDiscountPct)))
+    : 15;
+
+  if (eligibleSubtotal >= dealsMin) {
+    return {
+      discount: Math.round((eligibleSubtotal * dealsPct) / 100),
+      appliedDeal: {
+        label: settings?.unlockedDealsTitle || `${dealsPct}% Wholesale Deal`,
+        discountPercent: dealsPct,
+        minSpend: dealsMin
+      }
+    };
+  }
+  return { discount: 0, appliedDeal: null };
+}
+
+/**
+ * Evaluates full corner-aware checkout totals, discounts (with caps & 3-way split),
+ * delivery fees (Main vs Corner-Only Free/Fixed/Rider-Distance), and PUBG routing.
+ */
+export function evaluateCornerAwareCheckout({
+  verifiedItems = [],
+  cornersMap = new Map(),
+  storeSettings = {},
+  activePromo = null,
+  roadDistFromAnchor = null,
+  customerCoords = null
+} = {}) {
+  let subtotal = 0;
+  let mainCouponEligibleSubtotal = 0;
+  let mainDealEligibleSubtotal = 0;
+  const outsideSubtotals = new Map();
+
+  for (const item of verifiedItems) {
+    const itemTotal = Number(item.total ?? ((Number(item.price) || 0) * (Number(item.quantity) || 1))) || 0;
+    subtotal += itemTotal;
+    const cid = item.cornerId ? String(item.cornerId).trim().toLowerCase() : null;
+    const corner = cid ? cornersMap.get(cid) : null;
+    const cType = item.cornerType || (corner ? corner.cornerType : null);
+
+    if (cType === 'outside' && cid) {
+      outsideSubtotals.set(cid, (outsideSubtotals.get(cid) || 0) + itemTotal);
+    } else if (cType === 'personal' && corner) {
+      if (corner.offersEnabled) {
+        mainCouponEligibleSubtotal += itemTotal;
+        mainDealEligibleSubtotal += itemTotal;
+      }
+    } else {
+      mainCouponEligibleSubtotal += itemTotal;
+      mainDealEligibleSubtotal += itemTotal;
+    }
+  }
+
+  const routing = buildOrderCornerRouting(verifiedItems, cornersMap, storeSettings);
+  const cornerAccounting = {};
+  for (const cid of routing.outsideCornerIds) {
+    const cItems = verifiedItems.filter(it => it.cornerId === cid);
+    const grossCustomer = cItems.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
+    const cornerBaseTotal = cItems.reduce((sum, it) => sum + ((Number(it.cornerPrice ?? it.price) || 0) * (Number(it.quantity) || 1)), 0);
+    const ownerMarkupTotal = cItems.reduce((sum, it) => sum + ((Number(it.ownerMarkup) || 0) * (Number(it.quantity) || 1)), 0);
+    const corner = cornersMap.get(cid);
+    cornerAccounting[cid] = {
+      cornerId: cid,
+      cornerName: corner?.name || cid,
+      customerSales: grossCustomer,
+      cornerBaseTotal,
+      ownerMarkupTotal,
+      promoDiscount: 0,
+      dealDiscount: 0,
+      cornerDeduction: 0,
+      ownerDeduction: 0,
+      bearerMode: corner?.couponBearerMode || 'savera'
+    };
+  }
+
+  // 1. Dynamic Pricing (Unlocked Deals)
+  let mainDealDiscount = 0;
+  let appliedDeal = null;
+  if (storeSettings?.unlockedDealsEnabled && mainDealEligibleSubtotal > 0) {
+    const mainRes = resolveThresholdTierDiscount(mainDealEligibleSubtotal, storeSettings);
+    mainDealDiscount = mainRes.discount;
+    appliedDeal = mainRes.appliedDeal;
+  }
+
+  let cornerDealDiscountTotal = 0;
+  const masterDynamicAllowed = storeSettings?.cornersDynamicPricingMasterEnabled !== false;
+  if (masterDynamicAllowed) {
+    for (const [cid, cSub] of outsideSubtotals.entries()) {
+      const corner = cornersMap.get(cid);
+      if (!corner || !corner.dynamicPricingEnabled) continue;
+      const cMin = (corner.dynamicPricingMinOrder !== null && corner.dynamicPricingMinOrder !== undefined)
+        ? Math.max(10, Number(corner.dynamicPricingMinOrder))
+        : (Number(storeSettings?.unlockedDealsMinOrder) || 299);
+      const cPct = (corner.dynamicPricingDiscountPct !== null && corner.dynamicPricingDiscountPct !== undefined)
+        ? Math.min(50, Math.max(1, Number(corner.dynamicPricingDiscountPct)))
+        : Math.min(50, Math.max(1, Number(storeSettings?.unlockedDealsDiscountPct) || 15));
+      if (cSub >= cMin) {
+        const cDeal = Math.round((cSub * cPct) / 100);
+        cornerDealDiscountTotal += cDeal;
+        const split = splitDiscountByBearer(cDeal, corner.couponBearerMode);
+        cornerAccounting[cid].dealDiscount += cDeal;
+        cornerAccounting[cid].cornerDeduction += split.cornerDeduction;
+        cornerAccounting[cid].ownerDeduction += split.ownerDeduction;
+        if (!appliedDeal) {
+          appliedDeal = {
+            label: `${corner.name} ${cPct}% Deal`,
+            discountPercent: cPct,
+            minSpend: cMin
+          };
+        }
+      }
+    }
+  }
+  const dealDiscount = mainDealDiscount + cornerDealDiscountTotal;
+
+  // 2. Promo Coupons (Store + Per-Corner Caps + 3-Way Split)
+  let promoDiscount = 0;
+  let appliedPromo = null;
+  let promoFreeDelivery = false;
+
+  const isOfferActive = storeSettings?.offerActive !== false;
+  const cleanCode = activePromo && typeof activePromo === 'string' ? activePromo.trim().toUpperCase() : '';
+  const masterCouponsAllowed = storeSettings?.cornersCouponsMasterEnabled !== false;
+
+  if (cleanCode) {
+    const configCode = String(storeSettings?.offerCode || storeSettings?.offerPromoCode || 'SAVERA20').trim().toUpperCase();
+    let storeMatchedRule = null;
+
+    if (isOfferActive) {
+      if (cleanCode === configCode) {
+        const minOrder = (storeSettings?.offerMinOrder !== undefined && storeSettings?.offerMinOrder !== null)
+          ? Number(storeSettings.offerMinOrder)
+          : 199;
+        const discType = String(storeSettings?.offerDiscountType || 'percent').toLowerCase();
+        const isFlat = (discType === 'flat' || discType === 'fixed' || discType === 'amount');
+        const rawPct = Number(storeSettings?.offerDiscountPercent || storeSettings?.offerDiscountAmount);
+        const pct = Number.isFinite(rawPct) ? Math.min(50, Math.max(1, rawPct)) : 20;
+        const flatAmt = Math.max(0, Number(storeSettings?.offerDiscountAmount || 50));
+        storeMatchedRule = {
+          code: cleanCode,
+          minOrder,
+          isFlat,
+          pct,
+          flatAmt,
+          freeDelivery: storeSettings?.offerFreeDelivery !== false
+        };
+      } else if (cleanCode === 'SAVERA20') {
+        const minOrder = (storeSettings?.offerMinOrder !== undefined && storeSettings?.offerMinOrder !== null)
+          ? Number(storeSettings.offerMinOrder)
+          : 199;
+        storeMatchedRule = { code: 'SAVERA20', minOrder, isFlat: false, pct: 20, flatAmt: 0, freeDelivery: false };
+      } else if (cleanCode === 'SAVE10') {
+        storeMatchedRule = { code: 'SAVE10', minOrder: 149, isFlat: false, pct: 10, flatAmt: 0, freeDelivery: false };
+      } else if (cleanCode === 'FIRSTORDER' || cleanCode === 'WELCOME50') {
+        storeMatchedRule = { code: cleanCode, minOrder: 0, isFlat: true, pct: 0, flatAmt: 50, freeDelivery: false };
+      }
+    }
+
+    // Determine eligible corner subtotals for this promo code
+    const eligibleOutsideCorners = [];
+    let eligibleCornersSum = 0;
+    if (masterCouponsAllowed) {
+      for (const [cid, cSub] of outsideSubtotals.entries()) {
+        const corner = cornersMap.get(cid);
+        if (!corner || !corner.promoAllowed) continue;
+        const matchesCornerCode = Boolean(corner.promoCode && cleanCode === corner.promoCode);
+        if (matchesCornerCode || storeMatchedRule) {
+          eligibleOutsideCorners.push({ cid, corner, cSub, matchesCornerCode });
+          eligibleCornersSum += cSub;
+        }
+      }
+    }
+
+    const totalEligibleForStoreRule = mainCouponEligibleSubtotal + eligibleCornersSum;
+
+    if (storeMatchedRule && totalEligibleForStoreRule > 0 && totalEligibleForStoreRule >= storeMatchedRule.minOrder) {
+      let mainPromoPart = 0;
+      if (mainCouponEligibleSubtotal > 0) {
+        if (storeMatchedRule.isFlat) {
+          mainPromoPart = Math.min(
+            mainCouponEligibleSubtotal,
+            Math.round(storeMatchedRule.flatAmt * (mainCouponEligibleSubtotal / totalEligibleForStoreRule))
+          );
+        } else {
+          mainPromoPart = Math.min(
+            mainCouponEligibleSubtotal,
+            Math.round((mainCouponEligibleSubtotal * storeMatchedRule.pct) / 100)
+          );
+        }
+      }
+
+      let cornersPromoPart = 0;
+      for (const entry of eligibleOutsideCorners) {
+        let rawCornerDisc = 0;
+        if (storeMatchedRule.isFlat) {
+          rawCornerDisc = Math.round(storeMatchedRule.flatAmt * (entry.cSub / totalEligibleForStoreRule));
+        } else {
+          rawCornerDisc = Math.round((entry.cSub * storeMatchedRule.pct) / 100);
+        }
+        let capped = rawCornerDisc;
+        if (entry.corner.promoMaxPercent !== null && Number(entry.corner.promoMaxPercent) > 0) {
+          const maxPctCap = Math.round((entry.cSub * Math.min(50, Number(entry.corner.promoMaxPercent))) / 100);
+          capped = Math.min(capped, maxPctCap);
+        }
+        if (entry.corner.promoMaxAmount !== null && Number(entry.corner.promoMaxAmount) > 0) {
+          capped = Math.min(capped, Math.round(Number(entry.corner.promoMaxAmount)));
+        }
+        capped = Math.max(0, Math.min(capped, entry.cSub));
+        cornersPromoPart += capped;
+        const split = splitDiscountByBearer(capped, entry.corner.couponBearerMode);
+        cornerAccounting[entry.cid].promoDiscount += capped;
+        cornerAccounting[entry.cid].cornerDeduction += split.cornerDeduction;
+        cornerAccounting[entry.cid].ownerDeduction += split.ownerDeduction;
+      }
+
+      promoDiscount = mainPromoPart + cornersPromoPart;
+      if (promoDiscount > 0 || storeMatchedRule.freeDelivery) {
+        appliedPromo = storeMatchedRule.code;
+        if (storeMatchedRule.freeDelivery) {
+          promoFreeDelivery = true;
+        }
+      }
+    } else if (!storeMatchedRule && eligibleOutsideCorners.some(e => e.matchesCornerCode)) {
+      // Corner-specific promo code (independent from Main store coupon)
+      let cornersPromoPart = 0;
+      for (const entry of eligibleOutsideCorners) {
+        if (!entry.matchesCornerCode) continue;
+        let rawCornerDisc = 0;
+        if (entry.corner.promoMaxPercent !== null && Number(entry.corner.promoMaxPercent) > 0) {
+          rawCornerDisc = Math.round((entry.cSub * Math.min(50, Number(entry.corner.promoMaxPercent))) / 100);
+        } else if (entry.corner.promoMaxAmount !== null && Number(entry.corner.promoMaxAmount) > 0) {
+          rawCornerDisc = Math.round(Number(entry.corner.promoMaxAmount));
+        }
+        if (entry.corner.promoMaxAmount !== null && Number(entry.corner.promoMaxAmount) > 0) {
+          rawCornerDisc = Math.min(rawCornerDisc, Math.round(Number(entry.corner.promoMaxAmount)));
+        }
+        const capped = Math.max(0, Math.min(rawCornerDisc, entry.cSub));
+        cornersPromoPart += capped;
+        const split = splitDiscountByBearer(capped, entry.corner.couponBearerMode);
+        cornerAccounting[entry.cid].promoDiscount += capped;
+        cornerAccounting[entry.cid].cornerDeduction += split.cornerDeduction;
+        cornerAccounting[entry.cid].ownerDeduction += split.ownerDeduction;
+      }
+      if (cornersPromoPart > 0) {
+        promoDiscount = cornersPromoPart;
+        appliedPromo = cleanCode;
+      }
+    }
+  }
+
+  const effectiveDiscount = Math.min(promoDiscount + dealDiscount, subtotal);
+  for (const cid of Object.keys(cornerAccounting)) {
+    const acc = cornerAccounting[cid];
+    if (acc.cornerDeduction > acc.cornerBaseTotal) {
+      const overflow = acc.cornerDeduction - acc.cornerBaseTotal;
+      acc.cornerDeduction = acc.cornerBaseTotal;
+      acc.ownerDeduction += overflow;
+    }
+    acc.netCornerShare = Math.max(0, acc.cornerBaseTotal - acc.cornerDeduction);
+    acc.netOwnerMarkup = acc.ownerMarkupTotal - acc.ownerDeduction;
+  }
+  const finalAppliedType = (promoDiscount > 0 && dealDiscount > 0)
+    ? 'combined_deals_promo'
+    : (dealDiscount > 0 ? 'unlocked_deal' : (promoDiscount > 0 ? 'promo' : null));
+
+  // 3. Delivery Fee Engine
+  let deliveryFee = 0;
+  if (routing.orderScope === 'outside_only') {
+    let maxFee = 0;
+    for (const cid of routing.outsideCornerIds) {
+      const corner = cornersMap.get(cid);
+      if (!corner) continue;
+      if (corner.cornerOnlyDeliveryMode === 'fixed') {
+        maxFee = Math.max(maxFee, Math.max(0, Math.round(Number(corner.cornerOnlyDeliveryFee) || 0)));
+      } else if (corner.cornerOnlyDeliveryMode === 'rider_distance') {
+        let distKm = roadDistFromAnchor;
+        if (customerCoords && Number.isFinite(customerCoords.lat) && Number.isFinite(customerCoords.lng)) {
+          const cLat = corner.lat ?? RESTAURANT_ANCHOR.lat;
+          const cLng = corner.lng ?? RESTAURANT_ANCHOR.lng;
+          const exactDist = computeRoadDistanceKm(cLat, cLng, customerCoords.lat, customerCoords.lng);
+          if (exactDist !== null) distKm = exactDist;
+        }
+        const riderDistFee = computeCornerRiderDistanceFee(distKm, storeSettings);
+        maxFee = Math.max(maxFee, riderDistFee);
+      }
+    }
+    deliveryFee = maxFee;
+  } else {
+    const isFreeDeliveryEnabled = storeSettings?.freeDeliveryEnabled !== false;
+    const freeThreshold = (typeof storeSettings?.freeDeliveryThreshold === 'number' || (storeSettings?.freeDeliveryThreshold !== undefined && !Number.isNaN(Number(storeSettings?.freeDeliveryThreshold))))
+      ? Number(storeSettings.freeDeliveryThreshold)
+      : 250;
+    const rawStandardFee = (typeof storeSettings?.deliveryFeeStandard === 'number' || (storeSettings?.deliveryFeeStandard !== undefined && !Number.isNaN(Number(storeSettings?.deliveryFeeStandard))))
+      ? Number(storeSettings.deliveryFeeStandard)
+      : (typeof storeSettings?.deliveryFee === 'number' || (storeSettings?.deliveryFee !== undefined && !Number.isNaN(Number(storeSettings?.deliveryFee))))
+        ? Number(storeSettings.deliveryFee)
+        : 40;
+    const standardFee = Number.isFinite(rawStandardFee) ? Math.max(0, Math.round(rawStandardFee)) : 40;
+    deliveryFee = (promoFreeDelivery || (isFreeDeliveryEnabled && (freeThreshold === 0 || (freeThreshold > 0 && subtotal >= freeThreshold))))
+      ? 0
+      : standardFee;
+  }
+
+  return {
+    subtotal,
+    discount: effectiveDiscount,
+    promoDiscount,
+    dealDiscount,
+    discountType: finalAppliedType,
+    appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? appliedPromo : null,
+    appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
+    deliveryFee,
+    routing,
+    cornerAccounting
+  };
+}
+
+export function extractOrderCornerIds(order) {
+  if (!order || typeof order !== 'object') return [];
+  const ids = new Set();
+  if (order.corner_statuses && typeof order.corner_statuses === 'object') {
+    for (const k of Object.keys(order.corner_statuses)) {
+      if (k && k !== 'main') ids.add(String(k).trim().toLowerCase());
+    }
+  }
+  if (order.cornerStatuses && typeof order.cornerStatuses === 'object') {
+    for (const k of Object.keys(order.cornerStatuses)) {
+      if (k && k !== 'main') ids.add(String(k).trim().toLowerCase());
+    }
+  }
+  if (Array.isArray(order.items)) {
+    for (const item of order.items) {
+      const cid = item?.cornerId ?? item?.corner_id;
+      if (cid && String(cid).trim()) ids.add(String(cid).trim().toLowerCase());
+    }
+  }
+  return Array.from(ids);
+}
+
+export function sanitizeCornerInput(rawCorner) {
+  if (!rawCorner || typeof rawCorner !== 'object') return null;
+  const rawId = String(rawCorner.id || rawCorner.name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const name = String(rawCorner.name || '').trim().slice(0, 80);
+  if (!rawId || !name) return null;
+
+  const cornerType = (rawCorner.corner_type ?? rawCorner.cornerType) === 'personal' ? 'personal' : 'outside';
+  const handoverRaw = String(rawCorner.handover_mode ?? rawCorner.handoverMode ?? 'auto').trim().toLowerCase();
+  const handoverMode = ['auto', 'always_savera', 'always_direct'].includes(handoverRaw) ? handoverRaw : 'auto';
+  const delivRaw = String(rawCorner.corner_only_delivery_mode ?? rawCorner.cornerOnlyDeliveryMode ?? 'free').trim().toLowerCase();
+  const delivMode = ['free', 'fixed', 'rider_distance'].includes(delivRaw) ? delivRaw : 'free';
+  const bearerRaw = String(rawCorner.coupon_bearer_mode ?? rawCorner.couponBearerMode ?? 'savera').trim().toLowerCase();
+  const bearerMode = ['savera', 'split_50_50', 'corner'].includes(bearerRaw) ? bearerRaw : 'savera';
+
+  const toNullableNum = (val) => {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const promoCodeRaw = rawCorner.promo_code ?? rawCorner.promoCode ?? null;
+  const cleanPromoCode = promoCodeRaw && String(promoCodeRaw).trim()
+    ? String(promoCodeRaw).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24)
+    : null;
+
+  return {
+    id: rawId,
+    name,
+    emoji: String(rawCorner.emoji || (cornerType === 'personal' ? '🍨' : '🏪')).trim().slice(0, 8),
+    image: String(rawCorner.image || '').trim().slice(0, 400),
+    location_label: String(rawCorner.location_label ?? rawCorner.locationLabel ?? (cornerType === 'personal' ? 'Inside Corner' : 'Outside Corner')).trim().slice(0, 80),
+    corner_type: cornerType,
+    is_enabled_by_kitchen: (rawCorner.is_enabled_by_kitchen ?? rawCorner.isEnabledByKitchen) !== false,
+    is_open_by_corner: cornerType === 'personal' ? true : ((rawCorner.is_open_by_corner ?? rawCorner.isOpenByCorner) !== false),
+    lat: cornerType === 'outside' ? toNullableNum(rawCorner.lat) : null,
+    lng: cornerType === 'outside' ? toNullableNum(rawCorner.lng) : null,
+    address_label: cornerType === 'outside' ? String(rawCorner.address_label ?? rawCorner.addressLabel ?? '').trim().slice(0, 200) : '',
+    handover_mode: handoverMode,
+    corner_only_delivery_mode: delivMode,
+    corner_only_delivery_fee: Math.max(0, Math.round(Number(rawCorner.corner_only_delivery_fee ?? rawCorner.cornerOnlyDeliveryFee ?? 0) || 0)),
+    offers_enabled: Boolean(rawCorner.offers_enabled ?? rawCorner.offersEnabled ?? false),
+    promo_allowed: cornerType === 'personal'
+      ? Boolean(rawCorner.offers_enabled ?? rawCorner.offersEnabled ?? false)
+      : Boolean(rawCorner.promo_allowed ?? rawCorner.promoAllowed ?? false),
+    promo_code: cornerType === 'outside' ? cleanPromoCode : null,
+    promo_max_percent: cornerType === 'outside' ? toNullableNum(rawCorner.promo_max_percent ?? rawCorner.promoMaxPercent) : null,
+    promo_max_amount: cornerType === 'outside' ? toNullableNum(rawCorner.promo_max_amount ?? rawCorner.promoMaxAmount) : null,
+    coupon_bearer_mode: cornerType === 'outside' ? bearerMode : 'savera',
+    dynamic_pricing_enabled: cornerType === 'personal'
+      ? Boolean(rawCorner.offers_enabled ?? rawCorner.offersEnabled ?? false)
+      : Boolean(rawCorner.dynamic_pricing_enabled ?? rawCorner.dynamicPricingEnabled ?? false),
+    dynamic_pricing_min_order: cornerType === 'outside' ? toNullableNum(rawCorner.dynamic_pricing_min_order ?? rawCorner.dynamicPricingMinOrder) : null,
+    dynamic_pricing_discount_pct: cornerType === 'outside' ? toNullableNum(rawCorner.dynamic_pricing_discount_pct ?? rawCorner.dynamicPricingDiscountPct) : null,
+    default_software_fee: cornerType === 'outside' ? Math.max(0, Math.round(Number(rawCorner.default_software_fee ?? rawCorner.defaultSoftwareFee ?? 0) || 0)) : 0,
+    sort_order: Number.isFinite(Number(rawCorner.sort_order ?? rawCorner.sortOrder)) ? Math.round(Number(rawCorner.sort_order ?? rawCorner.sortOrder)) : 0
+  };
+}
+
+/**
+ * Projects dishes for the isolated Outside Corner portal (/corner).
+ * Strictly sets `price` to the Corner Base Price (`corner_price`) and strips
+ * `owner_markup` and customer-facing markup so Corner vendors only see their own rates.
+ */
+export function buildCornerPortalDishes(dishes = [], pricingRows = [], cornerId = '') {
+  const cleanCid = String(cornerId || '').trim().toLowerCase();
+  if (!cleanCid) return [];
+  const pricingMap = new Map();
+  for (const row of (pricingRows || [])) {
+    if (row && (row.dish_id || row.dishId)) {
+      pricingMap.set(String(row.dish_id || row.dishId), row);
+    }
+  }
+  return (dishes || [])
+    .filter(d => d && String(d.corner_id ?? d.cornerId ?? '').trim().toLowerCase() === cleanCid)
+    .map(d => {
+      const pRow = pricingMap.get(String(d.id));
+      const basePrice = pRow
+        ? Math.max(0, Number(pRow.corner_price ?? pRow.cornerPrice ?? 0))
+        : Math.max(0, Number(d.corner_price ?? d.cornerPrice ?? d.price ?? 0));
+      return {
+        id: d.id,
+        name: d.name,
+        category: d.category,
+        categoryName: d.category_name ?? d.categoryName ?? '',
+        cornerId: cleanCid,
+        price: basePrice,
+        cornerPrice: basePrice,
+        image: d.image || '',
+        badge: d.badge || '',
+        diet: d.diet || '',
+        inStock: d.in_stock !== false && d.inStock !== false,
+        stockOutDate: d.stock_out_date ?? d.stockOutDate ?? null,
+        stockOutMode: d.stock_out_mode ?? d.stockOutMode ?? null,
+        sortOrder: d.sort_order ?? d.sortOrder ?? null
+      };
+    });
+}
+
+/**
+ * Evaluates PUBG Lobby state transition when an actor ('main' or cornerId) advances status.
+ */
+export function applyCornerLobbyTransition(order, actorId, targetStatus, now = Date.now()) {
+  const cleanActor = String(actorId || '').trim().toLowerCase();
+  const currentScope = String(order?.order_scope ?? order?.orderScope ?? 'main_only');
+  const rawStatuses = (order?.corner_statuses && typeof order.corner_statuses === 'object')
+    ? JSON.parse(JSON.stringify(order.corner_statuses))
+    : ((order?.cornerStatuses && typeof order.cornerStatuses === 'object')
+      ? JSON.parse(JSON.stringify(order.cornerStatuses))
+      : {});
+
+  const prevEntry = rawStatuses[cleanActor] || {};
+  const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3 };
+  const prevRank = RANK[prevEntry.status] ?? 0;
+  const nextRank = RANK[targetStatus] ?? 0;
+  if (nextRank < prevRank) {
+    return { error: `Cannot revert ${cleanActor} status backwards (${prevEntry.status} -> ${targetStatus})` };
+  }
+
+  rawStatuses[cleanActor] = {
+    ...prevEntry,
+    status: targetStatus,
+    updatedAt: now
+  };
+
+  // Determine whether every lobby participant is ready/handed_over
+  const participantKeys = Object.keys(rawStatuses);
+  const pendingParticipants = [];
+  let allParticipantsReady = participantKeys.length > 0;
+
+  for (const key of participantKeys) {
+    const slot = rawStatuses[key];
+    const s = String(slot?.status || 'pending');
+    const isDone = (key === 'main')
+      ? (s === 'ready')
+      : (s === 'handed_over' || s === 'ready');
+    if (!isDone) {
+      allParticipantsReady = false;
+      pendingParticipants.push(slot?.cornerName || (key === 'main' ? 'Main Kitchen' : key));
+    }
+  }
+
+  let nextOrderStatus = order?.status || 'accepted';
+  let nextStatusLabel = order?.status_label || order?.statusLabel || 'Accepted';
+  let nextStepIndex = typeof order?.step_index === 'number' ? order.step_index : (typeof order?.stepIndex === 'number' ? order.stepIndex : 0);
+
+  if (allParticipantsReady) {
+    nextOrderStatus = 'ready_for_pickup';
+    nextStatusLabel = 'Ready to Dispatch';
+    nextStepIndex = 2;
+  } else {
+    // Advance order out of 'pending' into 'cooking' or 'accepted' while waiting in lobby
+    if (nextOrderStatus === 'pending' && (targetStatus === 'accepted' || targetStatus === 'cooking' || targetStatus === 'handed_over' || targetStatus === 'ready')) {
+      nextOrderStatus = (targetStatus === 'accepted') ? 'accepted' : 'cooking';
+      nextStatusLabel = (targetStatus === 'accepted') ? 'Accepted by Corner' : 'Preparing';
+      nextStepIndex = (targetStatus === 'accepted') ? 0 : 1;
+    } else if (nextOrderStatus === 'accepted' && (targetStatus === 'cooking' || targetStatus === 'handed_over' || targetStatus === 'ready')) {
+      nextOrderStatus = 'cooking';
+      nextStatusLabel = pendingParticipants.length > 0 && cleanActor === 'main' && targetStatus === 'ready'
+        ? `Waiting for ${pendingParticipants.join(', ')}`
+        : 'Preparing';
+      nextStepIndex = 1;
+    } else if (cleanActor === 'main' && targetStatus === 'ready' && pendingParticipants.length > 0) {
+      nextOrderStatus = 'cooking';
+      nextStatusLabel = `Waiting for ${pendingParticipants.join(', ')}`;
+      nextStepIndex = 1;
+    }
+  }
+
+  return {
+    cornerStatuses: rawStatuses,
+    nextOrderStatus,
+    nextStatusLabel,
+    nextStepIndex,
+    lobbyReady: allParticipantsReady,
+    pendingParticipants,
+    orderScope: currentScope
+  };
+}
+
+/**
+ * Computes completely separated Main Kitchen vs Outside Corner ledgers & unsettled payouts.
+ */
+export function computeCornerUnsettledAndLedger(orders = [], corners = [], pricingRows = [], payouts = []) {
+  const normalizedCorners = (corners || []).map(c => normalizeCornerRecord(c)).filter(Boolean);
+  const cornerMap = new Map(normalizedCorners.map(c => [c.id, c]));
+  const pricingMap = new Map();
+  for (const r of (pricingRows || [])) {
+    if (r && (r.dish_id || r.dishId)) {
+      pricingMap.set(String(r.dish_id || r.dishId), r);
+    }
+  }
+
+  let mainKitchenSales = 0;
+  let personalCornerSales = 0;
+  let deliveryAndFeesTotal = 0;
+  let totalOwnerMarkupAllTime = 0;
+  let totalOutsideCornerShareAllTime = 0;
+
+  const perCornerStats = new Map();
+  for (const c of normalizedCorners) {
+    perCornerStats.set(c.id, {
+      corner: c,
+      deliveredOrderCount: 0,
+      unsettledOrderIds: [],
+      unsettledOrderCount: 0,
+      unsettledItemCount: 0,
+      unsettledGrossSales: 0,
+      unsettledCouponDeduction: 0,
+      unsettledNetCornerShare: 0,
+      unsettledOwnerMarkup: 0,
+      defaultSoftwareFee: c.defaultSoftwareFee || 0,
+      unsettledNetPayable: 0,
+      totalSalesAllTime: 0,
+      totalItemsAllTime: 0,
+      totalPaidOut: 0,
+      payoutHistory: []
+    });
+  }
+
+  const deliveredOrders = (orders || []).filter(o => o && String(o.status || '').toLowerCase() === 'delivered');
+
+  for (const order of deliveredOrders) {
+    const items = Array.isArray(order.items) ? order.items : [];
+    const addrDetails = order.address_details || order.addressDetails || {};
+    const acctMap = addrDetails?.cornerAccounting || order.cornerAccounting || {};
+    const settledMap = order.settled_corners || order.settledCorners || {};
+
+    deliveryAndFeesTotal += (Number(order.delivery_fee ?? order.deliveryFee ?? addrDetails?.deliveryFee ?? 0) || 0)
+      + (Number(order.platform_fee ?? order.platformFee ?? addrDetails?.platformFee ?? 0) || 0);
+
+    const orderCornerItems = new Map();
+    for (const item of items) {
+      const qty = Math.max(1, Number(item.quantity ?? item.qty ?? 1) || 1);
+      const itemTotal = Number(item.total ?? ((Number(item.price) || 0) * qty)) || 0;
+      const cid = (item.cornerId ?? item.corner_id) ? String(item.cornerId ?? item.corner_id).trim().toLowerCase() : null;
+      const corner = cid ? cornerMap.get(cid) : null;
+      const cType = item.cornerType || (corner ? corner.cornerType : null);
+
+      if (cType === 'outside' && cid) {
+        if (!orderCornerItems.has(cid)) orderCornerItems.set(cid, []);
+        orderCornerItems.get(cid).push({ item, qty, itemTotal });
+      } else if (cType === 'personal' && cid) {
+        personalCornerSales += itemTotal;
+        mainKitchenSales += itemTotal;
+        const st = perCornerStats.get(cid);
+        if (st) {
+          st.totalSalesAllTime += itemTotal;
+          st.totalItemsAllTime += qty;
+        }
+      } else {
+        mainKitchenSales += itemTotal;
+      }
+    }
+
+    // Attribute personal-corner orders count once per order
+    const personalCidsInOrder = new Set(
+      items
+        .map(i => (i.cornerId ?? i.corner_id) ? String(i.cornerId ?? i.corner_id).trim().toLowerCase() : null)
+        .filter(cid => cid && cornerMap.get(cid)?.cornerType === 'personal')
+    );
+    for (const pcid of personalCidsInOrder) {
+      const st = perCornerStats.get(pcid);
+      if (st) st.deliveredOrderCount += 1;
+    }
+
+    for (const [cid, entries] of orderCornerItems.entries()) {
+      let st = perCornerStats.get(cid);
+      if (!st) {
+        const fallbackCorner = normalizeCornerRecord({ id: cid, name: cid, corner_type: 'outside' });
+        st = {
+          corner: fallbackCorner,
+          deliveredOrderCount: 0,
+          unsettledOrderIds: [],
+          unsettledOrderCount: 0,
+          unsettledItemCount: 0,
+          unsettledGrossSales: 0,
+          unsettledCouponDeduction: 0,
+          unsettledNetCornerShare: 0,
+          unsettledOwnerMarkup: 0,
+          defaultSoftwareFee: 0,
+          unsettledNetPayable: 0,
+          totalSalesAllTime: 0,
+          totalItemsAllTime: 0,
+          totalPaidOut: 0,
+          payoutHistory: []
+        };
+        perCornerStats.set(cid, st);
+      }
+
+      st.deliveredOrderCount += 1;
+      const itemQty = entries.reduce((s, e) => s + e.qty, 0);
+      st.totalItemsAllTime += itemQty;
+
+      const acct = acctMap[cid];
+      let baseTotal = 0;
+      let markupTotal = 0;
+      let cornerDed = 0;
+      let ownerDed = 0;
+
+      if (acct && typeof acct === 'object') {
+        baseTotal = Number(acct.cornerBaseTotal) || 0;
+        markupTotal = Number(acct.ownerMarkupTotal) || 0;
+        cornerDed = Number(acct.cornerDeduction) || 0;
+        ownerDed = Number(acct.ownerDeduction) || 0;
+      } else {
+        for (const e of entries) {
+          const pRow = pricingMap.get(String(e.item.id || ''));
+          const cPrice = e.item.cornerPrice !== undefined
+            ? Number(e.item.cornerPrice)
+            : (pRow ? Number(pRow.corner_price) : Number(e.item.price || 0));
+          const oCut = e.item.ownerMarkup !== undefined
+            ? Number(e.item.ownerMarkup)
+            : (pRow ? Number(pRow.owner_markup) : 0);
+          baseTotal += cPrice * e.qty;
+          markupTotal += oCut * e.qty;
+        }
+      }
+
+      const netCorner = Math.max(0, baseTotal - cornerDed);
+      const netOwner = markupTotal - ownerDed;
+
+      st.totalSalesAllTime += baseTotal;
+      totalOutsideCornerShareAllTime += netCorner;
+      totalOwnerMarkupAllTime += netOwner;
+
+      if (!settledMap[cid]) {
+        st.unsettledOrderIds.push(order.id);
+        st.unsettledOrderCount += 1;
+        st.unsettledItemCount += itemQty;
+        st.unsettledGrossSales += baseTotal;
+        st.unsettledCouponDeduction += cornerDed;
+        st.unsettledNetCornerShare += netCorner;
+        st.unsettledOwnerMarkup += netOwner;
+      }
+    }
+  }
+
+  for (const p of (payouts || [])) {
+    if (!p || !p.corner_id) continue;
+    const cid = String(p.corner_id).trim().toLowerCase();
+    const st = perCornerStats.get(cid);
+    if (st) {
+      st.payoutHistory.push(p);
+      st.totalPaidOut += Number(p.net_paid ?? p.netPaid ?? 0) || 0;
+    }
+  }
+
+  for (const st of perCornerStats.values()) {
+    if (st.unsettledOrderCount > 0) {
+      st.unsettledNetPayable = Math.max(0, st.unsettledNetCornerShare - (Number(st.defaultSoftwareFee) || 0));
+    } else {
+      st.unsettledNetPayable = 0;
+    }
+    st.payoutHistory.sort((a, b) => Date.parse(b.paid_at || 0) - Date.parse(a.paid_at || 0));
+  }
+
+  return {
+    mainKitchenSummary: {
+      mainKitchenSales,
+      personalCornerSales,
+      deliveryAndFeesTotal,
+      totalOwnerMarkupAllTime,
+      totalOutsideCornerShareAllTime
+    },
+    corners: Array.from(perCornerStats.values())
+  };
+}

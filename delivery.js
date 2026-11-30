@@ -52,6 +52,34 @@ const KITCHEN_INFO = {
   lng: RESTAURANT_COORDINATES.lng
 };
 
+function getOrderPickupTarget(order) {
+  const pickupType = String(order?.pickupLocationType || order?.pickup_location_type || 'savera_main');
+  const cornerId = String(order?.pickupCornerId || order?.pickup_corner_id || '').trim();
+  if (pickupType === 'outside_corner' && cornerId && typeof dataService.getCornerById === 'function') {
+    const corner = dataService.getCornerById(cornerId);
+    const cLat = Number(corner?.lat);
+    const cLng = Number(corner?.lng);
+    if (corner && Number.isFinite(cLat) && Number.isFinite(cLng) && cLat !== 0 && cLng !== 0) {
+      return {
+        isOutsideCorner: true,
+        cornerId,
+        name: corner.name || 'Partner Corner',
+        address: corner.address || 'Partner Corner Shop',
+        lat: cLat,
+        lng: cLng
+      };
+    }
+  }
+  return {
+    isOutsideCorner: false,
+    cornerId: null,
+    name: KITCHEN_INFO.name,
+    address: KITCHEN_INFO.address,
+    lat: RESTAURANT_COORDINATES.lat,
+    lng: RESTAURANT_COORDINATES.lng
+  };
+}
+
 const initDeliveryApp = () => {
   // Navigation Back Stack Controller (Single-step back navigation)
   const backNav = createBackNavigationManager('delivery');
@@ -1364,19 +1392,25 @@ const initDeliveryApp = () => {
         const cleanId = row.getAttribute('data-cleanid');
         const stage = row.getAttribute('data-stage');
         if (stage === 'going_to_restaurant') {
+          const pLat = Number(row.getAttribute('data-pickuplat'));
+          const pLng = Number(row.getAttribute('data-pickuplng'));
+          const targetLat = Number.isFinite(pLat) && pLat !== 0 ? pLat : RESTAURANT_COORDINATES.lat;
+          const targetLng = Number.isFinite(pLng) && pLng !== 0 ? pLng : RESTAURANT_COORDINATES.lng;
+          const isCornerPickup = row.getAttribute('data-pickupoutside') === 'true';
+          const pickupLabel = isCornerPickup ? (row.getAttribute('data-pickupname') || 'corner') : 'restaurant';
           const distToRest = calculateDistanceKm(
             riderLiveLocation.lat,
             riderLiveLocation.lng,
-            RESTAURANT_COORDINATES.lat,
-            RESTAURANT_COORDINATES.lng
+            targetLat,
+            targetLng
           );
           const distEl = document.getElementById(`dist-badge-${cleanId}`);
           if (distEl) {
-            distEl.innerHTML = `<i class="fa-solid fa-store"></i> ${distToRest} km to restaurant`;
+            distEl.innerHTML = `<i class="fa-solid fa-store"></i> ${distToRest} km to ${escapeHtml(pickupLabel)}`;
           }
           const navBtn = document.getElementById(`btn-nav-${cleanId}`);
           if (navBtn) {
-            navBtn.href = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(RESTAURANT_COORDINATES.lat)},${encodeURIComponent(RESTAURANT_COORDINATES.lng)}&travelmode=driving&dir_action=navigate`;
+            navBtn.href = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(targetLat)},${encodeURIComponent(targetLng)}&travelmode=driving&dir_action=navigate`;
           }
           return;
         }
@@ -2266,6 +2300,10 @@ const initDeliveryApp = () => {
         const safeItemsSummary = escapeHtml(itemsSummary);
 
         const isReady = order.status === 'ready_for_pickup';
+        const pickupTarget = getOrderPickupTarget(order);
+        const cornerPickupBadgeHtml = pickupTarget.isOutsideCorner
+          ? `<span class="row-prep-badge" style="background:#FFF7ED; color:#C2410C; border:1px solid #FDBA74;">🏪 Pickup: ${escapeHtml(pickupTarget.name)}</span>`
+          : '';
         let prepBadgeHtml = '<span class="row-prep-badge status-accepted">⏳ Accepted in Queue</span>';
         if (isReady) {
           prepBadgeHtml = '<span class="row-prep-badge status-ready">✅ Ready for Pickup</span>';
@@ -2311,7 +2349,8 @@ const initDeliveryApp = () => {
                 <span class="row-order-id">${displayId}</span>
                 <span class="row-bag-badge"><i class="fa-solid fa-box"></i> Bag <strong>#${bagCode}</strong></span>
                 ${prepBadgeHtml}
-                <span class="row-live-dist" id="dist-badge-${cleanId}" title="Estimated road distance from Savera Paradise">
+                ${cornerPickupBadgeHtml}
+                <span class="row-live-dist" id="dist-badge-${cleanId}" title="Estimated road distance from pickup hub">
                   <i class="fa-solid fa-route"></i> ${distanceKm} km • ~${estimatedMins} mins
                 </span>
               </div>
@@ -2438,23 +2477,32 @@ const initDeliveryApp = () => {
 
         const orderPayout = dataService.calculateOrderPayout(order, successfulDeliveredCount + 1 + orderIdx, payoutCfg);
 
-        // Stage 1: Rider accepted order and is heading to Savera Paradise to pick up parcel
+        // Stage 1: Rider accepted order and is heading to Savera Paradise (or Outside Corner) to pick up parcel
         if (dataService.isOrderGoingToRestaurant(order)) {
+          const pickupTarget = getOrderPickupTarget(order);
           const restDistKm = (riderLiveLocation.lat && riderLiveLocation.lng)
-            ? calculateDistanceKm(riderLiveLocation.lat, riderLiveLocation.lng, RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng)
+            ? calculateDistanceKm(riderLiveLocation.lat, riderLiveLocation.lng, pickupTarget.lat, pickupTarget.lng)
             : 1.5;
           const restEtaMins = Math.max(3, Math.round((Number(restDistKm) || 1.5) * 3.5));
-          const restNavUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(RESTAURANT_COORDINATES.lat)},${encodeURIComponent(RESTAURANT_COORDINATES.lng)}&travelmode=driving&dir_action=navigate`;
+          const restNavUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(pickupTarget.lat)},${encodeURIComponent(pickupTarget.lng)}&travelmode=driving&dir_action=navigate`;
+          const pickupTitle = pickupTarget.isOutsideCorner
+            ? `🏪 Heading to Corner: ${escapeHtml(pickupTarget.name)}`
+            : '🏪 Heading to Restaurant to Pick Up Parcel';
+          const pickupSub = pickupTarget.isOutsideCorner
+            ? `${escapeHtml(pickupTarget.address)} • ~${restEtaMins} mins ride to corner • Live GPS shared`
+            : `Savera Paradise Restaurant • ~${restEtaMins} mins ride to counter • Live GPS shared with customer`;
+          const navBtnText = pickupTarget.isOutsideCorner ? 'Navigate to Corner' : 'Navigate to Restaurant';
+          const pickupDistLabel = pickupTarget.isOutsideCorner ? pickupTarget.name : 'restaurant';
 
           return `
-            <article class="rider-order-row row-active row-going-to-restaurant" data-order-id="${safeId}" data-stage="going_to_restaurant" data-droplat="${dropLat}" data-droplng="${dropLng}" data-hascustomercoords="${dropCoords.hasCustomerCoords}" data-dropaddr="${safeDropAddress}" data-cleanid="${cleanId}">
+            <article class="rider-order-row row-active row-going-to-restaurant" data-order-id="${safeId}" data-stage="going_to_restaurant" data-pickuplat="${pickupTarget.lat}" data-pickuplng="${pickupTarget.lng}" data-pickupname="${escapeHtml(pickupTarget.name)}" data-pickupoutside="${pickupTarget.isOutsideCorner ? 'true' : 'false'}" data-droplat="${dropLat}" data-droplng="${dropLng}" data-hascustomercoords="${dropCoords.hasCustomerCoords}" data-dropaddr="${safeDropAddress}" data-cleanid="${cleanId}">
               <div class="row-top-bar">
                 <div class="row-id-meta-group">
                   <span class="row-order-id active">${displayId}</span>
                   ${parcelBadge}
                   <span class="row-bag-badge"><i class="fa-solid fa-box"></i> Bag <strong>#${bagCode}</strong></span>
-                  <span class="row-live-dist" id="dist-badge-${cleanId}" title="Rider live GPS distance to Savera Paradise">
-                    <i class="fa-solid fa-store"></i> ${restDistKm} km to restaurant
+                  <span class="row-live-dist" id="dist-badge-${cleanId}" title="Rider live GPS distance to pickup point">
+                    <i class="fa-solid fa-store"></i> ${restDistKm} km to ${escapeHtml(pickupDistLabel)}
                   </span>
                 </div>
                 <div class="row-finance-badges">
@@ -2471,8 +2519,8 @@ const initDeliveryApp = () => {
 
               <div class="row-going-store-banner">
                 <div>
-                  <div class="going-store-title">🏪 Heading to Restaurant to Pick Up Parcel</div>
-                  <div class="going-store-sub">Savera Paradise Restaurant • ~${restEtaMins} mins ride to counter • Live GPS shared with customer</div>
+                  <div class="going-store-title">${pickupTitle}</div>
+                  <div class="going-store-sub">${pickupSub}</div>
                 </div>
               </div>
 
@@ -2488,19 +2536,19 @@ const initDeliveryApp = () => {
 
               <div class="row-actions-group">
                 <div class="row-actions-comms">
-                  <a href="${restNavUrl}" id="btn-nav-${cleanId}" target="_blank" rel="noopener noreferrer" class="btn-action-pill btn-action-nav" title="Navigate to Savera Paradise Restaurant" aria-label="Navigate to Restaurant" style="display:inline-flex; align-items:center; gap:6px; padding:10px 14px; text-decoration:none;">
+                  <a href="${restNavUrl}" id="btn-nav-${cleanId}" target="_blank" rel="noopener noreferrer" class="btn-action-pill btn-action-nav" title="Navigate to ${escapeHtml(pickupTarget.name)}" aria-label="${navBtnText}" style="display:inline-flex; align-items:center; gap:6px; padding:10px 14px; text-decoration:none;">
                     <i class="fa-solid fa-route"></i>
-                    <span>Navigate to Restaurant</span>
+                    <span>${navBtnText}</span>
                   </a>
                 </div>
                 <div class="row-actions-resolution">
-                  <button type="button" class="btn-action-pill btn-action-deliver" data-action="pickup-parcel" data-id="${safeId}" title="Tap once you collect food bag #${bagCode} from Savera Paradise counter">
+                  <button type="button" class="btn-action-pill btn-action-deliver" data-action="pickup-parcel" data-id="${safeId}" title="Tap once you collect food bag #${bagCode} from ${escapeHtml(pickupTarget.name)}">
                     <i class="fa-solid fa-bag-shopping" style="margin-right: 6px; pointer-events: none;"></i>
                     <span style="pointer-events: none;">Pick Up Parcel (Bag #${bagCode})</span>
                   </button>
                 </div>
                 <div class="row-actions-release" style="width: 100%; margin-top: 8px;">
-                  <button type="button" class="btn-rider-drop-order" data-id="${safeId}" title="Unable to reach restaurant? Tap to release order back to available list">
+                  <button type="button" class="btn-rider-drop-order" data-id="${safeId}" title="Unable to reach pickup point? Tap to release order back to available list">
                     <i class="fa-solid fa-triangle-exclamation"></i>
                     <span>Unable to Pick Up (Release Order)</span>
                   </button>
@@ -5917,9 +5965,15 @@ const initDeliveryApp = () => {
     close: () => closeRiderDropModal()
   });
 
-  // Listen to rider session / settlement / claim events
+  // Hydrate Corner coordinates for Outside Corner direct pickups
+  if (typeof dataService.fetchPublicCorners === 'function') {
+    dataService.fetchPublicCorners().then(() => renderPortal()).catch(() => {});
+  }
+
+  // Listen to rider session / settlement / claim / corners events
   dataService.subscribeToChanges((entity, detail) => {
     if (
+      entity === 'corners' ||
       entity === 'rider_session' || 
       entity === 'cash_settled' || 
       entity === 'riders' || 

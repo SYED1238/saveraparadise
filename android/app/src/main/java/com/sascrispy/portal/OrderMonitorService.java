@@ -411,6 +411,7 @@ public class OrderMonitorService extends Service {
     private boolean isInitialCheck = true;
     private boolean isRiderApp = false;
     private boolean isOwnerApp = false;
+    private boolean isCornerApp = false;
 
     public static void markOrderNotified(String orderId) {
         if (orderId == null || orderId.trim().isEmpty()) {
@@ -480,6 +481,7 @@ public class OrderMonitorService extends Service {
         registerAppContext(this);
         isRiderApp = getPackageName().toLowerCase().contains("rider");
         isOwnerApp = getPackageName().toLowerCase().contains("owner");
+        isCornerApp = getPackageName().toLowerCase().contains("corner");
 
         createNotificationChannels();
         loadKnownOrdersFromStorage();
@@ -582,9 +584,11 @@ public class OrderMonitorService extends Service {
 
         String portalLabel;
         if (isMultiTenantFoodBlizApp()) {
-            portalLabel = isRiderApp ? "FoodBliz Rider" : "FoodBliz Kitchen Monitor";
+            portalLabel = isRiderApp ? "FoodBliz Rider" : (isCornerApp ? "FoodBliz Corner" : "FoodBliz Kitchen Monitor");
         } else if (isRiderApp) {
             portalLabel = "Savera Rider Dispatch";
+        } else if (isCornerApp) {
+            portalLabel = "Savera Corner Monitor";
         } else if (isOwnerApp) {
             portalLabel = "Savera Owner Monitor";
         } else {
@@ -597,7 +601,7 @@ public class OrderMonitorService extends Service {
             title = isMultiTenantFoodBlizApp() ? "FoodBliz Rider" : "Savera Rider";
             subtitle = "On Break • Order alerts paused";
         } else if (isMultiTenantFoodBlizApp()) {
-            title = isRiderApp ? "FoodBliz Rider Live" : "FoodBliz Kitchen Monitor Live";
+            title = isRiderApp ? "FoodBliz Rider Live" : (isCornerApp ? "FoodBliz Corner Live" : "FoodBliz Kitchen Monitor Live");
             subtitle = "quiet".equals(mode)
                 ? "Night quiet hours (1 AM – 9 AM IST)"
                 : ("foreground".equals(mode) ? "Screen active • Instant order alerts" : "Listening for new customer orders");
@@ -827,7 +831,18 @@ public class OrderMonitorService extends Service {
                     stopSelf();
                     return;
                 }
-                endpointUrl = savedBase.trim().replaceAll("/+$", "") + "/api/order-action?action=kitchen_poll";
+                if (isCornerApp) {
+                    String savedCornerId = prefs != null ? prefs.getString("active_corner_id", null) : null;
+                    if (savedCornerId == null || savedCornerId.trim().isEmpty()) {
+                        Log.i(TAG, "pollKitchenOrders: Corner app without active_corner_id; skipping poll");
+                        return;
+                    }
+                    endpointUrl = savedBase.trim().replaceAll("/+$", "")
+                        + "/api/order-action?action=corner_poll&corner_id="
+                        + java.net.URLEncoder.encode(savedCornerId.trim(), "UTF-8");
+                } else {
+                    endpointUrl = savedBase.trim().replaceAll("/+$", "") + "/api/order-action?action=kitchen_poll";
+                }
             } else if (isRiderApp) {
                 String savedBase = prefs != null ? prefs.getString("saved_restaurant_base_url", null) : null;
                 if (savedBase == null || !savedBase.startsWith("https://")) {
@@ -916,7 +931,7 @@ public class OrderMonitorService extends Service {
                             String total = order.optString("total", "");
                             String pickupCode = extractPickupCode(order, id);
                             fireHeadsUpNotification(
-                                "\uD83C\uDF57 NEW ORDER " + id + "!",
+                                (isCornerApp ? "\uD83E\uDDC1 NEW CORNER ORDER " : "\uD83C\uDF57 NEW ORDER ") + id + "!",
                                 custName + " • " + total + (pickupCode.isEmpty() ? "" : " • Code: " + pickupCode),
                                 id
                             );
@@ -973,7 +988,7 @@ public class OrderMonitorService extends Service {
                         addNormalizedOrderIdVariants(knownOrderIds, id);
                         if (isKitchenAlertStatus && !isOrderAlarmAcknowledged(id)) {
                             fireHeadsUpNotification(
-                                "🍗 NEW ORDER " + id + "!",
+                                (isCornerApp ? "🧁 NEW CORNER ORDER " : "🍗 NEW ORDER ") + id + "!",
                                 custName + " • " + total + (pickupCode.isEmpty() ? "" : " • Code: " + pickupCode),
                                 id
                             );

@@ -41,7 +41,9 @@ const ROUTES = {
 const CUSTOM_REWRITES = {
   '/poster': '/qr-standee.html',
   '/rider-qr': '/rider-qr-standee.html',
-  '/rider-apk': '/rider-qr-standee.html'
+  '/rider-apk': '/rider-qr-standee.html',
+  '/corner': '/corner.html',
+  '/corner/': '/corner.html'
 };
 
 export default {

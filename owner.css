@@ -7841,3 +7841,123 @@ body.owner-body .owner-footer {
   }
 }
 
+/* Owner Corners Ledger & Item Cut Editor */
+.owner-corners-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.owner-corner-kpi-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E2E8F0;
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.owner-corner-kpi-card.is-gold {
+  background: #FFFBEB;
+  border-color: #FCD34D;
+}
+.owner-corner-kpi-card.is-emerald {
+  background: #ECFDF5;
+  border-color: #6EE7B7;
+}
+.ock-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+}
+.ock-val {
+  font-size: 1.45rem;
+  font-weight: 800;
+  color: #0F172A;
+}
+.ock-sub {
+  font-size: 0.73rem;
+  color: #64748B;
+}
+.owner-corners-master-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 16px 0;
+}
+.oc-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: #0F172A;
+  cursor: pointer;
+}
+.oc-personal-note {
+  font-size: 0.78rem;
+  color: #0369A1;
+  font-weight: 600;
+  margin-left: auto;
+}
+.owner-corner-subhead {
+  font-size: 1rem;
+  font-weight: 800;
+  color: #0F172A;
+  margin: 16px 0 10px;
+}
+.owner-corners-settlement-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
+}
+.owner-corner-settle-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E2E8F0;
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.owner-corner-math-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.85rem;
+  color: #334155;
+}
+.owner-cut-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.owner-cut-table th,
+.owner-cut-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #F1F5F9;
+  font-size: 0.85rem;
+  text-align: left;
+}
+.owner-cut-table th {
+  background: #F8FAFC;
+  font-weight: 800;
+  color: #334155;
+}
+.owner-cut-input {
+  width: 96px;
+  padding: 6px 8px;
+  border: 1.5px solid #CBD5E1;
+  border-radius: 8px;
+  font-weight: 700;
+}
+
+

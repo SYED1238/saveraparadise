@@ -5,6 +5,12 @@
 import { signPayload } from './_auth.js';
 import { verifyTurnstileToken, getClientIp, checkOrderVelocity, recordOrderVelocity } from './_turnstile.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
+import {
+  resolveEffectiveDishInStock,
+  normalizeCornerRecord,
+  evaluateCornerAwareCheckout,
+  computeRoadDistanceKm
+} from './_corners.js';
 
 const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 const FALLBACK_SUPABASE_URL = isTestEnv ? '' : 'https://zrgkglwqkdxmwrgepnqh.supabase.co';
@@ -52,32 +58,75 @@ async function fetchAuthoritativeSettings(env = null) {
   }
 }
 
-const IST_SHIFT_OFFSET_MS = 4.5 * 60 * 60 * 1000; // UTC+5:30 minus 1:00 AM IST daily shift boundary
+let authoritativeCornersCache = null;
+let authoritativeCornersCachedAt = 0;
+let authoritativeCornerPricingCache = null;
+let authoritativeCornerPricingCachedAt = 0;
 
-function getOperationalDayKey(refTime = Date.now()) {
-  const num = Number(refTime);
-  const safeMs = Number.isFinite(num) ? num : Date.now();
-  return new Date(safeMs + IST_SHIFT_OFFSET_MS).toISOString().slice(0, 10);
+async function fetchAuthoritativeCorners(env = null) {
+  const now = Date.now();
+  if (authoritativeCornersCache && (now - authoritativeCornersCachedAt < 5000)) {
+    return authoritativeCornersCache;
+  }
+  const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+    (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)) || FALLBACK_SUPABASE_URL;
+  const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+    (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  if (!supabaseUrl || !serviceKey) return authoritativeCornersCache;
+  try {
+    const cleanUrl = String(supabaseUrl).replace(/\/+$/, '');
+    const res = await fetch(`${cleanUrl}/rest/v1/corners?select=*`, {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json'
+      },
+      signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined
+    });
+    if (!res.ok) return authoritativeCornersCache;
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      authoritativeCornersCache = data;
+      authoritativeCornersCachedAt = now;
+      return authoritativeCornersCache;
+    }
+    return authoritativeCornersCache;
+  } catch {
+    return authoritativeCornersCache;
+  }
 }
 
-function normalizeOperationalDayKey(val) {
-  if (!val || typeof val !== 'string') return null;
-  const trimmed = val.trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
-}
-
-function resolveEffectiveDishInStock(dish, settings = null, refTime = Date.now()) {
-  if (!dish) return true;
-  const rawInStock = dish.is_available !== false && dish.in_stock !== false && dish.inStock !== false;
-  if (rawInStock) return true;
-  if (!settings || settings.returnStockEveryDay !== true) return false;
-  const todayKey = getOperationalDayKey(refTime);
-  const outDay = normalizeOperationalDayKey(dish.stockOutDate ?? dish.stock_out_date);
-  const enabledDay = normalizeOperationalDayKey(settings.returnStockEnabledDate);
-  const effectiveAnchor = (enabledDay && (!outDay || enabledDay > outDay))
-    ? enabledDay
-    : (outDay || todayKey);
-  return todayKey > effectiveAnchor;
+async function fetchAuthoritativeCornerPricing(env = null) {
+  const now = Date.now();
+  if (authoritativeCornerPricingCache && (now - authoritativeCornerPricingCachedAt < 5000)) {
+    return authoritativeCornerPricingCache;
+  }
+  const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+    (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)) || FALLBACK_SUPABASE_URL;
+  const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+    (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  if (!supabaseUrl || !serviceKey) return authoritativeCornerPricingCache;
+  try {
+    const cleanUrl = String(supabaseUrl).replace(/\/+$/, '');
+    const res = await fetch(`${cleanUrl}/rest/v1/corner_dish_pricing?select=*`, {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json'
+      },
+      signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined
+    });
+    if (!res.ok) return authoritativeCornerPricingCache;
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      authoritativeCornerPricingCache = data;
+      authoritativeCornerPricingCachedAt = now;
+      return authoritativeCornerPricingCache;
+    }
+    return authoritativeCornerPricingCache;
+  } catch {
+    return authoritativeCornerPricingCache;
+  }
 }
 
 function isDishAvailableNow(dish, now = new Date(), settings = null) {
@@ -236,9 +285,11 @@ export async function onRequest(context) {
       return jsonResponse({ error: 'Order exceeds maximum item limit (50 items)' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
-    const [catalogDishes, authoritativeSettings] = await Promise.all([
+    const [catalogDishes, authoritativeSettings, authoritativeCorners, authoritativeCornerPricing] = await Promise.all([
       fetchAuthoritativeDishes(env),
-      fetchAuthoritativeSettings(env)
+      fetchAuthoritativeSettings(env),
+      fetchAuthoritativeCorners(env),
+      fetchAuthoritativeCornerPricing(env)
     ]);
 
 
@@ -278,6 +329,25 @@ export async function onRequest(context) {
         }
       }
       Object.assign(storeSettings, DEFAULT_SETTINGS_FALLBACK);
+    }
+
+    const cornersMap = new Map();
+    const cornerSource = Array.isArray(authoritativeCorners) && authoritativeCorners.length > 0
+      ? authoritativeCorners
+      : (allowTestOverrides && Array.isArray(body?.simulateCorners) ? body.simulateCorners : []);
+    for (const rawCorner of cornerSource) {
+      const normalized = normalizeCornerRecord(rawCorner);
+      if (normalized) cornersMap.set(normalized.id, normalized);
+    }
+
+    const cornerPricingMap = new Map();
+    const pricingSource = Array.isArray(authoritativeCornerPricing) && authoritativeCornerPricing.length > 0
+      ? authoritativeCornerPricing
+      : (allowTestOverrides && Array.isArray(body?.simulateCornerPricing) ? body.simulateCornerPricing : []);
+    for (const row of pricingSource) {
+      if (row && (row.dish_id || row.dishId)) {
+        cornerPricingMap.set(String(row.dish_id || row.dishId), row);
+      }
     }
 
     const catalogMap = new Map();
@@ -327,6 +397,20 @@ export async function onRequest(context) {
         }
       }
 
+      const rawCornerId = matchedDish?.corner_id ?? matchedDish?.cornerId ?? (allowTestOverrides ? item.cornerId : null);
+      const cornerId = rawCornerId && String(rawCornerId).trim() ? String(rawCornerId).trim().toLowerCase() : null;
+      const cornerMeta = cornerId ? cornersMap.get(cornerId) : null;
+      if (cornerMeta && (!cornerMeta.isEnabledByKitchen || !cornerMeta.isOpenByCorner)) {
+        return jsonResponse({
+          error: 'Corner Closed',
+          message: `${cornerMeta.name} is currently closed and not accepting orders.`,
+          cornerClosed: true,
+          cornerId: cornerMeta.id
+        }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      let cornerPrice = null;
+      let ownerMarkup = 0;
       if (matchedDish) {
         if (!resolveEffectiveDishInStock(matchedDish, storeSettings)) {
           return jsonResponse({ error: `Item "${matchedDish.name}" is currently out of stock` }, 400, Object.fromEntries(corsHeaders.entries()));
@@ -346,6 +430,22 @@ export async function onRequest(context) {
           return jsonResponse({ error: `Invalid price for item "${item.name || 'dish'}"` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
         authoritativePrice = clientPrice;
+      }
+
+      if (cornerMeta && cornerMeta.cornerType === 'outside') {
+        const pricingRow = cornerPricingMap.get(String(matchedDish?.id || itemId || ''));
+        if (pricingRow) {
+          cornerPrice = Math.max(0, Number(pricingRow.corner_price ?? pricingRow.cornerPrice ?? 0));
+          ownerMarkup = Math.max(0, Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0));
+          authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
+        } else if (matchedDish?.corner_price !== undefined || matchedDish?.cornerPrice !== undefined || (allowTestOverrides && item.cornerPrice !== undefined)) {
+          cornerPrice = Math.max(0, Number(matchedDish?.corner_price ?? matchedDish?.cornerPrice ?? item.cornerPrice ?? authoritativePrice));
+          ownerMarkup = Math.max(0, Number(matchedDish?.owner_markup ?? matchedDish?.ownerMarkup ?? item.ownerMarkup ?? 0));
+          authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
+        } else {
+          cornerPrice = authoritativePrice;
+          ownerMarkup = 0;
+        }
       }
 
       if (authoritativePrice < 1) {
@@ -382,6 +482,8 @@ export async function onRequest(context) {
         price: authoritativePrice,
         quantity,
         total: itemTotal,
+        ...(cornerId ? { cornerId, cornerName: cornerMeta?.name || cornerId, cornerType: cornerMeta?.cornerType || 'outside' } : {}),
+        ...(cornerMeta?.cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {}),
         ...(safeSpice ? { spice: safeSpice } : {}),
         ...(safeSauce ? { sauce: safeSauce } : {}),
         ...(safeComboItems.length > 0 ? { comboItems: safeComboItems } : {})
@@ -439,8 +541,9 @@ export async function onRequest(context) {
         }, 400, Object.fromEntries(corsHeaders.entries()));
       }
 
+      const hasMainOrPersonalItems = verifiedItems.some(it => (it.cornerType || null) !== 'outside');
       const pauseUntil = Number(storeSettings.pauseUntil || 0);
-      if (storeSettings.isRushPaused && pauseUntil > Date.now()) {
+      if (hasMainOrPersonalItems && storeSettings.isRushPaused && pauseUntil > Date.now()) {
         const remainingMins = Math.max(1, Math.ceil((pauseUntil - Date.now()) / 60000));
         const reason = storeSettings.pauseReason || `Orders temporarily paused due to high kitchen rush. Please try again in ${remainingMins} minute${remainingMins > 1 ? 's' : ''}.`;
         return jsonResponse({
@@ -453,6 +556,8 @@ export async function onRequest(context) {
     }
 
     // Geofence Delivery Availability Validation
+    let roadDist = null;
+    let customerCoords = null;
     if (lat !== undefined || lng !== undefined || body?.lat !== undefined || body?.lng !== undefined) {
       const rawLat = Number(lat ?? body?.lat);
       const rawLng = Number(lng ?? body?.lng);
@@ -461,20 +566,9 @@ export async function onRequest(context) {
         return jsonResponse({ error: 'Delivery pin coordinates are required to verify delivery distance' }, 400, Object.fromEntries(corsHeaders.entries()));
       }
 
-    const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || storeSettings?.deliveryRadius || 7);
-
-      const REST_LAT = 12.7208891;
-      const REST_LNG = 77.2805103;
-      const R = 6371;
-      const dLat = (rawLat - REST_LAT) * (Math.PI / 180);
-      const dLng = (rawLng - REST_LNG) * (Math.PI / 180);
-      const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(REST_LAT * (Math.PI / 180)) *
-        Math.cos(rawLat * (Math.PI / 180)) *
-        Math.sin(dLng / 2) * Math.sin(dLng / 2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-      const roadDist = Math.round(R * c * 1.55 * 10) / 10;
+      const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || storeSettings?.deliveryRadius || 7);
+      roadDist = computeRoadDistanceKm(12.7208891, 77.2805103, rawLat, rawLng);
+      customerCoords = { lat: rawLat, lng: rawLng };
       if (roadDist > maxRadiusKm) {
         return jsonResponse({
           error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
@@ -489,101 +583,41 @@ export async function onRequest(context) {
       }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
-    let discount = 0;
-    let appliedPromo = null;
-    let promoFreeDelivery = false;
-
-    const isOfferActive = storeSettings?.offerActive !== false;
-    const configuredCode = String(storeSettings?.offerCode || storeSettings?.offerPromoCode || 'SAVERA20').trim().toUpperCase();
     const activePromo = promoCode || body?.appliedPromo || null;
-
-    if (activePromo && typeof activePromo === 'string' && isOfferActive) {
-      const code = activePromo.trim().toUpperCase();
-      if (code === configuredCode) {
-        const discountType = String(storeSettings?.offerDiscountType || 'percent').toLowerCase();
-        const rawPct = Number(storeSettings?.offerDiscountPercent || storeSettings?.offerDiscountAmount);
-        const discountPct = Number.isFinite(rawPct) ? Math.min(50, Math.max(1, rawPct)) : 20;
-        const discountAmt = Math.max(0, Number(storeSettings?.offerDiscountAmount || 50));
-        const minOrder = (storeSettings?.offerMinOrder !== undefined && storeSettings?.offerMinOrder !== null)
-          ? Number(storeSettings.offerMinOrder)
-          : 199;
-        if (subtotal >= minOrder) {
-          discount = (discountType === 'flat' || discountType === 'fixed' || discountType === 'amount')
-            ? Math.min(subtotal, discountAmt)
-            : Math.round((subtotal * discountPct) / 100);
-          appliedPromo = code;
-          if (storeSettings?.offerFreeDelivery !== false) {
-            promoFreeDelivery = true;
-          }
-        }
-      } else if (code === 'SAVERA20' && subtotal >= ((storeSettings?.offerMinOrder !== undefined && storeSettings?.offerMinOrder !== null) ? Number(storeSettings.offerMinOrder) : 199)) {
-        discount = Math.min(subtotal, Math.round((subtotal * 20) / 100));
-        appliedPromo = 'SAVERA20';
-      } else if (code === 'SAVE10' && subtotal >= 149) {
-        discount = Math.min(subtotal, Math.round((subtotal * 10) / 100));
-        appliedPromo = 'SAVE10';
-      } else if (code === 'FIRSTORDER' || code === 'WELCOME50') {
-        discount = Math.min(subtotal, 50);
-        appliedPromo = code;
-      }
-    }
-
-    let dealDiscount = 0;
-    let appliedDeal = null;
-
-    const serverDealsEnabled = storeSettings?.unlockedDealsEnabled ?? false;
+    const rawPct = Number(storeSettings?.offerDiscountPercent || storeSettings?.offerDiscountAmount);
+    const normalizedOfferPct = Number.isFinite(rawPct) ? Math.min(50, Math.max(1, rawPct)) : 20;
+    const offerAllowFreeDelivery = storeSettings?.offerFreeDelivery !== false;
+    const serverDealsEnabled = Boolean(storeSettings?.unlockedDealsEnabled !== false);
+    const dealsMin = (storeSettings?.unlockedDealsMinOrder !== null && storeSettings?.unlockedDealsMinOrder !== undefined && storeSettings?.unlockedDealsMinOrder !== '' && Number.isFinite(Number(storeSettings?.unlockedDealsMinOrder)))
+      ? Math.max(10, Number(storeSettings.unlockedDealsMinOrder))
+      : 299;
+    const meetsMainDealThresholdHint = subtotal >= dealsMin;
     if (serverDealsEnabled) {
-      if (Array.isArray(storeSettings?.unlockedDealsThresholds) && storeSettings.unlockedDealsThresholds.length > 0) {
-        const sorted = [...storeSettings.unlockedDealsThresholds].sort((a, b) => (Number(b.minSpend) || 0) - (Number(a.minSpend) || 0));
-        const matched = sorted.find(t => subtotal >= (Number(t.minSpend) || 0));
-        if (matched) {
-          const rawPct = Number(matched.discountPercent) || 0;
-          const safePct = Math.min(Math.max(rawPct, 0), 50);
-          dealDiscount = Math.round(subtotal * (safePct / 100));
-          appliedDeal = {
-            label: matched.label || `${safePct}% Deal`,
-            discountPercent: safePct,
-            minSpend: Number(matched.minSpend) || 0
-          };
-        }
-      }
-      if (!appliedDeal) {
-        const dealsMin = (storeSettings?.unlockedDealsMinOrder !== null && storeSettings?.unlockedDealsMinOrder !== undefined && storeSettings?.unlockedDealsMinOrder !== '' && Number.isFinite(Number(storeSettings?.unlockedDealsMinOrder)))
-          ? Math.max(10, Number(storeSettings.unlockedDealsMinOrder))
-          : 299;
-        const dealsPct = (storeSettings?.unlockedDealsDiscountPct !== null && storeSettings?.unlockedDealsDiscountPct !== undefined && storeSettings?.unlockedDealsDiscountPct !== '' && Number.isFinite(Number(storeSettings?.unlockedDealsDiscountPct)))
-          ? Math.min(50, Math.max(1, Number(storeSettings.unlockedDealsDiscountPct)))
-          : 15;
-
-        if (subtotal >= dealsMin) {
-          dealDiscount = Math.round(subtotal * (dealsPct / 100));
-          appliedDeal = {
-            label: storeSettings?.unlockedDealsTitle || `${dealsPct}% Wholesale Deal`,
-            discountPercent: dealsPct,
-            minSpend: dealsMin
-          };
-        }
-      }
+      // Authoritative server threshold deals evaluated via evaluateCornerAwareCheckout
     }
-    const combinedDiscount = discount + dealDiscount;
-    const effectiveDiscount = Math.min(combinedDiscount, subtotal);
-    const finalAppliedType = (discount > 0 && dealDiscount > 0)
-      ? 'combined_deals_promo'
-      : (dealDiscount > 0 ? 'unlocked_deal' : (discount > 0 ? 'promo' : null));
 
-    const isFreeDeliveryEnabled = storeSettings?.freeDeliveryEnabled !== false;
-    const freeThreshold = (typeof storeSettings?.freeDeliveryThreshold === 'number' || (storeSettings?.freeDeliveryThreshold !== undefined && !Number.isNaN(Number(storeSettings?.freeDeliveryThreshold))))
-      ? Number(storeSettings.freeDeliveryThreshold)
-      : 250;
-    const rawStandardFee = (typeof storeSettings?.deliveryFeeStandard === 'number' || (storeSettings?.deliveryFeeStandard !== undefined && !Number.isNaN(Number(storeSettings?.deliveryFeeStandard))))
-      ? Number(storeSettings.deliveryFeeStandard)
-      : (typeof storeSettings?.deliveryFee === 'number' || (storeSettings?.deliveryFee !== undefined && !Number.isNaN(Number(storeSettings?.deliveryFee))))
-        ? Number(storeSettings.deliveryFee)
-        : 40;
-    const standardFee = Number.isFinite(rawStandardFee) ? Math.max(0, Math.round(rawStandardFee)) : 40;
-    const deliveryFee = (promoFreeDelivery || (isFreeDeliveryEnabled && (freeThreshold === 0 || (freeThreshold > 0 && subtotal >= freeThreshold))))
-      ? 0
-      : standardFee;
+    const cornerEval = evaluateCornerAwareCheckout({
+      verifiedItems,
+      cornersMap,
+      storeSettings: {
+        ...storeSettings,
+        unlockedDealsEnabled: serverDealsEnabled,
+        offerDiscountPercent: normalizedOfferPct,
+        offerFreeDelivery: offerAllowFreeDelivery,
+        unlockedDealsMinOrder: dealsMin,
+        meetsMainDealThresholdHint
+      },
+      activePromo,
+      roadDistFromAnchor: roadDist,
+      customerCoords
+    });
+
+    const effectiveDiscount = cornerEval.discount;
+    const finalAppliedType = cornerEval.discountType;
+    const appliedPromo = cornerEval.appliedPromo;
+    const appliedDeal = cornerEval.appliedDeal;
+    const deliveryFee = cornerEval.deliveryFee;
+
     // Platform fee: configurable via storeSettings or environment; defaults to 0 to prevent hidden charges
     const rawPlatformFee = typeof storeSettings?.platformFee === 'number'
       ? storeSettings.platformFee
@@ -603,6 +637,11 @@ export async function onRequest(context) {
       numericTotal: total,
       items: verifiedItems,
       itemCount: verifiedItems.length,
+      orderScope: cornerEval.routing.orderScope,
+      cornerStatuses: cornerEval.routing.cornerStatuses,
+      pickupLocationType: cornerEval.routing.pickupLocationType,
+      pickupCornerId: cornerEval.routing.pickupCornerId,
+      cornerAccounting: cornerEval.cornerAccounting,
       userPhone: phoneDigits ? String(phoneDigits).slice(-10) : null,
       verifiedAt: Date.now(),
       timestamp: Date.now()
@@ -624,6 +663,11 @@ export async function onRequest(context) {
       discountType: finalAppliedType,
       appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? appliedPromo : null,
       appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
+      orderScope: cornerEval.routing.orderScope,
+      cornerStatuses: cornerEval.routing.cornerStatuses,
+      pickupLocationType: cornerEval.routing.pickupLocationType,
+      pickupCornerId: cornerEval.routing.pickupCornerId,
+      cornerAccounting: cornerEval.cornerAccounting,
       deliveryFee,
       platformFee,
       total,

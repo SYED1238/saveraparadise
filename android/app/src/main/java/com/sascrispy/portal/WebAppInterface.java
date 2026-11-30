@@ -404,6 +404,21 @@ public class WebAppInterface {
     }
 
     @JavascriptInterface
+    public void setCornerId(String cornerId) {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            android.content.SharedPreferences prefs = context.getSharedPreferences("savera_kitchen_prefs", Context.MODE_PRIVATE);
+            if (prefs != null) {
+                if (cornerId == null || cornerId.trim().isEmpty()) {
+                    prefs.edit().remove("active_corner_id").apply();
+                } else {
+                    prefs.edit().putString("active_corner_id", cornerId.trim()).apply();
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
     public void setKitchenPollSecret(String secret) {
         try {
             if (!isCurrentOriginTrusted()) return;

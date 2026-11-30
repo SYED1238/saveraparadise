@@ -1,0 +1,12 @@
+{
+  "launcher": "FoodBliz Corner Account B Multi-Tenant Selector",
+  "version": 1,
+  "restaurants": [
+    {
+      "code": "savera",
+      "name": "Savera Paradise Corners",
+      "baseUrl": "https://saveraparadise.foodbliz.in",
+      "portalUrl": "https://saveraparadise.foodbliz.in/corner"
+    }
+  ]
+}
