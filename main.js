@@ -916,6 +916,7 @@ function initStorefrontApp() {
     let totalMatches = 0;
     const normFilter = (filter || 'all').toLowerCase().trim();
     const favDishIds = (normFilter === 'favorites') ? getFavoriteDishIds() : null;
+    const isHomeOrAllView = (activeStorefrontCornerFilter === 'home' || activeStorefrontCornerFilter === 'all');
 
     cards.forEach(card => {
       const cardCat = (card.getAttribute('data-category') || '').toLowerCase().trim();
@@ -957,7 +958,6 @@ function initStorefrontApp() {
         if (cardCornerId !== activeStorefrontCornerFilter) match = false;
       }
 
-      const isHomeOrAllView = (activeStorefrontCornerFilter === 'home' || activeStorefrontCornerFilter === 'all');
       if (match) {
         totalMatches++;
         if (normFilter === 'all' && isHomeOrAllView && !isAllExpanded && visibleIndex >= ALL_PREVIEW_LIMIT) {

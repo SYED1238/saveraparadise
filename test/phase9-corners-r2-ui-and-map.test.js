@@ -237,6 +237,8 @@ test('Phase 9.4: Customer Storefront & /corner Header render R2 circular photos 
   assert.match(mainJs, /let activeStorefrontCornerFilter = 'home'/);
   assert.match(mainJs, /STOREFRONT_CORNERS_PARKED && cardCornerId/);
   assert.match(mainJs, /STOREFRONT_CORNERS_PARKED && catCornerId/);
+  // Regression guard: isHomeOrAllView must be declared outside cards.forEach() before updateViewMoreUI() uses it
+  assert.match(mainJs, /function filterDishes[\s\S]*?const isHomeOrAllView =[\s\S]*?cards\.forEach[\s\S]*?updateViewMoreUI\(isHomeOrAllView \?/);
   assert.match(mainJs, /class="corner-circle-item/);
   assert.match(mainJs, /class="corner-circle-img"/);
   assert.match(mainJs, /data-corner-filter="home"/);
