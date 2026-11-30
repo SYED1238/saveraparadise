@@ -91,10 +91,10 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Image key is required' });
   }
 
-  // Sanitize key: ensure only dishes/* or categories/* can be deleted
+  // Sanitize key: ensure only dishes/*, categories/* or corners/* can be deleted
   const cleanKey = rawKey.trim().replace(/^\/+/, '');
-  if ((!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/')) || cleanKey.includes('..')) {
-    return res.status(400).json({ error: 'Invalid key: deletion restricted strictly to dishes/ and categories/' });
+  if ((!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/')) || cleanKey.includes('..')) {
+    return res.status(400).json({ error: 'Invalid key: deletion restricted strictly to dishes/, categories/, and corners/' });
   }
 
   if (!R2_CONFIG.ACCESS_KEY_ID || !R2_CONFIG.SECRET_ACCESS_KEY || !R2_CONFIG.HOST || !R2_CONFIG.BUCKET_NAME) {

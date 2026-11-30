@@ -52,15 +52,17 @@ class CloudflareR2Service {
    * Upload an image (File, Blob, or base64 Data URL) to Cloudflare R2 via authenticated server proxy
    * @param {File|Blob|string} fileOrDataUrl Image file or Base64 string
    * @param {string} originalFileName Original filename
-   * @param {'dishes'|'categories'} folder Subfolder/prefix
+   * @param {'dishes'|'categories'|'corners'} folder Subfolder/prefix
    */
   async uploadImage(fileOrDataUrl, originalFileName = 'dish_image.jpg', folder = 'dishes') {
     let arrayBuffer;
     let mimeType = 'image/jpeg';
     let fileName = originalFileName;
-    const isCategory = folder === 'categories' || originalFileName.toLowerCase().startsWith('category_');
-    const folderName = isCategory ? 'categories' : 'dishes';
-    const filePrefix = isCategory ? 'category_' : 'dish_';
+    const lowerOrig = String(originalFileName || '').toLowerCase();
+    const isCorner = folder === 'corners' || lowerOrig.startsWith('corner_') || lowerOrig.startsWith('main_corner_');
+    const isCategory = !isCorner && (folder === 'categories' || lowerOrig.startsWith('category_'));
+    const folderName = isCorner ? 'corners' : (isCategory ? 'categories' : 'dishes');
+    const filePrefix = isCorner ? 'corner_' : (isCategory ? 'category_' : 'dish_');
 
     if (typeof fileOrDataUrl === 'string') {
       const arr = fileOrDataUrl.split(',');

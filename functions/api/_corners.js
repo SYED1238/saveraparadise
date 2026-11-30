@@ -819,8 +819,25 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
   let totalOwnerMarkupAllTime = 0;
   let totalOutsideCornerShareAllTime = 0;
 
+  const payoutsById = new Map();
+  const alreadyChargedFeeDays = new Map();
+  for (const p of (payouts || [])) {
+    if (!p || !p.corner_id) continue;
+    const cid = String(p.corner_id).trim().toLowerCase();
+    if (p.id) payoutsById.set(String(p.id), p);
+    const feeAmt = Number(p.software_fee ?? p.softwareFee ?? 0) || 0;
+    if (feeAmt > 0) {
+      if (!alreadyChargedFeeDays.has(cid)) alreadyChargedFeeDays.set(cid, new Set());
+      const paidRefMs = p.period_end ? Number(p.period_end) : (p.paid_at ? Date.parse(p.paid_at) : NaN);
+      if (Number.isFinite(paidRefMs) && paidRefMs > 0) {
+        alreadyChargedFeeDays.get(cid).add(getOperationalDayKey(paidRefMs));
+      }
+    }
+  }
+
   const perCornerStats = new Map();
   for (const c of normalizedCorners) {
+    const dailyRate = Math.max(0, Number(c.defaultSoftwareFee) || 0);
     perCornerStats.set(c.id, {
       corner: c,
       deliveredOrderCount: 0,
@@ -831,7 +848,14 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
       unsettledCouponDeduction: 0,
       unsettledNetCornerShare: 0,
       unsettledOwnerMarkup: 0,
-      defaultSoftwareFee: c.defaultSoftwareFee || 0,
+      dailySoftwareFeeRate: dailyRate,
+      defaultSoftwareFee: dailyRate,
+      calculatedDailySoftwareFee: 0,
+      unsettledDayCount: 0,
+      unsettledDays: [],
+      chargeableSoftwareFeeDayCount: 0,
+      chargeableSoftwareFeeDays: [],
+      unsettledDayKeys: new Set(),
       unsettledNetPayable: 0,
       totalSalesAllTime: 0,
       totalItemsAllTime: 0,
@@ -900,7 +924,14 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
           unsettledCouponDeduction: 0,
           unsettledNetCornerShare: 0,
           unsettledOwnerMarkup: 0,
+          dailySoftwareFeeRate: 0,
           defaultSoftwareFee: 0,
+          calculatedDailySoftwareFee: 0,
+          unsettledDayCount: 0,
+          unsettledDays: [],
+          chargeableSoftwareFeeDayCount: 0,
+          chargeableSoftwareFeeDays: [],
+          unsettledDayKeys: new Set(),
           unsettledNetPayable: 0,
           totalSalesAllTime: 0,
           totalItemsAllTime: 0,
@@ -946,7 +977,14 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
       totalOutsideCornerShareAllTime += netCorner;
       totalOwnerMarkupAllTime += netOwner;
 
-      if (!settledMap[cid]) {
+      const rawOrderTs = Number(order.created_at ?? order.createdAt);
+      const orderMs = (Number.isFinite(rawOrderTs) && rawOrderTs > 0)
+        ? rawOrderTs
+        : (order.created_at ? Date.parse(order.created_at) : Date.now());
+      const orderOpDay = getOperationalDayKey(Number.isFinite(orderMs) ? orderMs : Date.now());
+
+      const settledPayoutId = settledMap[cid];
+      if (!settledPayoutId) {
         st.unsettledOrderIds.push(order.id);
         st.unsettledOrderCount += 1;
         st.unsettledItemCount += itemQty;
@@ -954,6 +992,13 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
         st.unsettledCouponDeduction += cornerDed;
         st.unsettledNetCornerShare += netCorner;
         st.unsettledOwnerMarkup += netOwner;
+        st.unsettledDayKeys.add(orderOpDay);
+      } else {
+        const linkedPayout = payoutsById.get(String(settledPayoutId));
+        if (linkedPayout && (Number(linkedPayout.software_fee ?? linkedPayout.softwareFee ?? 0) || 0) > 0) {
+          if (!alreadyChargedFeeDays.has(cid)) alreadyChargedFeeDays.set(cid, new Set());
+          alreadyChargedFeeDays.get(cid).add(orderOpDay);
+        }
       }
     }
   }
@@ -969,8 +1014,27 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
   }
 
   for (const st of perCornerStats.values()) {
+    const dayList = Array.from(st.unsettledDayKeys || []).sort();
+    const chargedDays = alreadyChargedFeeDays.get(st.corner.id) || new Set();
+    const chargeableDays = dayList.filter(d => !chargedDays.has(d));
+    const dailyRate = Math.max(0, Number(st.dailySoftwareFeeRate ?? st.defaultSoftwareFee ?? st.corner?.defaultSoftwareFee) || 0);
+    st.unsettledDays = dayList;
+    st.unsettledDayCount = dayList.length;
+    st.chargeableSoftwareFeeDays = chargeableDays;
+    st.chargeableSoftwareFeeDayCount = chargeableDays.length;
+    st.dailySoftwareFeeRate = dailyRate;
+    st.defaultSoftwareFee = dailyRate;
+    st.calculatedDailySoftwareFee = st.unsettledOrderCount > 0
+      ? Math.max(0, Math.round(dailyRate * chargeableDays.length * 100) / 100)
+      : 0;
+    delete st.unsettledDayKeys;
+
+    // Before paying the Corner, deduct daily software fee strictly from Corner's share (never Owner commission)
     if (st.unsettledOrderCount > 0) {
-      st.unsettledNetPayable = Math.max(0, st.unsettledNetCornerShare - (Number(st.defaultSoftwareFee) || 0));
+      st.unsettledNetPayable = Math.max(
+        0,
+        Math.round((st.unsettledNetCornerShare - st.calculatedDailySoftwareFee) * 100) / 100
+      );
     } else {
       st.unsettledNetPayable = 0;
     }

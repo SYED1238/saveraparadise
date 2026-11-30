@@ -150,7 +150,7 @@ export default async function handler(req, res) {
 
   // 3. Sanitize key to prevent directory traversal
   const rawKey = String(req.headers['x-key'] || `dishes/dish_${Date.now()}.jpg`).trim();
-  const folder = rawKey.startsWith('categories/') ? 'categories' : 'dishes';
+  const folder = rawKey.startsWith('corners/') ? 'corners' : (rawKey.startsWith('categories/') ? 'categories' : 'dishes');
   const sanitizedFilename = rawKey.split('/').pop().replace(/[^a-zA-Z0-9._-]/g, '_');
   const key = `${folder}/${sanitizedFilename || `${folder}_${Date.now()}.jpg`}`;
 

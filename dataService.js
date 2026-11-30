@@ -247,7 +247,8 @@ export const DEFAULT_SETTINGS = {
   // Corners Multi-Counter Controls
   multiCornerPickupMode: 'bring_to_savera',
   cornersCouponsMasterEnabled: true,
-  cornersDynamicPricingMasterEnabled: true
+  cornersDynamicPricingMasterEnabled: true,
+  mainCornerImage: '/savera-logo.png'
 };
 
 // ========================================================
@@ -2356,17 +2357,25 @@ export function sanitizeDishImageUrl(url) {
     return trimmed;
   }
 
-  // 1. Direct R2 presigned URLs or S3 URLs with dishes/
-  if ((trimmed.includes('r2.cloudflarestorage.com') || trimmed.includes('X-Amz-Expires') || trimmed.includes('X-Amz-Signature')) && trimmed.includes('dishes/')) {
-    const match = trimmed.match(/dishes\/([^?&#]+)/);
-    if (match && match[1]) {
-      return `/api/r2-image?key=dishes/${decodeURIComponent(match[1])}`;
+  // 1. Direct R2 presigned URLs or S3 URLs with dishes/, categories/, or corners/
+  if (trimmed.includes('r2.cloudflarestorage.com') || trimmed.includes('X-Amz-Expires') || trimmed.includes('X-Amz-Signature')) {
+    const match = trimmed.match(/(?:^|\/)(dishes|categories|corners)\/([^?&#]+)/);
+    if (match && match[1] && match[2]) {
+      const folder = match[1];
+      const keyName = decodeURIComponent(match[2]);
+      if (folder === 'dishes') {
+        return `/api/r2-image?key=dishes/${keyName}`;
+      }
+      return `/api/r2-image?key=${encodeURIComponent(`${folder}/${keyName}`)}`;
     }
   }
 
-  // 2. Relative keys (e.g. "dishes/chicken_biryani_xyz.jpg")
+  // 2. Relative keys (e.g. "dishes/chicken_biryani_xyz.jpg", "corners/corner_123.jpg")
   if (trimmed.startsWith('dishes/')) {
     return `/api/r2-image?key=${trimmed}`;
+  }
+  if (trimmed.startsWith('corners/') || trimmed.startsWith('categories/')) {
+    return `/api/r2-image?key=${encodeURIComponent(trimmed)}`;
   }
 
   return trimmed;
@@ -2382,15 +2391,15 @@ export function sanitizeCategoryImageUrl(url) {
   if (!trimmed) return '';
 
   // 1. Direct R2 presigned URLs: convert to permanent proxy endpoint
-  if (trimmed.includes('r2.cloudflarestorage.com')) {
-    const match = trimmed.match(/(categories|dishes)\/([^?&#]+)/);
+  if (trimmed.includes('r2.cloudflarestorage.com') || trimmed.includes('X-Amz-Expires') || trimmed.includes('X-Amz-Signature')) {
+    const match = trimmed.match(/(?:^|\/)(categories|dishes|corners)\/([^?&#]+)/);
     if (match && match[1] && match[2]) {
       return `/api/r2-image?key=${encodeURIComponent(`${match[1]}/${decodeURIComponent(match[2])}`)}`;
     }
   }
 
   // 2. Relative keys
-  if (trimmed.startsWith('categories/') || trimmed.startsWith('dishes/')) {
+  if (trimmed.startsWith('categories/') || trimmed.startsWith('dishes/') || trimmed.startsWith('corners/')) {
     return `/api/r2-image?key=${encodeURIComponent(trimmed)}`;
   }
 
@@ -2399,6 +2408,25 @@ export function sanitizeCategoryImageUrl(url) {
     return `/api/r2-image?key=${encodeURIComponent(`categories/${trimmed}`)}`;
   }
 
+  return trimmed;
+}
+
+export function sanitizeCornerImageUrl(url, fallback = '/savera-logo.png') {
+  if (!url || typeof url !== 'string') return fallback;
+  const trimmed = url.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.includes('r2.cloudflarestorage.com') || trimmed.includes('X-Amz-Expires') || trimmed.includes('X-Amz-Signature')) {
+    const match = trimmed.match(/(?:^|\/)(corners|categories|dishes)\/([^?&#]+)/);
+    if (match && match[1] && match[2]) {
+      return `/api/r2-image?key=${encodeURIComponent(`${match[1]}/${decodeURIComponent(match[2])}`)}`;
+    }
+  }
+  if (trimmed.startsWith('corners/') || trimmed.startsWith('categories/') || trimmed.startsWith('dishes/')) {
+    return `/api/r2-image?key=${encodeURIComponent(trimmed)}`;
+  }
+  if (trimmed.startsWith('corner_') || trimmed.startsWith('main_corner_')) {
+    return `/api/r2-image?key=${encodeURIComponent(`corners/${trimmed}`)}`;
+  }
   return trimmed;
 }
 
@@ -11705,6 +11733,16 @@ class QuickBiteDataService {
   // ========================================================
   // PERSONAL & OUTSIDE CORNERS HELPERS & API WRAPPERS
   // ========================================================
+  sanitizeCornerImageUrl(url, fallback = '/savera-logo.png') {
+    return sanitizeCornerImageUrl(url, fallback);
+  }
+
+  getMainCornerImage() {
+    const s = typeof this.getSettings === 'function' ? this.getSettings() : {};
+    const raw = this.mainCornerImageCache || s?.mainCornerImage || DEFAULT_SETTINGS.mainCornerImage || '/savera-logo.png';
+    return sanitizeCornerImageUrl(raw, '/savera-logo.png');
+  }
+
   async fetchPublicCorners(force = false) {
     if (typeof window === 'undefined') return this.getCorners();
     if (!force && this._lastCornersFetchAt && (Date.now() - this._lastCornersFetchAt < 60000) && Array.isArray(this.cornersCache)) {
@@ -11715,6 +11753,16 @@ class QuickBiteDataService {
       const res = await fetch(url, { cache: force ? 'no-store' : 'default' });
       if (!res.ok) return this.getCorners();
       const data = await res.json().catch(() => null);
+      if (data && typeof data.mainCornerImage === 'string' && data.mainCornerImage.trim()) {
+        this.mainCornerImageCache = sanitizeCornerImageUrl(data.mainCornerImage, '/savera-logo.png');
+        try {
+          const cur = this.getSettings();
+          if (cur && cur.mainCornerImage !== this.mainCornerImageCache) {
+            cur.mainCornerImage = this.mainCornerImageCache;
+            localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(cur));
+          }
+        } catch {}
+      }
       if (data && Array.isArray(data.corners)) {
         this._lastCornersFetchAt = Date.now();
         return this.saveCornersCache(data.corners);
@@ -11836,10 +11884,10 @@ class QuickBiteDataService {
     return await this._adminStoreAction('list_corner_payouts');
   }
 
-  async markCornerPaid({ cornerId, softwareFee = 0, payoutRef = '', note = '' } = {}) {
+  async markCornerPaid({ cornerId, softwareFee, payoutRef = '', note = '' } = {}) {
     return await this._adminStoreAction('mark_corner_paid', {
       cornerId,
-      softwareFee,
+      ...(softwareFee !== undefined && softwareFee !== null ? { softwareFee } : {}),
       payoutRef,
       note
     });

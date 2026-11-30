@@ -128,7 +128,16 @@ function renderCornerHeader() {
   const lockedBanner = document.getElementById('corner-locked-banner');
 
   const corner = currentCorner || {};
-  if (emojiEl) emojiEl.textContent = corner.emoji || '🧁';
+  if (emojiEl) {
+    const cornerImgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(corner.image, '')
+      : String(corner.image || '').trim();
+    if (cornerImgUrl) {
+      emojiEl.innerHTML = `<img src="${escapeHtml(cornerImgUrl)}" alt="${escapeHtml(corner.name || 'Corner')}" class="corner-brand-img" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='inline';" /><span style="display:none;">${escapeHtml(corner.emoji || '🧁')}</span>`;
+    } else {
+      emojiEl.textContent = corner.emoji || '🧁';
+    }
+  }
   if (nameEl) nameEl.textContent = corner.name || 'Corner Partner';
   if (subEl) {
     const dayStr = corner.operationalDayKey ? ` • Day ${corner.operationalDayKey}` : '';

@@ -84,7 +84,7 @@ export async function onRequest(context) {
   }
 
   const rawKey = String(request.headers.get('x-key') || `dishes/dish_${Date.now()}.jpg`).trim();
-  const folder = rawKey.startsWith('categories/') ? 'categories' : 'dishes';
+  const folder = rawKey.startsWith('corners/') ? 'corners' : (rawKey.startsWith('categories/') ? 'categories' : 'dishes');
   const sanitizedFilename = rawKey.split('/').pop().replace(/[^a-zA-Z0-9._-]/g, '_');
   const key = `${folder}/${sanitizedFilename || `${folder}_${Date.now()}.jpg`}`;
 

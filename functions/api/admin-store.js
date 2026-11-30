@@ -33,10 +33,12 @@ import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
 
 const PUBLIC_CORNERS_CACHE_TTL_MS = 60000;
 let publicCornersCache = null;
+let publicCornersMainImageCache = '/savera-logo.png';
 let publicCornersCachedAt = 0;
 
 export function invalidatePublicCornersCache() {
   publicCornersCache = null;
+  publicCornersMainImageCache = '/savera-logo.png';
   publicCornersCachedAt = 0;
 }
 
@@ -347,7 +349,12 @@ export async function onRequest(context) {
       headers['Cache-Control'] = 'public, max-age=15, s-maxage=60, stale-while-revalidate=120';
 
       if (!bypassCache && publicCornersCache && (Date.now() - publicCornersCachedAt) < PUBLIC_CORNERS_CACHE_TTL_MS) {
-        return jsonResponse({ success: true, corners: publicCornersCache, cached: true }, 200, headers);
+        return jsonResponse({
+          success: true,
+          corners: publicCornersCache,
+          mainCornerImage: publicCornersMainImageCache || '/savera-logo.png',
+          cached: true
+        }, 200, headers);
       }
 
       if (!bypassCache && typeof caches !== 'undefined' && caches.default) {
@@ -357,8 +364,14 @@ export async function onRequest(context) {
             const edgeBody = await edgeHit.json().catch(() => null);
             if (edgeBody && Array.isArray(edgeBody.corners)) {
               publicCornersCache = edgeBody.corners;
+              publicCornersMainImageCache = String(edgeBody.mainCornerImage || '/savera-logo.png');
               publicCornersCachedAt = Date.now();
-              return jsonResponse({ success: true, corners: edgeBody.corners, cached: true }, 200, headers);
+              return jsonResponse({
+                success: true,
+                corners: edgeBody.corners,
+                mainCornerImage: publicCornersMainImageCache,
+                cached: true
+              }, 200, headers);
             }
           }
         } catch {}
@@ -368,30 +381,42 @@ export async function onRequest(context) {
       const serviceKey = env?.SUPABASE_SERVICE_ROLE_KEY || env?.SUPABASE_SERVICE_KEY;
       if (!supabaseUrl || !serviceKey) {
         const sim = Array.isArray(globalThis.__TEST_CORNERS__) ? globalThis.__TEST_CORNERS__.map(toStorefrontCorner).filter(Boolean) : [];
-        return jsonResponse({ success: true, corners: sim }, 200, headers);
+        return jsonResponse({
+          success: true,
+          corners: sim,
+          mainCornerImage: String(globalThis.__TEST_MAIN_CORNER_IMAGE__ || '/savera-logo.png')
+        }, 200, headers);
       }
       try {
         const { createClient } = await import('@supabase/supabase-js');
         const sb = createClient(supabaseUrl, serviceKey);
-        const { data, error } = await sb
-          .from('corners')
-          .select('*')
-          .order('sort_order', { ascending: true })
-          .order('created_at', { ascending: true });
+        const [cornersRes, cfgRes] = await Promise.all([
+          sb.from('corners')
+            .select('*')
+            .order('sort_order', { ascending: true })
+            .order('created_at', { ascending: true }),
+          sb.from('store_settings')
+            .select('settings')
+            .eq('id', 'restaurant_config')
+            .maybeSingle()
+        ]);
+        const { data, error } = cornersRes;
         if (error) {
           if (error.code === '42P01' || String(error.message || '').includes('does not exist')) {
-            return jsonResponse({ success: true, corners: [] }, 200, headers);
+            return jsonResponse({ success: true, corners: [], mainCornerImage: '/savera-logo.png' }, 200, headers);
           }
           throw error;
         }
         const safeCorners = (data || []).map(toStorefrontCorner).filter(Boolean);
+        const mainCornerImage = String(cfgRes?.data?.settings?.mainCornerImage || '').trim() || '/savera-logo.png';
         publicCornersCache = safeCorners;
+        publicCornersMainImageCache = mainCornerImage;
         publicCornersCachedAt = Date.now();
-        const payload = { success: true, corners: safeCorners };
+        const payload = { success: true, corners: safeCorners, mainCornerImage };
         await putPublicCornersEdgeCache(request, context, payload);
         return jsonResponse(payload, 200, headers);
       } catch (err) {
-        return jsonResponse({ success: true, corners: [] }, 200, headers);
+        return jsonResponse({ success: true, corners: [], mainCornerImage: '/savera-logo.png' }, 200, headers);
       }
     }
 
@@ -774,18 +799,18 @@ export async function onRequest(context) {
         }, 200, Object.fromEntries(corsHeaders.entries()));
       }
       if (action === 'list_corner_payouts') {
+        const simPayouts = Array.isArray(body.simulatePayouts) ? body.simulatePayouts : [];
         const ledger = computeCornerUnsettledAndLedger(
           Array.isArray(body.simulateOrders) ? body.simulateOrders : [],
           Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
           Array.isArray(body.simulatePricing) ? body.simulatePricing : [],
-          Array.isArray(body.simulatePayouts) ? body.simulatePayouts : []
+          simPayouts
         );
-        return jsonResponse({ success: true, ...ledger }, 200, Object.fromEntries(corsHeaders.entries()));
+        return jsonResponse({ success: true, ...ledger, payouts: simPayouts }, 200, Object.fromEntries(corsHeaders.entries()));
       }
       if (action === 'mark_corner_paid') {
         const cleanCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
         if (!cleanCid) return jsonResponse({ error: 'cornerId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
-        const softwareFee = Math.max(0, Math.round(Number(body.softwareFee ?? body.software_fee ?? 0) || 0));
         const ledger = computeCornerUnsettledAndLedger(
           Array.isArray(body.simulateOrders) ? body.simulateOrders : [],
           Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
@@ -796,6 +821,10 @@ export async function onRequest(context) {
         if (!st || st.unsettledOrderCount === 0) {
           return jsonResponse({ error: 'No unsettled delivered orders for this corner' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
+        const rawFee = body.softwareFee ?? body.software_fee;
+        const softwareFee = (rawFee !== undefined && rawFee !== null && rawFee !== '')
+          ? Math.max(0, Math.round(Number(rawFee) || 0))
+          : Math.max(0, Math.round(Number(st.calculatedDailySoftwareFee ?? st.defaultSoftwareFee ?? 0) || 0));
         const netPaid = Math.max(0, st.unsettledNetCornerShare - softwareFee);
         const payout = {
           id: `cpay_${cleanCid}_${Date.now()}`,
@@ -1211,6 +1240,7 @@ export async function onRequest(context) {
         await purgeKitchenPollEdgeCache(request, context);
         await purgeKitchenStoreSettingsEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
+        await purgePublicCornersEdgeCache(request, context);
         return jsonResponse({ success: true, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -1645,13 +1675,13 @@ export async function onRequest(context) {
         if (cErr) throw cErr;
         if (oErr) throw oErr;
         const ledger = computeCornerUnsettledAndLedger(ordersRows || [], cornersRows || [], pricingRows || [], payoutsRows || []);
-        return jsonResponse({ success: true, ...ledger }, 200, Object.fromEntries(corsHeaders.entries()));
+        return jsonResponse({ success: true, ...ledger, payouts: payoutsRows || [] }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'mark_corner_paid': {
         const cleanCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
         if (!cleanCid) return jsonResponse({ error: 'cornerId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
-        const softwareFee = Math.max(0, Math.round(Number(body.softwareFee ?? body.software_fee ?? 0) || 0));
+        const rawFee = body.softwareFee ?? body.software_fee;
 
         const [{ data: cornersRows, error: cErr }, { data: pricingRows }, { data: payoutsRows }, { data: ordersRows, error: oErr }] = await Promise.all([
           sb.from('corners').select('*'),
@@ -1667,6 +1697,10 @@ export async function onRequest(context) {
         if (!st || st.unsettledOrderCount === 0) {
           return jsonResponse({ error: 'No unsettled delivered orders to mark paid for this corner' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
+
+        const softwareFee = (rawFee !== undefined && rawFee !== null && rawFee !== '')
+          ? Math.max(0, Math.round(Number(rawFee) || 0))
+          : Math.max(0, Math.round(Number(st.calculatedDailySoftwareFee ?? st.defaultSoftwareFee ?? 0) || 0));
 
         const matchedOrders = (ordersRows || []).filter(o => st.unsettledOrderIds.includes(o.id));
         const createdTimes = matchedOrders.map(o => Number(o.created_at) || 0).filter(Boolean);

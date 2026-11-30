@@ -47,8 +47,8 @@ export async function onRequest(context) {
   }
 
   const cleanKey = rawKey.trim().replace(/^\/+/, '');
-  if ((!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/')) || cleanKey.includes('..')) {
-    return jsonResponse({ error: 'Invalid key: deletion restricted strictly to dishes/ and categories/' }, 400, Object.fromEntries(corsHeaders.entries()));
+  if ((!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/')) || cleanKey.includes('..')) {
+    return jsonResponse({ error: 'Invalid key: deletion restricted strictly to dishes/, categories/, and corners/' }, 400, Object.fromEntries(corsHeaders.entries()));
   }
 
   const r2Cfg = getR2Config(env);

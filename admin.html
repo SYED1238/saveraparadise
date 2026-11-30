@@ -1502,6 +1502,31 @@
         </button>
       </div>
 
+      <!-- Savera Main Outlet Storefront Cover Image (R2) -->
+      <div class="admin-card-section" id="admin-main-corner-img-card" style="margin-bottom:16px; padding:14px 18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div style="width:56px; height:56px; border-radius:50%; overflow:hidden; border:2.5px solid #EA580C; background:#FFF7ED; flex-shrink:0;">
+              <img id="admin-main-corner-img-preview" src="/savera-logo.png" alt="Savera Main Storefront" style="width:100%; height:100%; object-fit:cover;">
+            </div>
+            <div>
+              <h3 style="margin:0 0 3px 0; font-size:0.96rem;">Savera Main Kitchen Cover Image (R2)</h3>
+              <p style="margin:0; font-size:0.8rem; color:var(--admin-text-muted);">Shown as the Savera Main image circle on Customer Storefront next to active Corners (not an emoji).</p>
+              <div id="admin-main-corner-upload-status" style="display:none; font-size:0.75rem; color:#EA580C; margin-top:4px; align-items:center; gap:6px;">
+                <i class="fa-solid fa-circle-notch fa-spin"></i> <span>Uploading Savera Main image to R2...</span>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <label for="admin-main-corner-file-upload" class="btn btn-brand-primary" style="margin:0; padding:8px 14px; cursor:pointer; display:inline-flex; align-items:center; gap:6px;">
+              <i class="fa-solid fa-cloud-arrow-up"></i> Upload to R2
+            </label>
+            <input type="file" id="admin-main-corner-file-upload" accept="image/*" style="display:none;">
+            <button type="button" class="btn btn-secondary" id="btn-reset-main-corner-img" style="padding:8px 12px;">Reset Logo</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Global Multi-Corner Dispatch Settings -->
       <div class="admin-card-section" style="margin-bottom:20px; padding:16px 18px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
@@ -2222,21 +2247,34 @@
             <input type="text" id="corner-name-input" placeholder="e.g. Fast Food Corner or Ice Cream Freezer" required maxlength="80">
           </div>
           <div class="form-group">
-            <label for="corner-emoji-input">Emoji Icon</label>
-            <input type="text" id="corner-emoji-input" value="🏪" maxlength="6">
-          </div>
-        </div>
-
-        <div class="form-row-2">
-          <div class="form-group">
-            <label for="corner-image-input">Cover Image URL (Optional)</label>
-            <input type="text" id="corner-image-input" placeholder="/images/hero-bg.png or https://...">
-          </div>
-          <div class="form-group">
             <label for="corner-sort-order-input">Display Order #</label>
             <input type="number" id="corner-sort-order-input" min="0" max="999" value="1">
           </div>
         </div>
+
+        <div class="form-group cat-image-group" style="margin-bottom:14px;">
+          <label for="corner-image-input">Corner Outlet Photo (Uploaded to R2 · Shown on Customer Storefront)</label>
+          <div class="cat-image-preview-and-controls" style="display:flex; gap:14px; align-items:center; margin-top:6px;">
+            <div style="width:68px; height:68px; min-width:68px; border-radius:50%; overflow:hidden; border:2.5px solid #EA580C; background:#FFF7ED; display:flex; align-items:center; justify-content:center; box-shadow:0 4px 10px rgba(0,0,0,0.08);">
+              <img id="corner-image-preview" src="/savera-logo.png" alt="Corner Preview" style="width:100%; height:100%; object-fit:cover;">
+            </div>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="text" id="corner-image-input" placeholder="Upload photo or paste R2 image URL" style="flex:1; min-width:150px;">
+                <label for="corner-file-upload" class="btn btn-secondary" style="margin:0; padding:8px 14px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; font-size:0.85rem; white-space:nowrap;">
+                  <i class="fa-solid fa-cloud-arrow-up"></i> Upload R2
+                </label>
+                <input type="file" id="corner-file-upload" accept="image/*" style="display:none;">
+                <button type="button" class="btn btn-modal-cancel" id="btn-clear-corner-img" style="padding:8px 10px;" title="Clear image">✕</button>
+              </div>
+              <div id="corner-upload-status" style="display:none; font-size:0.75rem; color:#EA580C; margin-top:4px; align-items:center; gap:6px;">
+                <i class="fa-solid fa-circle-notch fa-spin"></i> <span>Uploading corner photo...</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <input type="hidden" id="corner-emoji-input" value="🏪">
 
         <!-- Hard Kitchen Lock Switch -->
         <div class="modal-combo-feature-row" style="margin-bottom:14px;">
@@ -2272,24 +2310,58 @@
               <input type="password" inputmode="numeric" id="corner-pin-input" maxlength="6" placeholder="e.g. 5151 (blank preserves existing)">
             </div>
             <div class="form-group">
-              <label for="corner-software-fee-input">💻 Default Software Fee Deduction (₹)</label>
+              <label for="corner-software-fee-input">💻 Daily Software Fee (₹ / Day)</label>
               <input type="number" id="corner-software-fee-input" min="0" step="1" value="0">
+              <small style="display:block; margin-top:4px; font-size:0.72rem; color:#64748B;">Deducted daily from Corner share before payout (never from Owner commission).</small>
             </div>
           </div>
 
-          <!-- Interactive Corner Map Picker -->
+          <!-- Interactive Customer-Style GMaps / Ola Maps Picker -->
           <div class="form-group corner-map-picker-box">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-              <label style="margin:0;">📍 Exact Corner GPS Location (Tap / Drag Pin on Map)</label>
+              <label style="margin:0;">📍 Exact Corner GPS Location (Search, Tap, or Drag Pin)</label>
               <span class="corner-distance-badge" id="corner-distance-badge">📍 At Savera Main</span>
             </div>
-            <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-              <input type="text" id="corner-map-search-input" placeholder="Search landmark or street near Ramanagara..." style="flex:1; min-width:180px;">
-              <button type="button" class="btn btn-secondary" id="btn-corner-map-search" style="padding:8px 12px;">🔍 Search</button>
-              <button type="button" class="btn btn-secondary" id="btn-corner-map-anchor" style="padding:8px 12px;">🏠 Center on Savera</button>
+            <div class="corner-gmaps-search-wrap" style="position:relative; margin-bottom:8px;">
+              <div style="display:flex; gap:8px;">
+                <input type="text" id="corner-map-search-input" placeholder="Search street, landmark, or area..." autocomplete="off" style="flex:1;">
+                <button type="button" class="btn btn-secondary" id="btn-corner-map-search" style="padding:8px 12px; white-space:nowrap;">
+                  <i class="fa-solid fa-magnifying-glass"></i> Search
+                </button>
+              </div>
+              <div id="corner-map-search-results" class="corner-map-search-results" style="display:none;"></div>
             </div>
-            <div id="corner-map-search-results" class="corner-map-search-results" style="display:none;"></div>
-            <div id="corner-leaflet-map" style="width:100%; height:220px; border-radius:12px; border:1px solid var(--admin-border); overflow:hidden; margin-bottom:8px; z-index:1;"></div>
+
+            <div class="corner-gmaps-viewport">
+              <div id="corner-leaflet-map" style="width:100%; height:270px; z-index:1;"></div>
+
+              <!-- Customer-portal style Street / Satellite switch -->
+              <div class="corner-map-layer-switch" id="corner-map-layer-switch">
+                <button type="button" class="corner-layer-btn active" id="btn-corner-layer-street" data-layer="street">
+                  <i class="fa-solid fa-map"></i> Street
+                </button>
+                <button type="button" class="corner-layer-btn" id="btn-corner-layer-sat" data-layer="satellite">
+                  <i class="fa-solid fa-satellite"></i> Satellite
+                </button>
+              </div>
+
+              <!-- Floating GPS & Savera Anchor controls -->
+              <div class="corner-map-floating-btns">
+                <button type="button" class="corner-floating-gps-btn" id="btn-corner-detect-gps">
+                  <i class="fa-solid fa-location-crosshairs"></i>
+                  <span id="btn-corner-detect-gps-text">Current location</span>
+                </button>
+                <button type="button" class="corner-floating-gps-btn is-anchor" id="btn-corner-map-anchor" title="Center on Savera Paradise Main">
+                  <i class="fa-solid fa-store"></i> Savera Main
+                </button>
+              </div>
+            </div>
+
+            <div class="corner-map-preview-strip" id="corner-map-preview-strip">
+              <i class="fa-solid fa-location-dot" style="color:#EA580C;"></i>
+              <span id="corner-map-live-address-preview">Drag pin or search a landmark to detect address</span>
+            </div>
+
             <div class="form-row-2">
               <div class="form-group" style="margin:0;">
                 <label for="corner-lat-input" style="font-size:0.78rem;">Latitude</label>

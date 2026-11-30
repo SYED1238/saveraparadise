@@ -5579,7 +5579,12 @@ export async function renderOwnerCornersView(forceFetch = true) {
   const ledgerCorners = Array.isArray(ledger.corners) ? ledger.corners : [];
   const allCorners = typeof dataService.getCorners === 'function' ? (dataService.getCorners() || []) : [];
   const outsideCorners = allCorners.filter(c => c.cornerType !== 'personal');
-  const payouts = Array.isArray(ledger.payouts) ? ledger.payouts : [];
+  const cornerNameById = new Map(allCorners.map(c => [String(c.id), c.name || c.id]));
+
+  const flattenedHistory = ledgerCorners.flatMap(lc => Array.isArray(lc.payoutHistory) ? lc.payoutHistory : []);
+  const rawPayouts = Array.isArray(ledger.payouts) && ledger.payouts.length > 0 ? ledger.payouts : flattenedHistory;
+  const payouts = [...rawPayouts].sort((a, b) => Date.parse(b.paid_at || b.paidAt || 0) - Date.parse(a.paid_at || a.paidAt || 0));
+
   const pricingRows = Array.isArray(ledger.pricing)
     ? ledger.pricing
     : (typeof dataService.getCornerPricing === 'function' ? dataService.getCornerPricing() : []);
@@ -5590,18 +5595,26 @@ export async function renderOwnerCornersView(forceFetch = true) {
     if (id) pricingMap.set(id, p);
   });
 
-  // Compute totals across all outside corners
+  // Compute totals across all outside corners (Daily software fee reduces Corner payable, NEVER Owner commission)
   let totalBaseSales = 0;
   let totalMarkup = 0;
   let totalUnsettledDue = 0;
   let unsettledCornerCount = 0;
 
   ledgerCorners.forEach(lc => {
-    totalBaseSales += Number(lc.baseSales ?? lc.unsettledBaseSales ?? 0) || 0;
-    totalMarkup += Number(lc.ownerMarkup ?? lc.unsettledMarkup ?? 0) || 0;
-    const due = Number(lc.netCornerShare ?? lc.unsettledNetShare ?? 0) || 0;
-    totalUnsettledDue += due;
-    if (due > 0) unsettledCornerCount++;
+    const lcCorner = lc?.corner || {};
+    if (lcCorner.cornerType === 'personal') return;
+    const base = Number(lc.unsettledGrossSales ?? lc.baseSales ?? lc.unsettledBaseSales ?? 0) || 0;
+    const markup = Number(lc.unsettledOwnerMarkup ?? lc.ownerMarkup ?? lc.unsettledMarkup ?? 0) || 0;
+    const netCorner = Number(lc.unsettledNetCornerShare ?? lc.netCornerShare ?? lc.unsettledNetShare ?? 0) || 0;
+    const calcFee = Number(lc.calculatedDailySoftwareFee ?? 0) || 0;
+    const netPayable = Number(lc.unsettledNetPayable ?? Math.max(0, netCorner - calcFee)) || 0;
+    totalBaseSales += base;
+    totalMarkup += markup;
+    totalUnsettledDue += netPayable;
+    if ((Number(lc.unsettledOrderCount ?? lc.unsettledCount ?? 0) || 0) > 0 || netPayable > 0) {
+      unsettledCornerCount++;
+    }
   });
 
   if (navBadgeEl) {
@@ -5609,7 +5622,9 @@ export async function renderOwnerCornersView(forceFetch = true) {
     navBadgeEl.style.display = unsettledCornerCount > 0 ? '' : 'none';
   }
   if (mainSalesEl) {
-    const mainRev = Number(mainSummary.totalRevenue ?? mainSummary.mainRevenue ?? 0) || 0;
+    const mainRev = Number(
+      mainSummary.mainKitchenSales ?? mainSummary.totalRevenue ?? mainSummary.mainRevenue ?? 0
+    ) || 0;
     mainSalesEl.textContent = `₹${Math.round(mainRev).toLocaleString('en-IN')}`;
   }
   if (baseSalesEl) baseSalesEl.textContent = `₹${Math.round(totalBaseSales).toLocaleString('en-IN')}`;
@@ -5618,56 +5633,81 @@ export async function renderOwnerCornersView(forceFetch = true) {
 
   // Render Settlement Cards
   if (settleListEl) {
-    if (outsideCorners.length === 0 && ledgerCorners.length === 0) {
+    const outsideLedgerCorners = ledgerCorners.filter(lc => lc?.corner?.cornerType !== 'personal');
+    if (outsideCorners.length === 0 && outsideLedgerCorners.length === 0) {
       settleListEl.innerHTML = `<div style="padding:18px; background:#FFF; border:1px dashed #CBD5E1; border-radius:12px; color:#64748B;">No Outside Corners configured yet. Main Kitchen can add Corners in Admin &rarr; Corners.</div>`;
     } else {
-      const ledgerById = new Map(ledgerCorners.map(lc => [String(lc.cornerId || lc.id), lc]));
-      const cardsSource = outsideCorners.length > 0 ? outsideCorners : ledgerCorners;
+      const ledgerById = new Map(outsideLedgerCorners.map(lc => [String(lc.corner?.id || lc.cornerId || lc.id || ''), lc]));
+      const cardsSource = outsideCorners.length > 0 ? outsideCorners : outsideLedgerCorners;
       settleListEl.innerHTML = cardsSource.map(c => {
-        const cid = String(c.id || c.cornerId || '');
+        const lcCorner = c.corner || {};
+        const cid = String(c.id || c.cornerId || lcCorner.id || '');
         const lc = ledgerById.get(cid) || c;
-        const cornerName = escapeHtml(c.name || lc.cornerName || 'Outside Corner');
-        const cornerEmoji = escapeHtml(c.emoji || '🧁');
+        const resolvedCorner = lc.corner || c;
+        const cornerName = escapeHtml(resolvedCorner.name || lc.cornerName || 'Outside Corner');
+        const mainImgFallback = typeof dataService.getMainCornerImage === 'function' ? dataService.getMainCornerImage() : '/savera-logo.png';
+        const cornerImgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+          ? dataService.sanitizeCornerImageUrl(resolvedCorner.image, mainImgFallback)
+          : (resolvedCorner.image || mainImgFallback);
+
         const unsettledOrders = Number(lc.unsettledOrderCount ?? lc.unsettledCount ?? 0) || 0;
-        const baseSales = Number(lc.baseSales ?? lc.unsettledBaseSales ?? 0) || 0;
-        const ownerMarkup = Number(lc.ownerMarkup ?? lc.unsettledMarkup ?? 0) || 0;
-        const couponDeduct = Number(lc.couponCornerShare ?? lc.couponDeduction ?? 0) || 0;
-        const netShare = Number(lc.netCornerShare ?? lc.unsettledNetShare ?? 0) || 0;
-        const defaultFee = Number(c.softwareFeeDefault ?? c.software_fee_default ?? lc.softwareFeeDefault ?? 0) || 0;
+        const unsettledDays = Number(lc.unsettledDayCount ?? (Array.isArray(lc.unsettledDays) ? lc.unsettledDays.length : (unsettledOrders > 0 ? 1 : 0))) || 0;
+        const chargeableDays = Number(lc.chargeableSoftwareFeeDayCount ?? (unsettledOrders > 0 ? unsettledDays : 0)) || 0;
+        const baseSales = Number(lc.unsettledGrossSales ?? lc.baseSales ?? lc.unsettledBaseSales ?? 0) || 0;
+        const ownerMarkup = Number(lc.unsettledOwnerMarkup ?? lc.ownerMarkup ?? lc.unsettledMarkup ?? 0) || 0;
+        const couponDeduct = Number(lc.unsettledCouponDeduction ?? lc.couponCornerShare ?? lc.couponDeduction ?? 0) || 0;
+        const netShare = Number(lc.unsettledNetCornerShare ?? lc.netCornerShare ?? lc.unsettledNetShare ?? 0) || 0;
+        const dailyRate = Number(
+          lc.dailySoftwareFeeRate ?? lc.defaultSoftwareFee ?? resolvedCorner.defaultSoftwareFee ??
+          c.defaultSoftwareFee ?? c.softwareFeeDefault ?? c.software_fee_default ?? 0
+        ) || 0;
+        const defaultFee = unsettledOrders > 0
+          ? Number(lc.calculatedDailySoftwareFee ?? Math.round(dailyRate * chargeableDays * 100) / 100) || 0
+          : 0;
         const initialFinal = Math.max(0, Math.round((netShare - defaultFee) * 100) / 100);
+        const dayMetaText = unsettledOrders > 0
+          ? `${unsettledOrders} unsettled order${unsettledOrders === 1 ? '' : 's'} &bull; ${chargeableDays} fee day${chargeableDays === 1 ? '' : 's'} due (₹${dailyRate}/day)`
+          : `0 unsettled orders &bull; Daily fee ₹${dailyRate}/day`;
 
         return `
           <article class="owner-corner-settle-card" data-corner-id="${escapeHtml(cid)}">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div>
-                <div style="font-weight:800; font-size:1.05rem;">${cornerEmoji} ${cornerName}</div>
-                <div style="font-size:0.75rem; color:#64748B;">${unsettledOrders} unsettled order${unsettledOrders === 1 ? '' : 's'} &bull; Bearer: ${escapeHtml(String(c.couponBearerMode || 'savera'))}</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+              <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                <img src="${escapeHtml(cornerImgUrl)}" alt="${cornerName}" style="width:40px; height:40px; border-radius:50%; object-fit:cover; border:1.5px solid #FED7AA; flex-shrink:0;" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}">
+                <div style="min-width:0;">
+                  <div style="font-weight:800; font-size:1.02rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${cornerName}</div>
+                  <div style="font-size:0.74rem; color:#64748B;">${dayMetaText}</div>
+                </div>
               </div>
-              <span style="padding:4px 10px; border-radius:9999px; font-size:0.74rem; font-weight:800; background:${c.isEnabledByKitchen === false ? '#FEE2E2' : '#D1FAE5'}; color:${c.isEnabledByKitchen === false ? '#991B1B' : '#065F46'};">
-                ${c.isEnabledByKitchen === false ? 'Kitchen Locked' : 'Active'}
+              <span style="padding:4px 10px; border-radius:9999px; font-size:0.74rem; font-weight:800; flex-shrink:0; background:${resolvedCorner.isEnabledByKitchen === false ? '#FEE2E2' : '#D1FAE5'}; color:${resolvedCorner.isEnabledByKitchen === false ? '#991B1B' : '#065F46'};">
+                ${resolvedCorner.isEnabledByKitchen === false ? 'Kitchen Locked' : 'Active'}
               </span>
             </div>
 
             <div class="owner-corner-math-row"><span>Corner Base Sales</span><strong>₹${baseSales.toFixed(2)}</strong></div>
-            <div class="owner-corner-math-row"><span>Owner Cut / Markup Kept</span><strong style="color:#B45309;">+₹${ownerMarkup.toFixed(2)}</strong></div>
             ${couponDeduct > 0 ? `<div class="owner-corner-math-row"><span>Corner Coupon Share</span><strong style="color:#DC2626;">−₹${couponDeduct.toFixed(2)}</strong></div>` : ''}
             <div class="owner-corner-math-row" style="border-top:1px dashed #E2E8F0; padding-top:6px;">
-              <span>Net Corner Share</span><strong>₹${netShare.toFixed(2)}</strong>
+              <span>Corner Share Before Daily Fee</span><strong>₹${netShare.toFixed(2)}</strong>
             </div>
 
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-              <label style="font-size:0.8rem; font-weight:700; color:#475569;">Software Fee (₹):</label>
+              <label style="font-size:0.78rem; font-weight:700; color:#475569;">Daily Software Fee (₹${dailyRate}/day &times; ${chargeableDays}d, deducted from Corner):</label>
               <input type="number" min="0" step="1" class="owner-cut-input owner-corner-software-fee" value="${defaultFee}" data-net-share="${netShare}" data-cid="${escapeHtml(cid)}">
             </div>
 
             <div class="owner-corner-math-row" style="background:#ECFDF5; padding:8px 10px; border-radius:8px; font-weight:800; color:#065F46;">
-              <span>Final Net Payout</span>
+              <span>Final Net Payout to Corner</span>
               <span class="owner-corner-final-payout" id="corner-final-payout-${escapeHtml(cid)}">₹${initialFinal.toFixed(2)}</span>
+            </div>
+
+            <div class="owner-corner-math-row" style="background:#FFFBEB; padding:6px 10px; border-radius:8px; border:1px solid #FDE68A; font-size:0.78rem;">
+              <span style="color:#92400E; font-weight:700;">Owner Commission / Cut Kept (Untouched)</span>
+              <strong style="color:#B45309;">+₹${ownerMarkup.toFixed(2)}</strong>
             </div>
 
             <div style="display:flex; gap:8px;">
               <input type="text" class="owner-form-input owner-corner-payout-ref" placeholder="UPI / Cash Ref (optional)" style="flex:1; padding:8px 10px; font-size:0.8rem;" data-cid="${escapeHtml(cid)}">
-              <button type="button" class="btn-mark-payout-paid btn-mark-corner-paid" data-cid="${escapeHtml(cid)}" ${netShare <= 0 ? 'disabled style="opacity:0.55;"' : ''}>
+              <button type="button" class="btn-mark-payout-paid btn-mark-corner-paid" data-cid="${escapeHtml(cid)}" ${unsettledOrders <= 0 && netShare <= 0 ? 'disabled style="opacity:0.55;"' : ''}>
                 <i class="fa-solid fa-check-double"></i> Mark Paid
               </button>
             </div>
@@ -5713,7 +5753,7 @@ export async function renderOwnerCornersView(forceFetch = true) {
     const prevSelected = cutSelectEl.value;
     cutSelectEl.innerHTML = outsideCorners.length === 0
       ? '<option value="">No Outside Corners yet</option>'
-      : outsideCorners.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.emoji || '🧁')} ${escapeHtml(c.name)}</option>`).join('');
+      : outsideCorners.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('');
     if (prevSelected && outsideCorners.some(c => c.id === prevSelected)) {
       cutSelectEl.value = prevSelected;
     }
@@ -5781,9 +5821,9 @@ export async function renderOwnerCornersView(forceFetch = true) {
             <tr>
               <th>Date</th>
               <th>Corner</th>
-              <th>Net Share</th>
-              <th>Software Fee</th>
-              <th>Final Net Paid</th>
+              <th>Corner Share</th>
+              <th>Daily Software Fee</th>
+              <th>Net Paid to Corner</th>
               <th>Reference</th>
             </tr>
           </thead>
@@ -5791,13 +5831,15 @@ export async function renderOwnerCornersView(forceFetch = true) {
             ${payouts.slice(0, 30).map(p => {
               const dt = p.paidAt || p.paid_at || p.createdAt || p.created_at;
               const dateStr = dt ? new Date(dt).toLocaleString('en-IN') : '--';
+              const pCid = String(p.cornerId || p.corner_id || '');
+              const pCornerLabel = p.cornerName || p.corner_name || cornerNameById.get(pCid) || pCid;
               return `
                 <tr>
                   <td>${escapeHtml(dateStr)}</td>
-                  <td><strong>${escapeHtml(p.cornerName || p.corner_name || p.cornerId || p.corner_id || '')}</strong></td>
+                  <td><strong>${escapeHtml(pCornerLabel)}</strong></td>
                   <td>₹${Number(p.netCornerShare ?? p.net_corner_share ?? 0).toFixed(2)}</td>
                   <td style="color:#DC2626;">−₹${Number(p.softwareFee ?? p.software_fee ?? 0).toFixed(2)}</td>
-                  <td style="color:#059669; font-weight:800;">₹${Number(p.finalNetPayout ?? p.final_net_payout ?? 0).toFixed(2)}</td>
+                  <td style="color:#059669; font-weight:800;">₹${Number(p.netPaid ?? p.net_paid ?? p.finalNetPayout ?? p.final_net_payout ?? 0).toFixed(2)}</td>
                   <td>${escapeHtml(p.payoutRef || p.payout_ref || 'Manual')}</td>
                 </tr>`;
             }).join('')}

@@ -716,18 +716,99 @@ function initStorefrontApp() {
     return isNowFav;
   }
 
-  let activeStorefrontCornerFilter = 'all';
+  const STOREFRONT_CORNERS_PARKED = true; // Pre-launch: keep Corners completely hidden on Customer Front Store until launch (~15 days)
+  let activeStorefrontCornerFilter = 'home';
 
   function getCornerNavButtons() {
     return {
       bar: document.getElementById('corners-storefront-bar'),
+      banner: document.getElementById('active-corner-banner'),
       capsuleBtn: document.getElementById('nav-btn-corners'),
       drawerBtn: document.getElementById('mobile-nav-corners')
     };
   }
 
+  function formatCornerDistanceLabel(corner) {
+    const cLat = Number(corner?.lat);
+    const cLng = Number(corner?.lng);
+    if (!Number.isFinite(cLat) || !Number.isFinite(cLng) || (cLat === 0 && cLng === 0)) return '';
+    const R = 6371000;
+    const dLat = (cLat - RESTAURANT_COORDINATES.lat) * Math.PI / 180;
+    const dLng = (cLng - RESTAURANT_COORDINATES.lng) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+      Math.cos(RESTAURANT_COORDINATES.lat * Math.PI / 180) * Math.cos(cLat * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+    const meters = Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    if (meters < 15) return 'Inside Savera Main';
+    if (meters < 1000) return `${meters}m from Savera Main`;
+    return `${(meters / 1000).toFixed(1)} km from Savera Main`;
+  }
+
+  function renderActiveCornerBanner(enabledCorners, mainImgUrl) {
+    const { banner } = getCornerNavButtons();
+    if (!banner) return;
+    const selectedCorner = (
+      activeStorefrontCornerFilter &&
+      activeStorefrontCornerFilter !== 'home' &&
+      activeStorefrontCornerFilter !== 'all' &&
+      activeStorefrontCornerFilter !== 'main'
+    ) ? enabledCorners.find(c => c.id === activeStorefrontCornerFilter) : null;
+
+    if (!selectedCorner) {
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+      return;
+    }
+
+    const isPersonal = selectedCorner.cornerType === 'personal';
+    const isOpen = isPersonal || selectedCorner.isOpen !== false;
+    const imgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(selectedCorner.image, mainImgUrl)
+      : (selectedCorner.image || mainImgUrl);
+    const distText = isPersonal ? 'Inside Savera Kitchen' : (formatCornerDistanceLabel(selectedCorner) || 'Partner Outlet');
+    const delivText = selectedCorner.cornerType === 'outside'
+      ? (selectedCorner.cornerOnlyDeliveryMode === 'free'
+        ? 'Free Corner Delivery'
+        : (selectedCorner.cornerOnlyDeliveryMode === 'fixed'
+          ? `₹${Math.round(Number(selectedCorner.cornerOnlyDeliveryFee) || 0)} Delivery`
+          : 'Standard Delivery'))
+      : 'Main Kitchen Menu';
+    const promoBadge = (selectedCorner.promoAllowed && selectedCorner.promoCode)
+      ? `<span class="active-corner-meta-chip is-promo">Promo: ${escapeHtml(selectedCorner.promoCode)}</span>`
+      : '';
+
+    banner.style.display = 'flex';
+    banner.innerHTML = `
+      <div class="active-corner-banner-left">
+        <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(selectedCorner.name || 'Corner')}" class="active-corner-banner-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+        <div class="active-corner-banner-info">
+          <div class="active-corner-title-row">
+            <strong class="active-corner-title">${escapeHtml(selectedCorner.name || 'Food Corner')}</strong>
+            <span class="active-corner-state-badge ${isOpen ? 'is-open' : 'is-closed'}">${isOpen ? 'Open Now' : 'Closed Now'}</span>
+          </div>
+          <div class="active-corner-meta-row">
+            <span class="active-corner-meta-chip">${escapeHtml(distText)}</span>
+            <span class="active-corner-meta-chip">${escapeHtml(delivText)}</span>
+            ${promoBadge}
+          </div>
+        </div>
+      </div>
+      <button type="button" class="active-corner-back-btn" id="btn-corner-back-home">
+        <i class="fa-solid fa-arrow-left"></i> Savera Main
+      </button>
+    `;
+    const backBtn = document.getElementById('btn-corner-back-home');
+    if (backBtn) {
+      backBtn.addEventListener('click', () => {
+        activeStorefrontCornerFilter = 'home';
+        syncCornerNavigationVisibility();
+        const resolvedCat = syncStorefrontCategories();
+        filterDishes(resolvedCat || 'all');
+      });
+    }
+  }
+
   function syncCornerNavigationVisibility() {
-    const { bar, capsuleBtn, drawerBtn } = getCornerNavButtons();
+    const { bar, banner, capsuleBtn, drawerBtn } = getCornerNavButtons();
     const isAnyEnabled = typeof dataService.isAnyCornerEnabledForStorefront === 'function'
       ? dataService.isAnyCornerEnabledForStorefront()
       : false;
@@ -735,15 +816,19 @@ function initStorefrontApp() {
       ? dataService.getKitchenEnabledCorners()
       : [];
 
-    if (!isAnyEnabled || enabledCorners.length === 0) {
+    if (STOREFRONT_CORNERS_PARKED || !isAnyEnabled || enabledCorners.length === 0) {
       if (capsuleBtn) capsuleBtn.style.display = 'none';
       if (drawerBtn) drawerBtn.style.display = 'none';
       if (bar) {
         bar.style.display = 'none';
         bar.innerHTML = '';
       }
-      if (activeStorefrontCornerFilter !== 'all') {
-        activeStorefrontCornerFilter = 'all';
+      if (banner) {
+        banner.style.display = 'none';
+        banner.innerHTML = '';
+      }
+      if (activeStorefrontCornerFilter !== 'home') {
+        activeStorefrontCornerFilter = 'home';
       }
       return false;
     }
@@ -752,41 +837,76 @@ function initStorefrontApp() {
     if (drawerBtn) drawerBtn.style.display = '';
 
     if (
+      activeStorefrontCornerFilter !== 'home' &&
       activeStorefrontCornerFilter !== 'all' &&
       activeStorefrontCornerFilter !== 'main' &&
       !enabledCorners.some(c => c.id === activeStorefrontCornerFilter)
     ) {
-      activeStorefrontCornerFilter = 'all';
+      activeStorefrontCornerFilter = 'home';
     }
+
+    const mainImgUrl = typeof dataService.getMainCornerImage === 'function'
+      ? dataService.getMainCornerImage()
+      : '/savera-logo.png';
+    const allOutletsImgUrl = typeof dataService.getAllCategoryImage === 'function'
+      ? dataService.getAllCategoryImage()
+      : mainImgUrl;
 
     if (bar) {
       bar.style.display = 'flex';
-      const pills = [
-        `<button type="button" class="corner-switch-pill ${activeStorefrontCornerFilter === 'all' ? 'active' : ''}" data-corner-filter="all">🍽️ All Outlets</button>`,
-        `<button type="button" class="corner-switch-pill ${activeStorefrontCornerFilter === 'main' ? 'active' : ''}" data-corner-filter="main">🏪 Savera Main</button>`
+      const tiles = [
+        `
+          <button type="button" class="corner-circle-item ${activeStorefrontCornerFilter === 'home' || activeStorefrontCornerFilter === 'main' ? 'active' : ''}" data-corner-filter="home" title="Savera Main Kitchen & Inside Counters">
+            <div class="corner-circle-wrap">
+              <img src="${escapeHtml(mainImgUrl)}" alt="Savera Main" class="corner-circle-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+              <span class="corner-status-pill is-main">Main</span>
+              <span class="corner-check-badge"><i class="fa-solid fa-check"></i></span>
+            </div>
+            <span class="corner-circle-name">Savera Main</span>
+          </button>
+        `
       ];
       enabledCorners.forEach(corner => {
         const isPersonal = corner.cornerType === 'personal';
         const isOpen = isPersonal || corner.isOpen !== false;
-        const subText = isPersonal ? 'Inside Counter' : (isOpen ? 'Open' : 'Closed');
-        pills.push(`
-          <button type="button" class="corner-switch-pill ${activeStorefrontCornerFilter === corner.id ? 'active' : ''} ${!isOpen ? 'is-closed' : ''}" data-corner-filter="${escapeHtml(corner.id)}">
-            <span>${escapeHtml(corner.emoji || '🧁')} ${escapeHtml(corner.name || 'Corner')}</span>
-            <span class="corner-switch-sub">${escapeHtml(subText)}</span>
+        const subText = isPersonal ? 'Inside' : (isOpen ? 'Open' : 'Closed');
+        const statusClass = isPersonal ? 'is-inside' : (isOpen ? 'is-open' : 'is-closed');
+        const cornerImgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+          ? dataService.sanitizeCornerImageUrl(corner.image, mainImgUrl)
+          : (corner.image || mainImgUrl);
+        tiles.push(`
+          <button type="button" class="corner-circle-item ${activeStorefrontCornerFilter === corner.id ? 'active' : ''} ${!isOpen ? 'is-closed' : ''}" data-corner-filter="${escapeHtml(corner.id)}" title="${escapeHtml(corner.name || 'Corner')}">
+            <div class="corner-circle-wrap">
+              <img src="${escapeHtml(cornerImgUrl)}" alt="${escapeHtml(corner.name || 'Corner')}" class="corner-circle-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+              <span class="corner-status-pill ${statusClass}">${escapeHtml(subText)}</span>
+              <span class="corner-check-badge"><i class="fa-solid fa-check"></i></span>
+            </div>
+            <span class="corner-circle-name">${escapeHtml(corner.name || 'Corner')}</span>
           </button>
         `);
       });
-      bar.innerHTML = pills.join('');
-      bar.querySelectorAll('.corner-switch-pill').forEach(btn => {
+      tiles.push(`
+        <button type="button" class="corner-circle-item ${activeStorefrontCornerFilter === 'all' ? 'active' : ''}" data-corner-filter="all" title="View Savera Main & All Corners">
+          <div class="corner-circle-wrap">
+            <img src="${escapeHtml(allOutletsImgUrl)}" alt="All Outlets" class="corner-circle-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+            <span class="corner-status-pill is-all">${enabledCorners.length + 1}</span>
+            <span class="corner-check-badge"><i class="fa-solid fa-check"></i></span>
+          </div>
+          <span class="corner-circle-name">All Outlets</span>
+        </button>
+      `);
+      bar.innerHTML = tiles.join('');
+      bar.querySelectorAll('.corner-circle-item').forEach(btn => {
         btn.addEventListener('click', () => {
-          activeStorefrontCornerFilter = btn.getAttribute('data-corner-filter') || 'all';
+          activeStorefrontCornerFilter = btn.getAttribute('data-corner-filter') || 'home';
           syncCornerNavigationVisibility();
-          syncStorefrontCategories();
-          const activePill = pillsWrap ? pillsWrap.querySelector('.category-pill.active') : null;
-          filterDishes(activePill ? (activePill.getAttribute('data-filter') || 'all') : 'all');
+          const resolvedFilter = syncStorefrontCategories();
+          filterDishes(resolvedFilter || 'all');
+          try { btn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' }); } catch {}
         });
       });
     }
+    renderActiveCornerBanner(enabledCorners, mainImgUrl);
     return true;
   }
 
@@ -817,21 +937,30 @@ function initStorefrontApp() {
         match = catTokens.includes(normFilter) || cardCat === normFilter;
       }
 
-      if (match && cardCornerId) {
-        const cardCorner = typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cardCornerId) : null;
-        if (cardCorner && cardCorner.isEnabledByKitchen === false) {
-          match = false;
-        }
+      const cardCorner = (cardCornerId && typeof dataService.getCornerById === 'function')
+        ? dataService.getCornerById(cardCornerId)
+        : null;
+      if (match && STOREFRONT_CORNERS_PARKED && cardCornerId) {
+        match = false;
       }
-      if (match && activeStorefrontCornerFilter === 'main') {
+      if (match && cardCorner && cardCorner.isEnabledByKitchen === false) {
+        match = false;
+      }
+      if (match && activeStorefrontCornerFilter === 'home') {
+        if (cardCornerId) {
+          const isPersonalInside = Boolean(cardCorner && cardCorner.cornerType === 'personal' && cardCorner.isEnabledByKitchen !== false);
+          if (!isPersonalInside) match = false;
+        }
+      } else if (match && activeStorefrontCornerFilter === 'main') {
         if (cardCornerId) match = false;
       } else if (match && activeStorefrontCornerFilter !== 'all') {
         if (cardCornerId !== activeStorefrontCornerFilter) match = false;
       }
 
+      const isHomeOrAllView = (activeStorefrontCornerFilter === 'home' || activeStorefrontCornerFilter === 'all');
       if (match) {
         totalMatches++;
-        if (normFilter === 'all' && activeStorefrontCornerFilter === 'all' && !isAllExpanded && visibleIndex >= ALL_PREVIEW_LIMIT) {
+        if (normFilter === 'all' && isHomeOrAllView && !isAllExpanded && visibleIndex >= ALL_PREVIEW_LIMIT) {
           card.style.display = 'none';
           card.classList.add('menu-item-collapsed');
         } else {
@@ -845,7 +974,7 @@ function initStorefrontApp() {
       }
     });
 
-    updateViewMoreUI(normFilter, totalMatches);
+    updateViewMoreUI(isHomeOrAllView ? normFilter : 'corner', totalMatches);
     if (typeof renderRecentlyOrderedSection === 'function') {
       renderRecentlyOrderedSection(normFilter);
     }
@@ -893,17 +1022,32 @@ function initStorefrontApp() {
     `;
 
     const allDishes = (typeof dataService.getDishes === 'function') ? (dataService.getDishes() || []) : [];
+    let matchedActiveSlug = (activeFilter === 'all');
 
     categories.forEach(cat => {
       const catCornerId = String(cat.cornerId || cat.corner_id || '').trim();
-      if (catCornerId) {
-        const corner = typeof dataService.getCornerById === 'function' ? dataService.getCornerById(catCornerId) : null;
-        if (corner && corner.isEnabledByKitchen === false) return;
-      }
-      if (activeStorefrontCornerFilter === 'main' && catCornerId) return;
-      if (activeStorefrontCornerFilter !== 'all' && activeStorefrontCornerFilter !== 'main' && catCornerId !== activeStorefrontCornerFilter) return;
-
       const slug = cat.slug || cat.id.replace(/^cat-/, '');
+      if (STOREFRONT_CORNERS_PARKED && catCornerId) return;
+      const catCorner = (catCornerId && typeof dataService.getCornerById === 'function')
+        ? dataService.getCornerById(catCornerId)
+        : null;
+      if (catCorner && catCorner.isEnabledByKitchen === false) return;
+
+      if (activeStorefrontCornerFilter === 'home') {
+        if (catCornerId && (!catCorner || catCorner.cornerType !== 'personal')) return;
+      } else if (activeStorefrontCornerFilter === 'main') {
+        if (catCornerId) return;
+      } else if (activeStorefrontCornerFilter !== 'all') {
+        const hasCornerDishesInCat = allDishes.some(d => {
+          if (!d) return false;
+          const dCid = String(d.cornerId || d.corner_id || '').trim();
+          if (dCid !== activeStorefrontCornerFilter) return false;
+          const dCatNorm = String(d.category || '').trim().toLowerCase();
+          return dCatNorm === String(slug).toLowerCase() || d.category === cat.id;
+        });
+        if (catCornerId !== activeStorefrontCornerFilter && !hasCornerDishesInCat) return;
+      }
+
       if (isComboCategory(cat)) {
         const comboCatCount = allDishes.filter(d =>
           d && (d.category === slug || d.category === cat.id || (d.categoryName && d.categoryName.toLowerCase().replace(/[^a-z0-9]/g, '-') === slug))
@@ -911,10 +1055,11 @@ function initStorefrontApp() {
         if (comboCatCount === 0) return;
       }
       const isActive = activeFilter === slug;
+      if (isActive) matchedActiveSlug = true;
       const rawImg = (cat.image || '').trim();
       const imgUrl = (typeof dataService.sanitizeCategoryImageUrl === 'function')
         ? dataService.sanitizeCategoryImageUrl(rawImg)
-        : ((rawImg.startsWith('categories/') || rawImg.startsWith('dishes/'))
+        : ((rawImg.startsWith('categories/') || rawImg.startsWith('dishes/') || rawImg.startsWith('corners/'))
           ? `/api/r2-image?key=${encodeURIComponent(rawImg)}`
           : rawImg);
       const emoji = cat.emoji || '🍽️';
@@ -937,12 +1082,17 @@ function initStorefrontApp() {
     });
 
     pillsWrap.innerHTML = html;
+    if (!matchedActiveSlug) {
+      const allBtn = pillsWrap.querySelector('.category-pill[data-filter="all"]');
+      if (allBtn) allBtn.classList.add('active');
+    }
     if (typeof updateStorefrontPlatesRotation === 'function') {
       try { updateStorefrontPlatesRotation(); } catch (_) {}
     }
     if (typeof window.refreshCategoryViewAll === 'function') {
       try { window.refreshCategoryViewAll(); } catch (_) {}
     }
+    return matchedActiveSlug ? activeFilter : 'all';
   }
 
   // ==========================================
@@ -1088,21 +1238,20 @@ function initStorefrontApp() {
   syncStorefrontCategories();
   if (typeof dataService.on === 'function') {
     dataService.on('categories', syncStorefrontCategories);
+    dataService.on('settings', syncCornerNavigationVisibility);
     dataService.on('corners', () => {
       syncCornerNavigationVisibility();
-      syncStorefrontCategories();
+      const resolvedCat = syncStorefrontCategories();
       syncStorefrontCardsWithDataService();
-      const activePill = pillsWrap ? pillsWrap.querySelector('.category-pill.active') : null;
-      filterDishes(activePill ? (activePill.getAttribute('data-filter') || 'all') : 'all');
+      filterDishes(resolvedCat || 'all');
     });
   }
-  if (typeof dataService.fetchPublicCorners === 'function') {
+  if (!STOREFRONT_CORNERS_PARKED && typeof dataService.fetchPublicCorners === 'function') {
     dataService.fetchPublicCorners().then(() => {
       syncCornerNavigationVisibility();
-      syncStorefrontCategories();
+      const resolvedCat = syncStorefrontCategories();
       syncStorefrontCardsWithDataService();
-      const activePill = pillsWrap ? pillsWrap.querySelector('.category-pill.active') : null;
-      filterDishes(activePill ? (activePill.getAttribute('data-filter') || 'all') : 'all');
+      filterDishes(resolvedCat || 'all');
     }).catch(() => {});
   }
   document.addEventListener('DOMContentLoaded', () => {
@@ -1133,9 +1282,12 @@ function initStorefrontApp() {
 
     // Helper: Compute dishes count per category
     function getDishCount(slug) {
-      const allDishes = (typeof dataService !== 'undefined' && typeof dataService.getDishes === 'function')
+      const rawDishes = (typeof dataService !== 'undefined' && typeof dataService.getDishes === 'function')
         ? (dataService.getDishes() || [])
         : [];
+      const allDishes = STOREFRONT_CORNERS_PARKED
+        ? rawDishes.filter(d => !String(d?.cornerId || d?.corner_id || '').trim())
+        : rawDishes;
       if (slug === 'all') {
         return allDishes.length || document.querySelectorAll('.recipe-card').length;
       }
@@ -1177,6 +1329,15 @@ function initStorefrontApp() {
       `;
 
       categories.forEach(cat => {
+        const catCornerId = String(cat.cornerId || cat.corner_id || '').trim();
+        if (STOREFRONT_CORNERS_PARKED && catCornerId) return;
+        if (!STOREFRONT_CORNERS_PARKED && catCornerId) {
+          const catCorner = typeof dataService.getCornerById === 'function' ? dataService.getCornerById(catCornerId) : null;
+          if (catCorner && catCorner.isEnabledByKitchen === false) return;
+          if (activeStorefrontCornerFilter === 'home' && (!catCorner || catCorner.cornerType !== 'personal')) return;
+          if (activeStorefrontCornerFilter === 'main') return;
+          if (activeStorefrontCornerFilter !== 'all' && activeStorefrontCornerFilter !== 'home' && catCornerId !== activeStorefrontCornerFilter) return;
+        }
         const slug = cat.slug || cat.id.replace(/^cat-/, '');
         const isActive = currentFilter === slug;
         const count = getDishCount(slug);
@@ -1420,6 +1581,11 @@ function initStorefrontApp() {
         cards.forEach(card => {
           const dishId = card.getAttribute('data-id');
           const dish = dishId && typeof dataService !== 'undefined' && typeof dataService.getDishById === 'function' ? dataService.getDishById(dishId) : null;
+          const cardCornerId = String(card.getAttribute('data-corner-id') || dish?.cornerId || dish?.corner_id || '').trim();
+          if (STOREFRONT_CORNERS_PARKED && cardCornerId) {
+            card.style.display = 'none';
+            return;
+          }
           const title = (card.querySelector('.recipe-title')?.textContent || dish?.name || '').toLowerCase();
           const cat = (card.getAttribute('data-category') || dish?.category || '').toLowerCase();
           const tags = (card.getAttribute('data-tags') || (Array.isArray(dish?.tags) ? dish.tags.join(' ') : (dish?.tags || ''))).toLowerCase();
@@ -2973,7 +3139,12 @@ function initStorefrontApp() {
     let didChangeCards = false;
 
     dishes.forEach(dish => {
+      const preCheckCornerId = String(dish?.cornerId || dish?.corner_id || '').trim();
       let card = document.getElementById(`card-${dish.id}`) || document.querySelector(`.recipe-card[data-id="${dish.id}"]`);
+      if (STOREFRONT_CORNERS_PARKED && preCheckCornerId) {
+        if (card) card.style.display = 'none';
+        return;
+      }
 
       // If card doesn't exist in DOM (new dish added from Admin), dynamically append it
       if (!card && recipeGrid) {
@@ -3034,7 +3205,7 @@ function initStorefrontApp() {
       card.setAttribute('data-corner-id', dishCornerId);
       const innerCardWrap = card.querySelector('.recipe-card-inner');
       let cornerChip = card.querySelector('.recipe-card-corner-chip');
-      if (dishCornerId && typeof dataService.getCornerById === 'function') {
+      if (!STOREFRONT_CORNERS_PARKED && dishCornerId && typeof dataService.getCornerById === 'function') {
         const cornerObj = dataService.getCornerById(dishCornerId);
         if (cornerObj && cornerObj.isEnabledByKitchen !== false && innerCardWrap) {
           if (!cornerChip) {
@@ -3042,8 +3213,14 @@ function initStorefrontApp() {
             cornerChip.className = 'recipe-card-corner-chip';
             innerCardWrap.appendChild(cornerChip);
           }
-          cornerChip.textContent = `${cornerObj.emoji || '🧁'} ${cornerObj.name || ''}`.trim();
-          cornerChip.style.display = '';
+          const mainFallbackImg = typeof dataService.getMainCornerImage === 'function'
+            ? dataService.getMainCornerImage()
+            : '/savera-logo.png';
+          const chipImgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+            ? dataService.sanitizeCornerImageUrl(cornerObj.image, mainFallbackImg)
+            : (cornerObj.image || mainFallbackImg);
+          cornerChip.innerHTML = `<img src="${escapeHtml(chipImgUrl)}" alt="" class="recipe-card-corner-avatar" loading="lazy" onerror="this.style.display='none';" /><span>${escapeHtml(cornerObj.name || '')}</span>`;
+          cornerChip.style.display = 'inline-flex';
         } else if (cornerChip) {
           cornerChip.style.display = 'none';
         }
@@ -3751,13 +3928,16 @@ function initStorefrontApp() {
     const enabledCorners = typeof dataService.getKitchenEnabledCorners === 'function'
       ? dataService.getKitchenEnabledCorners()
       : [];
-    if (enabledCorners.length > 0 && (activeStorefrontCornerFilter === 'all' || activeStorefrontCornerFilter === 'main')) {
-      activeStorefrontCornerFilter = enabledCorners[0].id;
+    if (
+      enabledCorners.length > 0 &&
+      (activeStorefrontCornerFilter === 'home' || activeStorefrontCornerFilter === 'all' || activeStorefrontCornerFilter === 'main')
+    ) {
+      const preferredOutside = enabledCorners.find(c => c.cornerType === 'outside') || enabledCorners[0];
+      activeStorefrontCornerFilter = preferredOutside.id;
     }
     syncCornerNavigationVisibility();
-    syncStorefrontCategories();
-    const activePill = pillsWrap ? pillsWrap.querySelector('.category-pill.active') : null;
-    filterDishes(activePill ? (activePill.getAttribute('data-filter') || 'all') : 'all');
+    const resolvedCat = syncStorefrontCategories();
+    filterDishes(resolvedCat || 'all');
     const targetEl = document.getElementById('corners-storefront-bar') || document.getElementById('menu-section');
     if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     if (navBtnCorners) setActiveCapsuleBtn(navBtnCorners);

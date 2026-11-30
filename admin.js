@@ -8501,11 +8501,39 @@ const initAdminApp = () => {
   const cornerDynamicEnabled = document.getElementById('corner-dynamic-enabled');
   const cornerDynamicMin = document.getElementById('corner-dynamic-min');
   const cornerDynamicPct = document.getElementById('corner-dynamic-pct');
+  const cornerImagePreview = document.getElementById('corner-image-preview');
+  const cornerFileUpload = document.getElementById('corner-file-upload');
+  const cornerUploadStatus = document.getElementById('corner-upload-status');
+  const btnClearCornerImg = document.getElementById('btn-clear-corner-img');
+  const btnCornerDetectGps = document.getElementById('btn-corner-detect-gps');
+  const btnCornerDetectGpsText = document.getElementById('btn-corner-detect-gps-text');
+  const btnCornerLayerStreet = document.getElementById('btn-corner-layer-street');
+  const btnCornerLayerSat = document.getElementById('btn-corner-layer-sat');
+  const cornerMapLiveAddrPreview = document.getElementById('corner-map-live-address-preview');
+  const mainCornerImgPreview = document.getElementById('admin-main-corner-img-preview');
+  const mainCornerFileUpload = document.getElementById('admin-main-corner-file-upload');
+  const mainCornerUploadStatus = document.getElementById('admin-main-corner-upload-status');
+  const btnResetMainCornerImg = document.getElementById('btn-reset-main-corner-img');
 
   let cornerLeafletMap = null;
   let cornerLeafletMarker = null;
   let saveraAnchorMarker = null;
+  let cornerStreetLayer = null;
+  let cornerSatLayer = null;
+  let cornerLayerType = 'street';
+  let cornerMapSearchTimer = null;
+  let cornerUserEditedAddr = false;
   let isSavingCorner = false;
+  let isUploadingCornerPhoto = false;
+  let pendingCornerUploadedR2Key = '';
+
+  function updateCornerModalImagePreview(rawUrl) {
+    if (!cornerImagePreview) return;
+    const clean = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(rawUrl, '/savera-logo.png')
+      : (rawUrl || '/savera-logo.png');
+    cornerImagePreview.src = clean || '/savera-logo.png';
+  }
 
   function updateCornerDistanceReadout(lat, lng) {
     if (!cornerDistanceBadge) return;
@@ -8526,7 +8554,43 @@ const initAdminApp = () => {
       : `📍 ${km.toFixed(2)} km from Savera Main`;
   }
 
-  function setCornerPinCoords(lat, lng, recenter = false) {
+  async function reverseGeocodeCornerCoords(lat, lng, autoFillInput = true) {
+    if (cornerMapLiveAddrPreview) {
+      cornerMapLiveAddrPreview.textContent = 'Detecting landmark & street address...';
+    }
+    let resolvedAddr = '';
+    try {
+      const olaRes = await fetch(`/api/ola-maps?action=reverse&lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+      if (olaRes.ok) {
+        const olaData = await olaRes.json().catch(() => null);
+        const first = olaData?.results?.[0];
+        if (first?.formatted_address) {
+          resolvedAddr = String(first.formatted_address).trim();
+        }
+      }
+    } catch {}
+    if (!resolvedAddr) {
+      try {
+        const nomRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`);
+        if (nomRes.ok) {
+          const nomData = await nomRes.json().catch(() => null);
+          if (nomData?.display_name) {
+            resolvedAddr = String(nomData.display_name).split(',').slice(0, 4).join(',').trim();
+          }
+        }
+      } catch {}
+    }
+    const fallbackLabel = `Pinned Location (${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)})`;
+    const finalText = resolvedAddr || fallbackLabel;
+    if (cornerMapLiveAddrPreview) {
+      cornerMapLiveAddrPreview.textContent = finalText;
+    }
+    if (autoFillInput && !cornerUserEditedAddr && cornerAddressInput && resolvedAddr) {
+      cornerAddressInput.value = resolvedAddr.slice(0, 195);
+    }
+  }
+
+  function setCornerPinCoords(lat, lng, recenter = false, shouldReverse = true) {
     const cleanLat = Number(Number(lat).toFixed(7));
     const cleanLng = Number(Number(lng).toFixed(7));
     if (cornerLatInput) cornerLatInput.value = cleanLat;
@@ -8537,6 +8601,9 @@ const initAdminApp = () => {
     }
     if (cornerLeafletMap && recenter) {
       cornerLeafletMap.setView([cleanLat, cleanLng], 18);
+    }
+    if (shouldReverse) {
+      reverseGeocodeCornerCoords(cleanLat, cleanLng, true);
     }
   }
 
@@ -8550,18 +8617,30 @@ const initAdminApp = () => {
       cornerLeafletMap = L.map(mapContainer, {
         center: [initLat, initLng],
         zoom: 18,
-        zoomControl: true
+        zoomControl: true,
+        attributionControl: false
       });
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+
+      // Exact Customer Portal Google Maps Street & Google Satellite Hybrid layers
+      cornerStreetLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
         maxZoom: 20,
-        attribution: '&copy; OpenStreetMap'
-      }).addTo(cornerLeafletMap);
+        maxNativeZoom: 19,
+        keepBuffer: 4
+      });
+      cornerSatLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+        maxZoom: 20,
+        maxNativeZoom: 19,
+        keepBuffer: 4
+      });
+      cornerStreetLayer.addTo(cornerLeafletMap);
 
       const anchorIcon = L.divIcon({
         className: 'custom-savera-anchor-pin',
-        html: '<div style="background:#EA580C;color:#FFF;padding:3px 7px;border-radius:9999px;font-size:11px;font-weight:800;border:2px solid #FFF;box-shadow:0 3px 10px rgba(0,0,0,0.35);white-space:nowrap;">🏠 Savera</div>',
-        iconSize: [70, 24],
-        iconAnchor: [35, 12]
+        html: '<div style="background:#191817;color:#FDE68A;padding:3px 7px;border-radius:9999px;font-size:11px;font-weight:800;border:2px solid #FFF;box-shadow:0 3px 10px rgba(0,0,0,0.35);white-space:nowrap;">Savera Main</div>',
+        iconSize: [86, 24],
+        iconAnchor: [43, 12]
       });
       saveraAnchorMarker = L.marker([RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng], {
         icon: anchorIcon,
@@ -8570,9 +8649,9 @@ const initAdminApp = () => {
 
       const cornerPinIcon = L.divIcon({
         className: 'custom-corner-drag-pin',
-        html: '<div style="background:#0284C7;color:#FFF;padding:4px 9px;border-radius:9999px;font-size:12px;font-weight:800;border:2px solid #FFF;box-shadow:0 4px 14px rgba(0,0,0,0.4);white-space:nowrap;">🏪 Corner Pin</div>',
-        iconSize: [96, 26],
-        iconAnchor: [48, 13]
+        html: '<div style="position:relative;display:flex;flex-direction:column;align-items:center;"><div style="width:32px;height:32px;background:#FF5A26;border:3px solid #FFF;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 4px 12px rgba(255,90,38,0.45);display:flex;align-items:center;justify-content:center;"><div style="width:10px;height:10px;background:#FFF;border-radius:50%;transform:rotate(45deg);"></div></div></div>',
+        iconSize: [34, 40],
+        iconAnchor: [17, 36]
       });
       cornerLeafletMarker = L.marker([initLat, initLng], {
         draggable: true,
@@ -8580,20 +8659,197 @@ const initAdminApp = () => {
       }).addTo(cornerLeafletMap);
 
       cornerLeafletMarker.on('dragend', () => {
+        cornerUserEditedAddr = false;
         const pos = cornerLeafletMarker.getLatLng();
-        setCornerPinCoords(pos.lat, pos.lng, false);
+        setCornerPinCoords(pos.lat, pos.lng, false, true);
       });
       cornerLeafletMap.on('click', (ev) => {
-        setCornerPinCoords(ev.latlng.lat, ev.latlng.lng, false);
+        cornerUserEditedAddr = false;
+        setCornerPinCoords(ev.latlng.lat, ev.latlng.lng, false, true);
+      });
+      cornerLeafletMap.on('dragend', () => {
+        if (cornerLeafletMap && cornerLeafletMarker) {
+          cornerUserEditedAddr = false;
+          const c = cornerLeafletMap.getCenter();
+          setCornerPinCoords(c.lat, c.lng, false, true);
+        }
       });
     } else {
-      setCornerPinCoords(initLat, initLng, true);
+      setCornerPinCoords(initLat, initLng, true, !cornerAddressInput?.value?.trim());
     }
 
     setTimeout(() => {
       try { cornerLeafletMap?.invalidateSize(); } catch {}
     }, 220);
-    setCornerPinCoords(initLat, initLng, true);
+    setCornerPinCoords(initLat, initLng, true, !cornerAddressInput?.value?.trim());
+  }
+
+  if (btnCornerLayerStreet && btnCornerLayerSat) {
+    btnCornerLayerStreet.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (cornerLayerType === 'street' || !cornerLeafletMap) return;
+      cornerLayerType = 'street';
+      btnCornerLayerStreet.classList.add('active');
+      btnCornerLayerSat.classList.remove('active');
+      if (cornerSatLayer && cornerLeafletMap.hasLayer(cornerSatLayer)) cornerLeafletMap.removeLayer(cornerSatLayer);
+      if (cornerStreetLayer) cornerStreetLayer.addTo(cornerLeafletMap);
+    });
+    btnCornerLayerSat.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (cornerLayerType === 'satellite' || !cornerLeafletMap) return;
+      cornerLayerType = 'satellite';
+      btnCornerLayerSat.classList.add('active');
+      btnCornerLayerStreet.classList.remove('active');
+      if (cornerStreetLayer && cornerLeafletMap.hasLayer(cornerStreetLayer)) cornerLeafletMap.removeLayer(cornerStreetLayer);
+      if (cornerSatLayer) cornerSatLayer.addTo(cornerLeafletMap);
+    });
+  }
+
+  if (btnCornerDetectGps) {
+    btnCornerDetectGps.addEventListener('click', () => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        showToast('GPS location is not available on this device.', 'warning');
+        return;
+      }
+      if (btnCornerDetectGpsText) btnCornerDetectGpsText.textContent = 'Detecting...';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          cornerUserEditedAddr = false;
+          setCornerPinCoords(pos.coords.latitude, pos.coords.longitude, true, true);
+          if (btnCornerDetectGpsText) btnCornerDetectGpsText.textContent = 'Current location';
+          showToast('📍 Corner GPS pinned to your current location!', 'success');
+        },
+        () => {
+          if (btnCornerDetectGpsText) btnCornerDetectGpsText.textContent = 'Current location';
+          showToast('Could not acquire GPS fix. Drag the orange pin manually.', 'warning');
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    });
+  }
+
+  if (cornerAddressInput) {
+    cornerAddressInput.addEventListener('input', () => {
+      cornerUserEditedAddr = true;
+    });
+  }
+
+  if (cornerImageInput) {
+    cornerImageInput.addEventListener('input', () => {
+      updateCornerModalImagePreview(cornerImageInput.value.trim());
+    });
+  }
+
+  if (btnClearCornerImg) {
+    btnClearCornerImg.addEventListener('click', () => {
+      if (cornerImageInput) cornerImageInput.value = '';
+      updateCornerModalImagePreview('');
+    });
+  }
+
+  if (cornerFileUpload) {
+    cornerFileUpload.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      isUploadingCornerPhoto = true;
+      if (btnSaveCorner) btnSaveCorner.disabled = true;
+      if (cornerUploadStatus) {
+        cornerUploadStatus.style.display = 'inline-flex';
+        cornerUploadStatus.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Processing & compressing photo...';
+      }
+      try {
+        let dataUrl = await compressImageFile(file, 640, 0.72);
+        if (!dataUrl) dataUrl = await readFileAsDataUrl(file);
+        if (!dataUrl || !modalCornerBackdrop?.classList.contains('open')) return;
+        updateCornerModalImagePreview(dataUrl);
+        if (cornerUploadStatus) {
+          cornerUploadStatus.innerHTML = '<i class="fa-solid fa-cloud-arrow-up fa-bounce"></i> Uploading to Cloudflare R2...';
+        }
+        const safeFileName = `corner_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const r2Res = await cloudflareR2Service.uploadImage(dataUrl, safeFileName, 'corners');
+        if (!modalCornerBackdrop?.classList.contains('open')) {
+          if (r2Res?.key && typeof cloudflareR2Service.deleteImage === 'function') {
+            cloudflareR2Service.deleteImage(r2Res.key).catch(() => {});
+          }
+          return;
+        }
+        if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
+          if (pendingCornerUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
+            cloudflareR2Service.deleteImage(pendingCornerUploadedR2Key).catch(() => {});
+          }
+          pendingCornerUploadedR2Key = r2Res.key || '';
+          const finalImg = r2Res.key
+            ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}`
+            : r2Res.url;
+          if (cornerImageInput) cornerImageInput.value = finalImg;
+          updateCornerModalImagePreview(finalImg);
+          showToast('✓ Corner photo uploaded to R2! Click Save Corner to publish.', 'success');
+        } else {
+          showToast('⚠️ R2 upload failed. Please retry or check R2 configuration.', 'error');
+        }
+      } catch (err) {
+        console.warn('[CornerUpload] error:', err);
+        showToast('⚠️ Failed to upload corner image.', 'error');
+      } finally {
+        if (cornerUploadStatus) cornerUploadStatus.style.display = 'none';
+        isUploadingCornerPhoto = false;
+        if (btnSaveCorner) btnSaveCorner.disabled = false;
+        if (cornerFileUpload) cornerFileUpload.value = '';
+      }
+    });
+  }
+
+  if (mainCornerFileUpload) {
+    mainCornerFileUpload.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      if (mainCornerUploadStatus) {
+        mainCornerUploadStatus.style.display = 'inline-flex';
+        mainCornerUploadStatus.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Uploading Savera Main image to R2...';
+      }
+      try {
+        let dataUrl = await compressImageFile(file, 640, 0.72);
+        if (!dataUrl) dataUrl = await readFileAsDataUrl(file);
+        if (!dataUrl) return;
+        const safeName = `main_corner_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const r2Res = await cloudflareR2Service.uploadImage(dataUrl, safeName, 'corners');
+        if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
+          const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
+          const finalImg = r2Res.key ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}` : r2Res.url;
+          const saveRes = await dataService.saveSettings({ mainCornerImage: finalImg });
+          assertCloudSettingsSynced(saveRes);
+          if (mainCornerImgPreview) mainCornerImgPreview.src = finalImg;
+          if (prevMainImg && prevMainImg !== finalImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+            cloudflareR2Service.deleteImage(prevMainImg).catch(() => {});
+          }
+          showToast('✓ Savera Main cover image uploaded to R2 & saved!', 'success');
+        } else {
+          showToast('⚠️ Failed to upload Savera Main image to R2.', 'error');
+        }
+      } catch (err) {
+        showToast(`⚠️ Savera Main image upload error: ${err?.message || err}`, 'error');
+      } finally {
+        if (mainCornerUploadStatus) mainCornerUploadStatus.style.display = 'none';
+        if (mainCornerFileUpload) mainCornerFileUpload.value = '';
+      }
+    });
+  }
+
+  if (btnResetMainCornerImg) {
+    btnResetMainCornerImg.addEventListener('click', async () => {
+      const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
+      try {
+        const res = await dataService.saveSettings({ mainCornerImage: '/savera-logo.png' });
+        assertCloudSettingsSynced(res);
+        if (mainCornerImgPreview) mainCornerImgPreview.src = '/savera-logo.png';
+        if (prevMainImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+          cloudflareR2Service.deleteImage(prevMainImg).catch(() => {});
+        }
+        showToast('Reset Savera Main image to default Savera logo.', 'info');
+      } catch (err) {
+        showToast(`Failed to reset image: ${err?.message || err}`, 'error');
+      }
+    });
   }
 
   function syncCornerFormTypeUI() {
@@ -8619,7 +8875,8 @@ const initAdminApp = () => {
   }
   if (btnCornerMapAnchor) {
     btnCornerMapAnchor.addEventListener('click', () => {
-      setCornerPinCoords(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, true);
+      cornerUserEditedAddr = false;
+      setCornerPinCoords(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, true, true);
     });
   }
   if (cornerLatInput && cornerLngInput) {
@@ -8630,16 +8887,23 @@ const initAdminApp = () => {
         updateCornerDistanceReadout(latVal, lngVal);
         if (cornerLeafletMarker) cornerLeafletMarker.setLatLng([latVal, lngVal]);
         if (cornerLeafletMap) cornerLeafletMap.setView([latVal, lngVal], 18);
+        reverseGeocodeCornerCoords(latVal, lngVal, false);
       }
     };
     cornerLatInput.addEventListener('change', onCoordInput);
     cornerLngInput.addEventListener('change', onCoordInput);
   }
-  if (btnCornerMapSearch && cornerMapSearchInput) {
-    const runCornerMapSearch = async () => {
+  if (cornerMapSearchInput) {
+    const runCornerMapSearch = async (showShortWarning = false) => {
       const query = cornerMapSearchInput.value.trim();
       if (!query || query.length < 2) {
-        showToast('Enter at least 2 characters to search corner location.', 'info');
+        if (cornerMapSearchResults) {
+          cornerMapSearchResults.style.display = 'none';
+          cornerMapSearchResults.innerHTML = '';
+        }
+        if (showShortWarning) {
+          showToast('Enter at least 2 characters to search corner location.', 'info');
+        }
         return;
       }
       if (cornerMapSearchResults) {
@@ -8647,30 +8911,69 @@ const initAdminApp = () => {
         cornerMapSearchResults.innerHTML = '<div style="padding:8px 10px; font-size:0.82rem; color:#6B7280;">Searching maps...</div>';
       }
       try {
-        const res = await fetch(`/api/ola-maps?action=autocomplete&input=${encodeURIComponent(query)}&location=${RESTAURANT_COORDINATES.lat},${RESTAURANT_COORDINATES.lng}`);
-        const data = await res.json().catch(() => null);
-        const predictions = data?.predictions || data?.results || [];
-        if (Array.isArray(predictions) && predictions.length > 0 && cornerMapSearchResults) {
-          cornerMapSearchResults.innerHTML = predictions.slice(0, 5).map((p, i) => {
-            const pLat = p.geometry?.location?.lat ?? p.lat;
-            const pLng = p.geometry?.location?.lng ?? p.lng;
-            const desc = escapeHtml(p.description || p.structured_formatting?.main_text || p.display_name || 'Location');
-            return `<button type="button" class="corner-map-search-item" data-idx="${i}" data-lat="${pLat ?? ''}" data-lng="${pLng ?? ''}" data-desc="${desc}">📍 ${desc}</button>`;
-          }).join('');
+        let items = [];
+        try {
+          const res = await fetch(`/api/ola-maps?action=autocomplete&input=${encodeURIComponent(query)}&location=${RESTAURANT_COORDINATES.lat},${RESTAURANT_COORDINATES.lng}`);
+          const data = res.ok ? await res.json().catch(() => null) : null;
+          const predictions = data?.predictions || data?.results || [];
+          if (Array.isArray(predictions) && predictions.length > 0) {
+            items = predictions.slice(0, 5).map(p => ({
+              lat: p.geometry?.location?.lat ?? p.lat,
+              lng: p.geometry?.location?.lng ?? p.lng,
+              title: p.structured_formatting?.main_text || p.description || p.display_name || 'Location',
+              sub: p.structured_formatting?.secondary_text || '',
+              desc: p.description || p.structured_formatting?.main_text || p.display_name || 'Location'
+            })).filter(it => Number.isFinite(Number(it.lat)) && Number.isFinite(Number(it.lng)));
+          }
+        } catch {}
+
+        if (items.length === 0) {
+          try {
+            const pRes = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=${RESTAURANT_COORDINATES.lat}&lon=${RESTAURANT_COORDINATES.lng}&limit=5`);
+            if (pRes.ok) {
+              const pData = await pRes.json().catch(() => null);
+              if (Array.isArray(pData?.features)) {
+                items = pData.features.map(f => {
+                  const coords = f.geometry?.coordinates || [];
+                  const props = f.properties || {};
+                  const title = props.name || props.street || props.city || query;
+                  const sub = [props.city, props.state].filter(Boolean).join(', ');
+                  return {
+                    lat: Number(coords[1]),
+                    lng: Number(coords[0]),
+                    title,
+                    sub,
+                    desc: [title, sub].filter(Boolean).join(', ')
+                  };
+                }).filter(it => Number.isFinite(it.lat) && Number.isFinite(it.lng));
+              }
+            }
+          } catch {}
+        }
+
+        if (items.length > 0 && cornerMapSearchResults) {
+          cornerMapSearchResults.innerHTML = items.map((it, i) => `
+            <button type="button" class="corner-map-search-item" data-idx="${i}" data-lat="${it.lat}" data-lng="${it.lng}" data-desc="${escapeHtml(it.desc)}">
+              <div style="font-weight:700; color:#191817;">📍 ${escapeHtml(it.title)}</div>
+              ${it.sub ? `<div style="font-size:0.74rem; color:#6B7280;">${escapeHtml(it.sub)}</div>` : ''}
+            </button>
+          `).join('');
           cornerMapSearchResults.querySelectorAll('.corner-map-search-item').forEach(btn => {
             btn.addEventListener('click', () => {
               const pLat = parseFloat(btn.getAttribute('data-lat'));
               const pLng = parseFloat(btn.getAttribute('data-lng'));
               const desc = btn.getAttribute('data-desc') || '';
+              cornerUserEditedAddr = false;
               if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
-                setCornerPinCoords(pLat, pLng, true);
+                setCornerPinCoords(pLat, pLng, true, true);
               }
-              if (cornerAddressInput && desc) cornerAddressInput.value = desc;
+              if (cornerAddressInput && desc) cornerAddressInput.value = desc.slice(0, 195);
+              if (cornerMapSearchInput) cornerMapSearchInput.value = desc;
               cornerMapSearchResults.style.display = 'none';
             });
           });
         } else if (cornerMapSearchResults) {
-          cornerMapSearchResults.innerHTML = '<div style="padding:8px 10px; font-size:0.82rem; color:#6B7280;">No suggestions found. Tap directly on the map to set pin.</div>';
+          cornerMapSearchResults.innerHTML = '<div style="padding:8px 10px; font-size:0.82rem; color:#6B7280;">No suggestions found. Tap or drag orange pin directly on the map.</div>';
         }
       } catch {
         if (cornerMapSearchResults) {
@@ -8678,16 +8981,24 @@ const initAdminApp = () => {
         }
       }
     };
-    btnCornerMapSearch.addEventListener('click', runCornerMapSearch);
+    btnCornerMapSearch?.addEventListener('click', () => runCornerMapSearch(true));
+    cornerMapSearchInput.addEventListener('input', () => {
+      if (cornerMapSearchTimer) clearTimeout(cornerMapSearchTimer);
+      cornerMapSearchTimer = setTimeout(() => runCornerMapSearch(false), 320);
+    });
     cornerMapSearchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        runCornerMapSearch();
+        runCornerMapSearch(true);
       }
     });
   }
 
-  function closeCornerModal() {
+  function closeCornerModal(skipR2Cleanup = false) {
+    if (!skipR2Cleanup && pendingCornerUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
+      cloudflareR2Service.deleteImage(pendingCornerUploadedR2Key).catch(() => {});
+    }
+    pendingCornerUploadedR2Key = '';
     if (modalCornerBackdrop) modalCornerBackdrop.classList.remove('open');
     backNav.removeStep('modal-corner');
     if (cornerMapSearchResults) cornerMapSearchResults.style.display = 'none';
@@ -8695,6 +9006,8 @@ const initAdminApp = () => {
 
   function openAddCornerModal() {
     if (!modalCornerBackdrop) return;
+    pendingCornerUploadedR2Key = '';
+    cornerUserEditedAddr = false;
     if (cornerModalTitle) cornerModalTitle.textContent = 'Add Food Corner';
     if (cornerModalIcon) cornerModalIcon.textContent = '🏪';
     if (cornerEditId) cornerEditId.value = '';
@@ -8703,6 +9016,8 @@ const initAdminApp = () => {
     if (cornerNameInput) cornerNameInput.value = '';
     if (cornerEmojiInput) cornerEmojiInput.value = '🏪';
     if (cornerImageInput) cornerImageInput.value = '';
+    updateCornerModalImagePreview('');
+    if (cornerMapSearchInput) cornerMapSearchInput.value = '';
     if (cornerSortOrderInput) cornerSortOrderInput.value = String((dataService.getCorners()?.length || 0) + 1);
     if (cornerKitchenEnabledToggle) cornerKitchenEnabledToggle.checked = true;
     if (cornerPersonalOffersToggle) cornerPersonalOffersToggle.checked = true;
@@ -8730,6 +9045,8 @@ const initAdminApp = () => {
   function openEditCornerModal(cornerId) {
     const corner = dataService.getCornerById(cornerId);
     if (!corner || !modalCornerBackdrop) return;
+    pendingCornerUploadedR2Key = '';
+    cornerUserEditedAddr = Boolean(corner.addressLabel);
     if (cornerModalTitle) cornerModalTitle.textContent = `Edit Corner: ${corner.name}`;
     if (cornerModalIcon) cornerModalIcon.textContent = corner.emoji || '🏪';
     if (cornerEditId) cornerEditId.value = corner.id;
@@ -8739,12 +9056,17 @@ const initAdminApp = () => {
     if (cornerNameInput) cornerNameInput.value = corner.name || '';
     if (cornerEmojiInput) cornerEmojiInput.value = corner.emoji || (isPersonal ? '🍨' : '🏪');
     if (cornerImageInput) cornerImageInput.value = corner.image || '';
+    updateCornerModalImagePreview(corner.image || '');
+    if (cornerMapSearchInput) cornerMapSearchInput.value = '';
     if (cornerSortOrderInput) cornerSortOrderInput.value = String(corner.sortOrder ?? 1);
     if (cornerKitchenEnabledToggle) cornerKitchenEnabledToggle.checked = corner.isEnabledByKitchen !== false;
     if (cornerPersonalOffersToggle) cornerPersonalOffersToggle.checked = corner.offersEnabled !== false;
     if (cornerPinInput) cornerPinInput.value = '';
     if (cornerSoftwareFeeInput) cornerSoftwareFeeInput.value = String(corner.defaultSoftwareFee ?? 0);
     if (cornerAddressInput) cornerAddressInput.value = corner.addressLabel || '';
+    if (cornerMapLiveAddrPreview) {
+      cornerMapLiveAddrPreview.textContent = corner.addressLabel || 'Drag pin or search landmark to update address';
+    }
     if (cornerHandoverMode) cornerHandoverMode.value = corner.handoverMode || 'auto';
     if (cornerDeliveryMode) cornerDeliveryMode.value = corner.cornerOnlyDeliveryMode || 'free';
     if (cornerDeliveryFeeInput) cornerDeliveryFeeInput.value = String(corner.cornerOnlyDeliveryFee ?? 20);
@@ -8766,6 +9088,9 @@ const initAdminApp = () => {
   function renderCorners() {
     const corners = typeof dataService.getCorners === 'function' ? dataService.getCorners() : [];
     const settings = dataService.getSettings();
+    if (mainCornerImgPreview && typeof dataService.getMainCornerImage === 'function') {
+      mainCornerImgPreview.src = dataService.getMainCornerImage();
+    }
     if (adminMultiCornerMode) {
       adminMultiCornerMode.value = settings?.multiCornerPickupMode === 'rider_direct' ? 'rider_direct' : 'bring_to_savera';
     }
@@ -8797,12 +9122,17 @@ const initAdminApp = () => {
       const couponChip = !isPersonal && c.promoAllowed
         ? `<span class="corner-chip">🎟️ ${c.promoCode || 'Store Coupons'} (${c.couponBearerMode === 'split_50_50' ? '50/50 Split' : (c.couponBearerMode === 'corner' ? 'Corner Pays' : 'Savera Pays')})</span>`
         : '';
+      const cornerImg = typeof dataService.sanitizeCornerImageUrl === 'function'
+        ? dataService.sanitizeCornerImageUrl(c.image || '', '/savera-logo.png')
+        : (c.image || '/savera-logo.png');
 
       return `
         <article class="corner-admin-card ${!isKitchenOn ? 'is-kitchen-locked' : ''}" data-id="${escapeHtml(c.id)}">
           <div class="corner-card-head">
             <div class="corner-card-title-row">
-              <div class="corner-emoji-circle">${escapeHtml(c.emoji || (isPersonal ? '🍨' : '🏪'))}</div>
+              <div class="corner-emoji-circle" style="overflow:hidden; padding:0; background:#FFF7ED; border:2px solid #FDBA74;">
+                <img src="${escapeHtml(cornerImg)}" alt="${escapeHtml(c.name)}" style="width:100%; height:100%; object-fit:cover;" onerror="this.src='/savera-logo.png';">
+              </div>
               <div>
                 <h3 style="margin:0; font-size:1.05rem;">${escapeHtml(c.name)}</h3>
                 <span class="corner-type-pill-badge ${isPersonal ? 'type-personal' : 'type-outside'}">
@@ -8933,6 +9263,10 @@ const initAdminApp = () => {
     formCorner.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (isSavingCorner) return;
+      if (isUploadingCornerPhoto) {
+        showToast('⚠️ Corner photo is still uploading to R2. Please wait...', 'warning');
+        return;
+      }
       const name = cornerNameInput ? cornerNameInput.value.trim() : '';
       if (!name) {
         showToast('Corner name is required.', 'warning');
@@ -8940,6 +9274,7 @@ const initAdminApp = () => {
         return;
       }
       const existingId = cornerEditId ? cornerEditId.value.trim() : '';
+      const existingCornerObj = existingId ? dataService.getCornerById(existingId) : null;
       const slugId = existingId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
       const isPersonal = Boolean(cornerTypePersonalRadio && cornerTypePersonalRadio.checked);
       const rawPin = cornerPinInput ? cornerPinInput.value.trim() : '';
@@ -8948,12 +9283,16 @@ const initAdminApp = () => {
         if (cornerPinInput) cornerPinInput.focus();
         return;
       }
+      const rawImgVal = cornerImageInput ? cornerImageInput.value.trim() : '';
+      const cleanImg = rawImgVal && typeof dataService.sanitizeCornerImageUrl === 'function'
+        ? dataService.sanitizeCornerImageUrl(rawImgVal, '')
+        : rawImgVal;
 
       const payload = {
         id: slugId,
         name,
         emoji: (cornerEmojiInput ? cornerEmojiInput.value.trim() : '') || (isPersonal ? '🍨' : '🏪'),
-        image: cornerImageInput ? cornerImageInput.value.trim() : '',
+        image: cleanImg,
         sort_order: cornerSortOrderInput ? (parseInt(cornerSortOrderInput.value, 10) || 1) : 1,
         corner_type: isPersonal ? 'personal' : 'outside',
         is_enabled_by_kitchen: cornerKitchenEnabledToggle ? cornerKitchenEnabledToggle.checked : true,
@@ -8982,7 +9321,11 @@ const initAdminApp = () => {
       if (btnSaveCorner) btnSaveCorner.disabled = true;
       try {
         await dataService.saveCorner(payload);
-        closeCornerModal();
+        if (existingCornerObj?.image && existingCornerObj.image !== cleanImg && existingCornerObj.image.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+          cloudflareR2Service.deleteImage(existingCornerObj.image).catch(() => {});
+        }
+        pendingCornerUploadedR2Key = '';
+        closeCornerModal(true);
         renderCorners();
         showToast(`✅ Corner "${name}" saved successfully!`, 'success');
       } catch (err) {
