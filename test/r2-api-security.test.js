@@ -253,6 +253,14 @@ test('STAGE 1: Public Image Delivery & Path Traversal Guards (r2-image.js)', asy
     const { req: req5, res: res5 } = createMockReqRes({ method: 'GET', query: { key: 'profile/male/3D_Male_Avatar.png' } });
     await r2ImageHandler(req5, res5);
     assert.notStrictEqual(res5.statusCode, 400);
+
+    const { req: req6, res: res6 } = createMockReqRes({ method: 'GET', query: { key: 'homepage/d8431d41-207c-42a7-9404-bf003de5d8f8.webp' } });
+    await r2ImageHandler(req6, res6);
+    assert.notStrictEqual(res6.statusCode, 400);
+
+    const { req: req7, res: res7 } = createMockReqRes({ method: 'GET', query: { key: 'homepage/34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp' } });
+    await r2ImageHandler(req7, res7);
+    assert.notStrictEqual(res7.statusCode, 400);
   });
 });
 

@@ -231,6 +231,7 @@ export async function onRequest(context) {
         if (decodedPayload.appliedDeal) addressDetails.appliedDeal = decodedPayload.appliedDeal;
         if (decodedPayload.deliveryFee !== undefined) addressDetails.deliveryFee = decodedPayload.deliveryFee;
         if (decodedPayload.platformFee !== undefined) addressDetails.platformFee = decodedPayload.platformFee;
+        if (decodedPayload.cornerAccounting) addressDetails.cornerAccounting = decodedPayload.cornerAccounting;
         addressDetails.numericTotal = Math.round(finalAmount);
 
         const insertPayload = {
@@ -260,7 +261,12 @@ export async function onRequest(context) {
           lat: (orderDraft.lat !== undefined && !isNaN(Number(orderDraft.lat))) ? Number(orderDraft.lat) : (addressDetails.lat ? Number(addressDetails.lat) : null),
           lng: (orderDraft.lng !== undefined && !isNaN(Number(orderDraft.lng))) ? Number(orderDraft.lng) : (addressDetails.lng ? Number(addressDetails.lng) : null),
           address_details: Object.keys(addressDetails).length > 0 ? addressDetails : null,
-          tracking_token: trackingToken
+          tracking_token: trackingToken,
+          order_scope: decodedPayload.routing?.orderScope || decodedPayload.orderScope || 'main_only',
+          corner_statuses: decodedPayload.routing?.cornerStatuses || decodedPayload.cornerStatuses || null,
+          pickup_location_type: decodedPayload.routing?.pickupLocationType || decodedPayload.pickupLocationType || 'savera_main',
+          pickup_corner_id: decodedPayload.routing?.pickupCornerId || decodedPayload.pickupCornerId || null,
+          settled_corners: {}
         };
 
         const { error: insertErr } = await sb.from('orders').insert([insertPayload]);

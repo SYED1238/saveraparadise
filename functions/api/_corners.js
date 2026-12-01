@@ -159,6 +159,67 @@ export function toStorefrontCorner(row) {
   return safePublic;
 }
 
+export function toCornerPartnerProfile(row) {
+  return normalizeCornerRecord(row);
+}
+
+export function sanitizeStoreRulesForCorner(settings = {}) {
+  const s = (settings && typeof settings === 'object') ? settings : {};
+  const rawPayout = (s.payoutConfig && typeof s.payoutConfig === 'object') ? s.payoutConfig : {};
+  const ts = rawPayout.tieredStandard || {};
+  const tm = rawPayout.tieredMilestone || {};
+  const fl = rawPayout.flatLinear || {};
+  const activeMethod = ['tiered_standard', 'tiered_milestone', 'flat_linear'].includes(String(rawPayout.activeMethod || ''))
+    ? String(rawPayout.activeMethod)
+    : 'tiered_standard';
+  const ratePerKm = Number.isFinite(Number(fl.ratePerKm ?? s.kmPayoutRate)) ? Number(fl.ratePerKm ?? s.kmPayoutRate) : 30;
+  return {
+    multiCornerPickupMode: String(s.multiCornerPickupMode || 'bring_to_savera').trim().toLowerCase() === 'rider_direct'
+      ? 'rider_direct'
+      : 'bring_to_savera',
+    cornersCouponsMasterEnabled: s.cornersCouponsMasterEnabled !== false,
+    cornersDynamicPricingMasterEnabled: s.cornersDynamicPricingMasterEnabled !== false,
+    offerActive: s.offerActive !== false,
+    offerCode: String(s.offerCode || s.offerPromoCode || 'SAVERA20').trim().toUpperCase(),
+    offerMinOrder: (s.offerMinOrder !== undefined && s.offerMinOrder !== null && Number.isFinite(Number(s.offerMinOrder)))
+      ? Number(s.offerMinOrder)
+      : 199,
+    offerDiscountType: String(s.offerDiscountType || 'percent').toLowerCase(),
+    offerDiscountPercent: Number.isFinite(Number(s.offerDiscountPercent)) ? Number(s.offerDiscountPercent) : 20,
+    offerDiscountAmount: Number.isFinite(Number(s.offerDiscountAmount)) ? Number(s.offerDiscountAmount) : 50,
+    offerFreeDelivery: s.offerFreeDelivery !== false,
+    unlockedDealsEnabled: Boolean(s.unlockedDealsEnabled),
+    unlockedDealsMinOrder: Number.isFinite(Number(s.unlockedDealsMinOrder)) ? Number(s.unlockedDealsMinOrder) : 299,
+    unlockedDealsDiscountPct: Number.isFinite(Number(s.unlockedDealsDiscountPct)) ? Number(s.unlockedDealsDiscountPct) : 15,
+    unlockedDealsTitle: String(s.unlockedDealsTitle || 'Wholesale Club Deals').trim(),
+    freeDeliveryEnabled: s.freeDeliveryEnabled !== false,
+    freeDeliveryThreshold: Number.isFinite(Number(s.freeDeliveryThreshold)) ? Number(s.freeDeliveryThreshold) : 250,
+    deliveryFeeStandard: Number.isFinite(Number(s.deliveryFeeStandard))
+      ? Number(s.deliveryFeeStandard)
+      : (Number.isFinite(Number(s.deliveryFee)) ? Number(s.deliveryFee) : 40),
+    deliveryRadiusKm: Number.isFinite(Number(s.deliveryRadiusKm)) ? Number(s.deliveryRadiusKm) : 7,
+    kmPayoutRate: ratePerKm,
+    payoutConfig: {
+      activeMethod,
+      tieredStandard: {
+        basePay: Number.isFinite(Number(ts.basePay)) ? Number(ts.basePay) : 25,
+        baseKm: (Number.isFinite(Number(ts.baseKm)) && Number(ts.baseKm) > 0) ? Number(ts.baseKm) : 1.0,
+        extraKmRate: Number.isFinite(Number(ts.extraKmRate)) ? Number(ts.extraKmRate) : 10
+      },
+      tieredMilestone: {
+        basePay: Number.isFinite(Number(tm.basePay)) ? Number(tm.basePay) : 25,
+        baseKm: (Number.isFinite(Number(tm.baseKm)) && Number(tm.baseKm) > 0) ? Number(tm.baseKm) : 1.0,
+        extraKmRate: Number.isFinite(Number(tm.extraKmRate)) ? Number(tm.extraKmRate) : 10,
+        milestoneOrders: Number.isFinite(Number(tm.milestoneOrders)) ? Number(tm.milestoneOrders) : 10,
+        surgeExtraKmRate: Number.isFinite(Number(tm.surgeExtraKmRate)) ? Number(tm.surgeExtraKmRate) : 15
+      },
+      flatLinear: {
+        ratePerKm
+      }
+    }
+  };
+}
+
 export function splitDiscountByBearer(amount, bearerMode = 'savera') {
   const safeAmt = Math.max(0, Math.round(Number(amount) || 0));
   if (safeAmt === 0) {
@@ -729,7 +790,11 @@ export function applyCornerLobbyTransition(order, actorId, targetStatus, now = D
     ? JSON.parse(JSON.stringify(order.corner_statuses))
     : ((order?.cornerStatuses && typeof order.cornerStatuses === 'object')
       ? JSON.parse(JSON.stringify(order.cornerStatuses))
-      : {});
+      : ((order?.address_details?.cornerStatuses && typeof order.address_details.cornerStatuses === 'object')
+        ? JSON.parse(JSON.stringify(order.address_details.cornerStatuses))
+        : ((order?.addressDetails?.cornerStatuses && typeof order.addressDetails.cornerStatuses === 'object')
+          ? JSON.parse(JSON.stringify(order.addressDetails.cornerStatuses))
+          : {})));
 
   const prevEntry = rawStatuses[cleanActor] || {};
   const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3 };
@@ -828,7 +893,8 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
     const feeAmt = Number(p.software_fee ?? p.softwareFee ?? 0) || 0;
     if (feeAmt > 0) {
       if (!alreadyChargedFeeDays.has(cid)) alreadyChargedFeeDays.set(cid, new Set());
-      const paidRefMs = p.period_end ? Number(p.period_end) : (p.paid_at ? Date.parse(p.paid_at) : NaN);
+      const rawPeriodRef = p.period_to ?? p.periodTo ?? p.period_end ?? p.periodEnd;
+      const paidRefMs = rawPeriodRef ? Number(rawPeriodRef) : (p.paid_at ? Date.parse(p.paid_at) : NaN);
       if (Number.isFinite(paidRefMs) && paidRefMs > 0) {
         alreadyChargedFeeDays.get(cid).add(getOperationalDayKey(paidRefMs));
       }
@@ -845,6 +911,7 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
       unsettledOrderCount: 0,
       unsettledItemCount: 0,
       unsettledGrossSales: 0,
+      unsettledCustomerDiscount: 0,
       unsettledCouponDeduction: 0,
       unsettledNetCornerShare: 0,
       unsettledOwnerMarkup: 0,
@@ -921,6 +988,7 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
           unsettledOrderCount: 0,
           unsettledItemCount: 0,
           unsettledGrossSales: 0,
+          unsettledCustomerDiscount: 0,
           unsettledCouponDeduction: 0,
           unsettledNetCornerShare: 0,
           unsettledOwnerMarkup: 0,
@@ -950,12 +1018,17 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
       let markupTotal = 0;
       let cornerDed = 0;
       let ownerDed = 0;
+      let customerDisc = 0;
 
       if (acct && typeof acct === 'object') {
         baseTotal = Number(acct.cornerBaseTotal) || 0;
         markupTotal = Number(acct.ownerMarkupTotal) || 0;
         cornerDed = Number(acct.cornerDeduction) || 0;
         ownerDed = Number(acct.ownerDeduction) || 0;
+        customerDisc = Math.max(0, (Number(acct.promoDiscount) || 0) + (Number(acct.dealDiscount) || 0));
+        if (customerDisc === 0 && (cornerDed > 0 || ownerDed > 0)) {
+          customerDisc = cornerDed + ownerDed;
+        }
       } else {
         for (const e of entries) {
           const pRow = pricingMap.get(String(e.item.id || ''));
@@ -989,6 +1062,7 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
         st.unsettledOrderCount += 1;
         st.unsettledItemCount += itemQty;
         st.unsettledGrossSales += baseTotal;
+        st.unsettledCustomerDiscount += customerDisc;
         st.unsettledCouponDeduction += cornerDed;
         st.unsettledNetCornerShare += netCorner;
         st.unsettledOwnerMarkup += netOwner;
@@ -1050,5 +1124,240 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
       totalOutsideCornerShareAllTime
     },
     corners: Array.from(perCornerStats.values())
+  };
+}
+
+/**
+ * Projects a single Outside Corner's isolated settlement ledger (zero owner markup, zero other corners).
+ */
+export function buildCornerPartnerLedger(orders = [], cornerRow = null, pricingRows = [], payouts = []) {
+  const corner = normalizeCornerRecord(cornerRow);
+  if (!corner) return null;
+  const cid = corner.id;
+  const scopedOrders = (orders || []).filter(o => o && extractOrderCornerIds(o).includes(cid));
+  const scopedPayouts = (payouts || []).filter(p => p && String(p.corner_id || p.cornerId || '').trim().toLowerCase() === cid);
+  const full = computeCornerUnsettledAndLedger(scopedOrders, [corner], pricingRows, scopedPayouts);
+  const st = full.corners.find(c => c.corner.id === cid) || {};
+
+  return {
+    cornerId: cid,
+    deliveredOrderCount: Number(st.deliveredOrderCount) || 0,
+    unsettledOrderIds: Array.isArray(st.unsettledOrderIds) ? st.unsettledOrderIds : [],
+    unsettledOrderCount: Number(st.unsettledOrderCount) || 0,
+    unsettledItemCount: Number(st.unsettledItemCount) || 0,
+    unsettledGrossSales: Number(st.unsettledGrossSales) || 0,
+    unsettledCustomerDiscount: Number(st.unsettledCustomerDiscount) || 0,
+    unsettledCouponDeduction: Number(st.unsettledCouponDeduction) || 0,
+    unsettledNetCornerShare: Number(st.unsettledNetCornerShare) || 0,
+    dailySoftwareFeeRate: Number(st.dailySoftwareFeeRate ?? corner.defaultSoftwareFee ?? 0) || 0,
+    calculatedDailySoftwareFee: Number(st.calculatedDailySoftwareFee) || 0,
+    unsettledDayCount: Number(st.unsettledDayCount) || 0,
+    unsettledDays: Array.isArray(st.unsettledDays) ? st.unsettledDays : [],
+    chargeableSoftwareFeeDayCount: Number(st.chargeableSoftwareFeeDayCount) || 0,
+    chargeableSoftwareFeeDays: Array.isArray(st.chargeableSoftwareFeeDays) ? st.chargeableSoftwareFeeDays : [],
+    unsettledNetPayable: Number(st.unsettledNetPayable) || 0,
+    totalSalesAllTime: Number(st.totalSalesAllTime) || 0,
+    totalItemsAllTime: Number(st.totalItemsAllTime) || 0,
+    totalPaidOut: Number(st.totalPaidOut) || 0,
+    payoutHistory: (Array.isArray(st.payoutHistory) ? st.payoutHistory : []).map(p => ({
+      id: p.id,
+      corner_id: p.corner_id || cid,
+      period_from: p.period_from ?? null,
+      period_to: p.period_to ?? null,
+      order_ids: Array.isArray(p.order_ids) ? p.order_ids : [],
+      order_count: Number(p.order_count) || 0,
+      item_count: Number(p.item_count) || 0,
+      corner_gross_sales: Number(p.corner_gross_sales ?? p.gross_corner_sales) || 0,
+      coupon_deduction: Number(p.coupon_deduction ?? p.coupon_deduction_corner) || 0,
+      net_corner_share: Number(p.net_corner_share) || 0,
+      software_fee: Number(p.software_fee) || 0,
+      net_paid: Number(p.net_paid) || 0,
+      payment_method: p.payment_method || 'manual',
+      notes: p.notes || '',
+      paid_at: p.paid_at || null
+    }))
+  };
+}
+
+/**
+ * Interactive simulator for Corner Partners to preview payment, delivery fee,
+ * promo/deal bearer deductions, handover route, and daily software fee math
+ * using the live rules set by Savera Main Kitchen & Owner Portal.
+ */
+export function simulateCornerPaymentBreakdown({
+  corner = {},
+  storeRules = {},
+  cornerBaseSubtotal = 200,
+  orderScope = 'outside_only',
+  multiCorner = false,
+  distanceKm = 1.5,
+  promoChoice = 'none',
+  applyDynamicDeal = false,
+  unsettledDays = 1,
+  alreadyChargedToday = false
+} = {}) {
+  const c = normalizeCornerRecord({ id: corner?.id || 'corner', name: corner?.name || 'Corner', ...corner }) || {
+    id: 'corner',
+    name: 'Corner',
+    cornerType: 'outside',
+    handoverMode: 'auto',
+    cornerOnlyDeliveryMode: 'free',
+    cornerOnlyDeliveryFee: 0,
+    promoAllowed: false,
+    promoCode: null,
+    promoMaxPercent: null,
+    promoMaxAmount: null,
+    couponBearerMode: 'savera',
+    dynamicPricingEnabled: false,
+    dynamicPricingMinOrder: null,
+    dynamicPricingDiscountPct: null,
+    defaultSoftwareFee: 0
+  };
+  const rules = sanitizeStoreRulesForCorner(storeRules);
+  const base = Math.max(0, Math.round((Number(cornerBaseSubtotal) || 0) * 100) / 100);
+  const cleanScope = orderScope === 'mixed' ? 'mixed' : 'outside_only';
+  const safeDist = Math.max(0, Number(distanceKm) || 0);
+
+  const couponsMasterOn = rules.cornersCouponsMasterEnabled !== false;
+  const dynamicMasterOn = rules.cornersDynamicPricingMasterEnabled !== false;
+  const effectivePromoAllowed = Boolean(c.promoAllowed && couponsMasterOn);
+  const effectiveDynamicAllowed = Boolean(c.dynamicPricingEnabled && dynamicMasterOn);
+
+  let promoDiscount = 0;
+  let promoReason = 'No promo applied';
+  let promoFreeDelivery = false;
+
+  if (promoChoice === 'corner_code') {
+    if (!effectivePromoAllowed) {
+      promoReason = !couponsMasterOn ? 'Blocked by Owner master coupons toggle' : 'Promo coupons disabled for this corner';
+    } else if (!c.promoCode) {
+      promoReason = 'No corner-specific promo code configured';
+    } else {
+      let raw = 0;
+      if (c.promoMaxPercent !== null && Number(c.promoMaxPercent) > 0) {
+        raw = Math.round((base * Math.min(50, Number(c.promoMaxPercent))) / 100);
+      } else if (c.promoMaxAmount !== null && Number(c.promoMaxAmount) > 0) {
+        raw = Math.round(Number(c.promoMaxAmount));
+      }
+      if (c.promoMaxAmount !== null && Number(c.promoMaxAmount) > 0) {
+        raw = Math.min(raw, Math.round(Number(c.promoMaxAmount)));
+      }
+      promoDiscount = Math.max(0, Math.min(base, raw));
+      promoReason = `${c.promoCode} applied`;
+    }
+  } else if (promoChoice === 'store_promo') {
+    if (!effectivePromoAllowed) {
+      promoReason = !couponsMasterOn ? 'Blocked by Owner master coupons toggle' : 'Promo coupons disabled for this corner';
+    } else if (!rules.offerActive) {
+      promoReason = 'Store promo offer is currently OFF';
+    } else if (base < rules.offerMinOrder) {
+      promoReason = `Below store promo min ₹${rules.offerMinOrder}`;
+    } else {
+      const isFlat = ['flat', 'fixed', 'amount'].includes(rules.offerDiscountType);
+      let raw = isFlat
+        ? Math.max(0, Math.round(Number(rules.offerDiscountAmount) || 0))
+        : Math.round((base * Math.min(50, Math.max(1, Number(rules.offerDiscountPercent) || 20))) / 100);
+      if (c.promoMaxPercent !== null && Number(c.promoMaxPercent) > 0) {
+        raw = Math.min(raw, Math.round((base * Math.min(50, Number(c.promoMaxPercent))) / 100));
+      }
+      if (c.promoMaxAmount !== null && Number(c.promoMaxAmount) > 0) {
+        raw = Math.min(raw, Math.round(Number(c.promoMaxAmount)));
+      }
+      promoDiscount = Math.max(0, Math.min(base, raw));
+      promoFreeDelivery = Boolean(rules.offerFreeDelivery);
+      promoReason = `${rules.offerCode} applied (caps enforced)`;
+    }
+  }
+
+  let dealDiscount = 0;
+  let dealReason = 'Dynamic deal not applied';
+  if (applyDynamicDeal) {
+    if (!effectiveDynamicAllowed) {
+      dealReason = !dynamicMasterOn ? 'Blocked by Owner master deals toggle' : 'Dynamic pricing disabled for this corner';
+    } else {
+      const minOrder = c.dynamicPricingMinOrder !== null && c.dynamicPricingMinOrder !== undefined
+        ? Math.max(10, Number(c.dynamicPricingMinOrder))
+        : rules.unlockedDealsMinOrder;
+      const pct = c.dynamicPricingDiscountPct !== null && c.dynamicPricingDiscountPct !== undefined
+        ? Math.min(50, Math.max(1, Number(c.dynamicPricingDiscountPct)))
+        : rules.unlockedDealsDiscountPct;
+      if (base >= minOrder) {
+        dealDiscount = Math.max(0, Math.min(base, Math.round((base * pct) / 100)));
+        dealReason = `${pct}% Deal unlocked (min ₹${minOrder})`;
+      } else {
+        dealReason = `Need ₹${minOrder}+ for ${pct}% deal`;
+      }
+    }
+  }
+
+  const promoSplit = splitDiscountByBearer(promoDiscount, c.couponBearerMode);
+  const dealSplit = splitDiscountByBearer(dealDiscount, c.couponBearerMode);
+  let cornerDeduction = promoSplit.cornerDeduction + dealSplit.cornerDeduction;
+  let saveraAbsorbedDiscount = promoSplit.ownerDeduction + dealSplit.ownerDeduction;
+  if (cornerDeduction > base) {
+    saveraAbsorbedDiscount += (cornerDeduction - base);
+    cornerDeduction = base;
+  }
+
+  const netBeforeSoftware = Math.max(0, Math.round((base - cornerDeduction) * 100) / 100);
+  const dailySoftwareFeeRate = Math.max(0, Number(c.defaultSoftwareFee) || 0);
+  const rawDays = Math.max(0, Math.round(Number(unsettledDays) || 0));
+  const chargeableDays = alreadyChargedToday ? Math.max(0, rawDays - 1) : rawDays;
+  const softwareFee = base > 0
+    ? Math.max(0, Math.round(dailySoftwareFeeRate * chargeableDays * 100) / 100)
+    : 0;
+  const netCornerPayout = Math.max(0, Math.round((netBeforeSoftware - softwareFee) * 100) / 100);
+
+  let deliveryFee = 0;
+  let deliveryFormulaLabel = 'Free Delivery (₹0)';
+  if (cleanScope === 'outside_only') {
+    if (c.cornerOnlyDeliveryMode === 'fixed') {
+      deliveryFee = Math.max(0, Math.round(Number(c.cornerOnlyDeliveryFee) || 0));
+      deliveryFormulaLabel = `Fixed Corner-Only Fee: ₹${deliveryFee}`;
+    } else if (c.cornerOnlyDeliveryMode === 'rider_distance') {
+      deliveryFee = computeCornerRiderDistanceFee(safeDist, rules);
+      const cfg = rules.payoutConfig || {};
+      if (cfg.activeMethod === 'flat_linear') {
+        deliveryFormulaLabel = `Flat Distance: ${safeDist.toFixed(1)} km × ₹${cfg.flatLinear?.ratePerKm ?? 30}/km`;
+      } else {
+        const tier = cfg.activeMethod === 'tiered_milestone' ? (cfg.tieredMilestone || {}) : (cfg.tieredStandard || {});
+        const basePay = Number(tier.basePay ?? 25);
+        const baseKm = Number(tier.baseKm ?? 1.0);
+        const extraKmRate = Number(tier.extraKmRate ?? 10);
+        deliveryFormulaLabel = `Tiered: ₹${basePay} first ${baseKm} km + ₹${extraKmRate}/km (${safeDist.toFixed(1)} km)`;
+      }
+    }
+  } else {
+    const isFree = promoFreeDelivery || (rules.freeDeliveryEnabled && (rules.freeDeliveryThreshold === 0 || (rules.freeDeliveryThreshold > 0 && base >= rules.freeDeliveryThreshold)));
+    deliveryFee = isFree ? 0 : rules.deliveryFeeStandard;
+    deliveryFormulaLabel = isFree
+      ? (promoFreeDelivery ? `Free via ${rules.offerCode}` : `Free (Mixed order ≥ ₹${rules.freeDeliveryThreshold})`)
+      : `Standard Mixed Fee: ₹${rules.deliveryFeeStandard} (Free at ₹${rules.freeDeliveryThreshold}+)`;
+  }
+
+  const outsideCornerCount = multiCorner ? 2 : 1;
+  const handoverMode = resolveCornerItemHandoverMode(c, cleanScope, outsideCornerCount, rules);
+
+  return {
+    cornerBaseSubtotal: base,
+    orderScope: cleanScope,
+    multiCorner: Boolean(multiCorner),
+    distanceKm: safeDist,
+    promoDiscount,
+    dealDiscount,
+    totalCustomerDiscount: promoDiscount + dealDiscount,
+    promoReason,
+    dealReason,
+    couponBearerMode: c.couponBearerMode,
+    cornerDeduction,
+    saveraAbsorbedDiscount,
+    netBeforeSoftware,
+    dailySoftwareFeeRate,
+    chargeableDays,
+    softwareFee,
+    netCornerPayout,
+    deliveryFee,
+    deliveryFormulaLabel,
+    handoverMode
   };
 }

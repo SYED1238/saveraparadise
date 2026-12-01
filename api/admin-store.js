@@ -17,9 +17,12 @@ import {
 } from './order-action.js';
 import {
   toStorefrontCorner,
+  toCornerPartnerProfile,
   normalizeCornerRecord,
   sanitizeCornerInput,
+  sanitizeStoreRulesForCorner,
   buildCornerPortalDishes,
+  buildCornerPartnerLedger,
   computeCornerUnsettledAndLedger,
   getOperationalDayKey,
   resolveEffectiveDishInStock
@@ -646,18 +649,33 @@ export default async function handler(req, res) {
         const simCorners = Array.isArray(body.simulateCorners) ? body.simulateCorners : [];
         const rawCorner = simCorners.find(c => String(c.id || '').trim().toLowerCase() === scope.cornerId);
         if (!rawCorner) return res.status(404).json({ error: 'Corner not found' });
-        const safeCorner = toStorefrontCorner(rawCorner);
-        if (safeCorner.cornerType !== 'outside') {
+        const partnerCorner = toCornerPartnerProfile(rawCorner);
+        if (partnerCorner.cornerType !== 'outside') {
           return res.status(403).json({ error: 'Personal corners do not have an external vendor portal' });
         }
         const todayKey = getOperationalDayKey();
         const simDishes = (Array.isArray(body.simulateDishes) ? body.simulateDishes : []).map(d => ({
           ...d,
-          in_stock: resolveEffectiveDishInStock(d, todayKey)
+          in_stock: resolveEffectiveDishInStock(d, null)
         }));
         const simPricing = Array.isArray(body.simulatePricing) ? body.simulatePricing : [];
         const dishes = buildCornerPortalDishes(simDishes, simPricing, scope.cornerId);
-        return res.status(200).json({ success: true, corner: safeCorner, dishes, operationalDayKey: todayKey });
+        const storeRules = sanitizeStoreRulesForCorner(body.simulateSettings || {});
+        const ledger = buildCornerPartnerLedger(
+          Array.isArray(body.simulateOrders) ? body.simulateOrders : [],
+          rawCorner,
+          simPricing,
+          Array.isArray(body.simulatePayouts) ? body.simulatePayouts : []
+        );
+        return res.status(200).json({
+          success: true,
+          corner: partnerCorner,
+          dishes,
+          categories: Array.isArray(body.simulateCategories) ? body.simulateCategories : [],
+          storeRules,
+          ledger,
+          operationalDayKey: todayKey
+        });
       }
       if (action === 'corner_toggle_open') {
         const scope = resolveCornerScopeId(body, auth, userRole);
@@ -674,7 +692,7 @@ export default async function handler(req, res) {
         const isOpen = Boolean(body.isOpen ?? body.is_open_by_corner);
         return res.status(200).json({
           success: true,
-          corner: toStorefrontCorner({ ...rawCorner, is_open_by_corner: isOpen })
+          corner: toCornerPartnerProfile({ ...rawCorner, is_open_by_corner: isOpen })
         });
       }
       if (action === 'corner_toggle_stock') {
@@ -723,20 +741,38 @@ export default async function handler(req, res) {
         const softwareFee = (rawFee !== undefined && rawFee !== null && rawFee !== '')
           ? Math.max(0, Math.round(Number(rawFee) || 0))
           : Math.max(0, Math.round(Number(st.calculatedDailySoftwareFee ?? st.defaultSoftwareFee ?? 0) || 0));
+        const simOrders = Array.isArray(body.simulateOrders) ? body.simulateOrders : [];
+        const matchedOrders = simOrders.filter(o => st.unsettledOrderIds.includes(o.id));
+        const createdTimes = matchedOrders.map(o => Number(o.created_at) || 0).filter(Boolean);
+        const periodFrom = createdTimes.length > 0 ? Math.min(...createdTimes) : Date.now();
+        const periodTo = createdTimes.length > 0 ? Math.max(...createdTimes) : Date.now();
         const netPaid = Math.max(0, st.unsettledNetCornerShare - softwareFee);
+        const paymentMethod = body.paymentMethod
+          ? String(body.paymentMethod).trim().slice(0, 40)
+          : (body.payment_method ? String(body.payment_method).trim().slice(0, 40) : 'manual');
+        const payoutRefStr = body.payoutRef ? String(body.payoutRef).trim().slice(0, 80) : '';
+        const rawNotes = body.notes ?? body.note;
+        const notesStr = [payoutRefStr ? `Ref: ${payoutRefStr}` : '', rawNotes ? String(rawNotes).trim() : ''].filter(Boolean).join(' • ').slice(0, 240);
         const payout = {
           id: `cpay_${cleanCid}_${Date.now()}`,
           corner_id: cleanCid,
+          period_from: periodFrom,
+          period_to: periodTo,
           order_ids: st.unsettledOrderIds,
+          order_count: st.unsettledOrderCount,
           item_count: st.unsettledItemCount,
-          gross_corner_sales: st.unsettledGrossSales,
-          coupon_deduction_corner: st.unsettledCouponDeduction,
+          corner_gross_sales: st.unsettledGrossSales,
+          coupon_deduction: st.unsettledCouponDeduction,
           net_corner_share: st.unsettledNetCornerShare,
+          owner_markup_earned: st.unsettledOwnerMarkup,
           software_fee: softwareFee,
           net_paid: netPaid,
-          payout_ref: body.payoutRef ? String(body.payoutRef).trim().slice(0, 80) : null,
-          note: body.note ? String(body.note).trim().slice(0, 240) : null,
-          paid_at: new Date().toISOString()
+          payment_method: paymentMethod,
+          notes: notesStr,
+          paid_by: auth.payload?.role || 'owner',
+          paid_at: new Date().toISOString(),
+          gross_corner_sales: st.unsettledGrossSales,
+          coupon_deduction_corner: st.unsettledCouponDeduction
         };
         return res.status(200).json({ success: true, payout, updatedOrderIds: st.unsettledOrderIds });
       }
@@ -1051,9 +1087,17 @@ export default async function handler(req, res) {
         }
         if (cleanUpdates.name) {
           const catSlug = cleanUpdates.slug || id;
-          await sb.from('dishes')
-            .update({ category_name: cleanUpdates.name })
-            .or(`category.eq.${id},category.eq.${catSlug}`);
+          const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+          const safeSlug = String(catSlug || '').replace(/[^a-zA-Z0-9_-]/g, '');
+          const orClauses = [
+            safeId ? `category.eq.${safeId}` : '',
+            (safeSlug && safeSlug !== safeId) ? `category.eq.${safeSlug}` : ''
+          ].filter(Boolean).join(',');
+          if (orClauses) {
+            await sb.from('dishes')
+              .update({ category_name: cleanUpdates.name })
+              .or(orClauses);
+          }
         }
         return res.status(200).json({ success: true, data });
       }
@@ -1193,6 +1237,22 @@ export default async function handler(req, res) {
 
         if (userRole === 'rider' && !existingRow) {
           return res.status(404).json({ error: 'Rider profile not found' });
+        }
+
+        if (userRole !== 'rider' && (!existingRow || existingRow.pin !== pin)) {
+          if (getPinRole(pin)) {
+            return res.status(409).json({ error: 'PIN conflicts with Main Kitchen or Owner PIN' });
+          }
+          const { data: cornerPins, error: cpErr } = await sb.from('corners').select('id, pin_hash, pin_salt');
+          if (cpErr && cpErr.code !== '42P01' && !String(cpErr.message || '').includes('does not exist')) {
+            throw cpErr;
+          }
+          const hasCornerPinCollision = (cornerPins || []).some(c =>
+            c.pin_hash && verifyCornerPinHash(pin, c.pin_salt || '', c.pin_hash)
+          );
+          if (hasCornerPinCollision) {
+            return res.status(409).json({ error: 'PIN already assigned to a food corner' });
+          }
         }
 
         if (userRole !== 'rider' && originalPin && originalPin !== pin) {
@@ -1476,23 +1536,49 @@ export default async function handler(req, res) {
         if (cornerRow.corner_type !== 'outside') {
           return res.status(403).json({ error: 'Personal corners do not have an external vendor portal' });
         }
-        const [{ data: rawDishes, error: dErr }, { data: pricingRows }, { data: rawCats }] = await Promise.all([
+        const [
+          { data: rawDishes, error: dErr },
+          { data: pricingRows },
+          { data: rawCats },
+          settingsRes,
+          payoutsRes,
+          ordersRes
+        ] = await Promise.all([
           sb.from('dishes').select('*').eq('corner_id', scope.cornerId).order('sort_order', { ascending: true }),
           sb.from('corner_dish_pricing').select('dish_id, corner_id, corner_price').eq('corner_id', scope.cornerId),
-          sb.from('categories').select('id, name, emoji, slug, corner_id, sort_order').eq('corner_id', scope.cornerId).order('sort_order', { ascending: true })
+          sb.from('categories').select('id, name, emoji, slug, corner_id, sort_order').eq('corner_id', scope.cornerId).order('sort_order', { ascending: true }),
+          sb.from('store_settings').select('settings').eq('id', 'restaurant_config').maybeSingle(),
+          sb.from('corner_payouts').select('id, corner_id, period_from, period_to, order_ids, order_count, item_count, corner_gross_sales, coupon_deduction, net_corner_share, software_fee, net_paid, payment_method, notes, paid_at').eq('corner_id', scope.cornerId).order('paid_at', { ascending: false }).limit(100),
+          sb.from('orders').select('id, status, items, address_details, settled_corners, created_at').eq('status', 'delivered').order('created_at', { ascending: false }).limit(1500)
         ]);
         if (dErr) throw dErr;
+        let rawSettings = settingsRes?.data?.settings;
+        if (!rawSettings || typeof rawSettings !== 'object') {
+          try {
+            const { data: mainSet } = await sb.from('store_settings').select('settings').eq('id', 'main_settings').maybeSingle();
+            if (mainSet?.settings && typeof mainSet.settings === 'object') rawSettings = mainSet.settings;
+          } catch {}
+        }
+        const storeRules = sanitizeStoreRulesForCorner(rawSettings || {});
+        const ledger = buildCornerPartnerLedger(
+          Array.isArray(ordersRes?.data) ? ordersRes.data : [],
+          cornerRow,
+          pricingRows || [],
+          Array.isArray(payoutsRes?.data) ? payoutsRes.data : []
+        );
         const todayKey = getOperationalDayKey();
         const effectiveDishes = (rawDishes || []).map(d => ({
           ...d,
-          in_stock: resolveEffectiveDishInStock(d, todayKey)
+          in_stock: resolveEffectiveDishInStock(d, null)
         }));
         const dishes = buildCornerPortalDishes(effectiveDishes, pricingRows || [], scope.cornerId);
         return res.status(200).json({
           success: true,
-          corner: toStorefrontCorner(cornerRow),
+          corner: toCornerPartnerProfile(cornerRow),
           dishes,
           categories: rawCats || [],
+          storeRules,
+          ledger,
           operationalDayKey: todayKey
         });
       }
@@ -1520,7 +1606,7 @@ export default async function handler(req, res) {
         invalidatePublicCornersCache();
         invalidateOrderActionMemoryCache();
         invalidateKitchenPollCache();
-        return res.status(200).json({ success: true, corner: toStorefrontCorner(updated) });
+        return res.status(200).json({ success: true, corner: toCornerPartnerProfile(updated) });
       }
 
       case 'corner_toggle_stock': {
@@ -1596,25 +1682,33 @@ export default async function handler(req, res) {
 
         const matchedOrders = (ordersRows || []).filter(o => st.unsettledOrderIds.includes(o.id));
         const createdTimes = matchedOrders.map(o => Number(o.created_at) || 0).filter(Boolean);
-        const periodStart = createdTimes.length > 0 ? Math.min(...createdTimes) : Date.now();
-        const periodEnd = createdTimes.length > 0 ? Math.max(...createdTimes) : Date.now();
+        const periodFrom = createdTimes.length > 0 ? Math.min(...createdTimes) : Date.now();
+        const periodTo = createdTimes.length > 0 ? Math.max(...createdTimes) : Date.now();
         const netPaid = Math.max(0, st.unsettledNetCornerShare - softwareFee);
         const payoutId = `cpay_${cleanCid}_${Date.now()}`;
+        const paymentMethod = body.paymentMethod
+          ? String(body.paymentMethod).trim().slice(0, 40)
+          : (body.payment_method ? String(body.payment_method).trim().slice(0, 40) : 'manual');
+        const payoutRefStr = body.payoutRef ? String(body.payoutRef).trim().slice(0, 80) : '';
+        const rawNotes = body.notes ?? body.note;
+        const notesStr = [payoutRefStr ? `Ref: ${payoutRefStr}` : '', rawNotes ? String(rawNotes).trim() : ''].filter(Boolean).join(' • ').slice(0, 240);
 
         const payoutPayload = {
           id: payoutId,
           corner_id: cleanCid,
-          period_start: periodStart,
-          period_end: periodEnd,
+          period_from: periodFrom,
+          period_to: periodTo,
           order_ids: st.unsettledOrderIds,
+          order_count: st.unsettledOrderCount,
           item_count: st.unsettledItemCount,
-          gross_corner_sales: st.unsettledGrossSales,
-          coupon_deduction_corner: st.unsettledCouponDeduction,
+          corner_gross_sales: st.unsettledGrossSales,
+          coupon_deduction: st.unsettledCouponDeduction,
           net_corner_share: st.unsettledNetCornerShare,
+          owner_markup_earned: st.unsettledOwnerMarkup,
           software_fee: softwareFee,
           net_paid: netPaid,
-          payout_ref: body.payoutRef ? String(body.payoutRef).trim().slice(0, 80) : null,
-          note: body.note ? String(body.note).trim().slice(0, 240) : null,
+          payment_method: paymentMethod,
+          notes: notesStr,
           paid_by: auth.payload?.role || 'owner',
           paid_at: new Date().toISOString()
         };
@@ -1625,13 +1719,19 @@ export default async function handler(req, res) {
         for (const order of matchedOrders) {
           const prevSettled = (order.settled_corners && typeof order.settled_corners === 'object') ? order.settled_corners : {};
           const nextSettled = { ...prevSettled, [cleanCid]: payoutId };
-          await sb.from('orders').update({ settled_corners: nextSettled }).eq('id', order.id);
+          const { error: updErr } = await sb.from('orders').update({ settled_corners: nextSettled }).eq('id', order.id);
+          if (updErr) throw updErr;
         }
 
         invalidateOrderActionMemoryCache();
+        const savedPayout = insertedPayout || payoutPayload;
         return res.status(200).json({
           success: true,
-          payout: insertedPayout || payoutPayload,
+          payout: {
+            ...savedPayout,
+            gross_corner_sales: savedPayout.corner_gross_sales,
+            coupon_deduction_corner: savedPayout.coupon_deduction
+          },
           updatedOrderIds: st.unsettledOrderIds
         });
       }

@@ -16,19 +16,34 @@ import {
   unlockAudioContext
 } from './notificationService.js';
 import { requestWakeLock, releaseWakeLock } from './wakeLockService.js';
+import { createBackNavigationManager } from './navigationBackService.js';
+import {
+  RESTAURANT_ANCHOR,
+  computeRoadDistanceKm,
+  getOperationalDayKey,
+  sanitizeStoreRulesForCorner
+} from './api/_corners.js';
 
 // Set portal identity BEFORE initialization so corner token/cache isolation holds
 dataService.portalType = 'corner';
 
 const CORNER_ID_KEY = 'savera_corner_active_id';
 const POLL_INTERVAL_MS = 20000;
+const backNav = createBackNavigationManager('corner');
 
 let currentCornerId = '';
 let currentCorner = null;
 let cornerDishes = [];
 let cornerCategories = [];
+let currentStoreRules = sanitizeStoreRulesForCorner({});
+let currentCornerLedger = null;
+
 let currentView = 'orders';
 let currentOrderFilter = 'active';
+let currentMenuStockFilter = 'all';
+let menuSearchQuery = '';
+let currentLedgerTab = 'orders';
+
 let soundEnabled = true;
 let pollTimer = null;
 let lastPollSignature = '';
@@ -49,9 +64,13 @@ function showToast(message, durationMs = 3200) {
   }, durationMs);
 }
 
-function formatINR(amount) {
+function formatINR(amount, forceDecimals = false) {
   const num = Number(amount) || 0;
-  return `₹${Math.round(num * 100) / 100}`;
+  const rounded = Math.round(num * 100) / 100;
+  if (forceDecimals || Math.abs(rounded - Math.round(rounded)) > 0.001) {
+    return `₹${rounded.toFixed(2)}`;
+  }
+  return `₹${Math.round(rounded).toLocaleString('en-IN')}`;
 }
 
 function decodeTokenCornerId(token) {
@@ -119,13 +138,34 @@ async function syncAndroidToken() {
   } catch {}
 }
 
+function describeDeliveryModeShort(corner) {
+  const mode = String(corner?.cornerOnlyDeliveryMode || 'free');
+  if (mode === 'fixed') return `${formatINR(corner?.cornerOnlyDeliveryFee || 0)} Fixed Deliv`;
+  if (mode === 'rider_distance') return 'Distance Delivery';
+  return 'Free Corner Deliv';
+}
+
+function describeHandoverShort(corner) {
+  const mode = String(corner?.handoverMode || 'auto');
+  if (mode === 'always_savera') return 'Always Savera Lobby';
+  if (mode === 'always_direct') return 'Always Direct Pickup';
+  return 'Auto Dispatch';
+}
+
+function describeBearerMode(mode) {
+  if (mode === 'corner') return '100% Corner Absorbs';
+  if (mode === 'split_50_50') return '50 / 50 Split (Savera / Corner)';
+  return '100% Savera Absorbs';
+}
+
 function renderCornerHeader() {
   const emojiEl = document.getElementById('corner-brand-emoji');
   const nameEl = document.getElementById('corner-portal-name');
   const subEl = document.getElementById('corner-portal-subtitle');
   const toggleBtn = document.getElementById('btn-corner-shop-toggle');
-  const toggleLabel = document.getElementById('corner-shop-toggle-label');
   const lockedBanner = document.getElementById('corner-locked-banner');
+  const dayTextEl = document.getElementById('corner-ops-day-text');
+  const routeTextEl = document.getElementById('corner-ops-route-text');
 
   const corner = currentCorner || {};
   if (emojiEl) {
@@ -139,50 +179,72 @@ function renderCornerHeader() {
     }
   }
   if (nameEl) nameEl.textContent = corner.name || 'Corner Partner';
+  const dayKey = corner.operationalDayKey || getOperationalDayKey();
   if (subEl) {
-    const dayStr = corner.operationalDayKey ? ` • Day ${corner.operationalDayKey}` : '';
-    subEl.textContent = `Corner Rate View • Live Dispatch${dayStr}`;
+    subEl.textContent = `Corner Rate • Live Dispatch`;
+  }
+  if (dayTextEl) {
+    dayTextEl.textContent = `Day ${dayKey}`;
+  }
+  if (routeTextEl) {
+    routeTextEl.textContent = `${describeHandoverShort(corner)} • ${describeDeliveryModeShort(corner)}`;
   }
 
   const lockedByKitchen = corner.isEnabledByKitchen === false;
-  const isOpen = corner.isOpen !== false;
+  const isOpen = (corner.isOpenByCorner ?? corner.isOpen) !== false;
 
   if (lockedBanner) {
-    lockedBanner.style.display = lockedByKitchen ? 'block' : 'none';
+    lockedBanner.style.display = lockedByKitchen ? 'flex' : 'none';
   }
-  if (toggleBtn && toggleLabel) {
+  if (toggleBtn) {
     toggleBtn.classList.remove('is-open', 'is-closed', 'is-locked');
     if (lockedByKitchen) {
       toggleBtn.classList.add('is-locked');
-      toggleLabel.textContent = 'Locked by Kitchen';
-      toggleBtn.innerHTML = `<i class="fa-solid fa-lock"></i> <span id="corner-shop-toggle-label">Locked by Kitchen</span>`;
+      toggleBtn.innerHTML = `<i class="fa-solid fa-lock"></i> <span id="corner-shop-toggle-label">Locked</span>`;
     } else if (isOpen) {
       toggleBtn.classList.add('is-open');
-      toggleBtn.innerHTML = `<i class="fa-solid fa-circle-check"></i> <span id="corner-shop-toggle-label">Shop Open</span>`;
+      toggleBtn.innerHTML = `<i class="fa-solid fa-circle-check"></i> <span id="corner-shop-toggle-label">Open</span>`;
     } else {
       toggleBtn.classList.add('is-closed');
-      toggleBtn.innerHTML = `<i class="fa-solid fa-circle-pause"></i> <span id="corner-shop-toggle-label">Shop Closed</span>`;
+      toggleBtn.innerHTML = `<i class="fa-solid fa-circle-pause"></i> <span id="corner-shop-toggle-label">Closed</span>`;
     }
   }
 }
 
+function extractCornerStatusValue(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'object') return String(raw.status || '').trim();
+  return String(raw).trim();
+}
+
+function getOrderCornerEntry(order, cid = currentCornerId) {
+  if (!order || !cid || !order.cornerStatuses) return null;
+  if (Object.prototype.hasOwnProperty.call(order.cornerStatuses, cid)) {
+    return order.cornerStatuses[cid];
+  }
+  const lower = String(cid).trim().toLowerCase();
+  const matchedKey = Object.keys(order.cornerStatuses).find(k => String(k).trim().toLowerCase() === lower);
+  return matchedKey ? order.cornerStatuses[matchedKey] : null;
+}
+
 function getScopedOrders() {
   const all = dataService.getOrders() || [];
-  const cid = currentCornerId;
+  const cid = String(currentCornerId || '').trim().toLowerCase();
   if (!cid) return [];
   return all.filter(o => {
     if (!o) return false;
-    if (o.cornerStatuses && Object.prototype.hasOwnProperty.call(o.cornerStatuses, cid)) return true;
+    if (getOrderCornerEntry(o, cid)) return true;
     const items = Array.isArray(o.items) ? o.items : [];
-    return items.some(it => String(it?.cornerId || it?.corner_id || '') === cid);
+    return items.some(it => String(it?.cornerId || it?.corner_id || '').trim().toLowerCase() === cid);
   });
 }
 
 function getOrderCornerStatus(order) {
   const cid = currentCornerId;
   if (!order || !cid) return 'pending';
-  const raw = order.cornerStatuses && order.cornerStatuses[cid];
-  if (raw) return String(raw);
+  const raw = getOrderCornerEntry(order, cid);
+  const flat = extractCornerStatusValue(raw);
+  if (flat) return flat;
   if (order.status === 'delivered' || order.status === 'picked_up' || order.status === 'ready_for_pickup') {
     return 'ready';
   }
@@ -191,14 +253,40 @@ function getOrderCornerStatus(order) {
 }
 
 function getCornerLineItems(order) {
-  const cid = currentCornerId;
+  const cid = String(currentCornerId || '').trim().toLowerCase();
+  if (!cid) return [];
   const items = Array.isArray(order?.items) ? order.items : [];
-  return items.filter(it => !cid || !it.cornerId || String(it.cornerId) === cid);
+  return items.filter(it => String(it?.cornerId || it?.corner_id || '').trim().toLowerCase() === cid);
+}
+
+function getCornerOrderFinancials(order) {
+  const cid = String(currentCornerId || '').trim().toLowerCase();
+  const items = getCornerLineItems(order);
+  const computedBase = items.reduce((sum, it) => sum + ((Number(it.cornerPrice ?? it.price) || 0) * Math.max(1, Number(it.quantity ?? it.qty) || 1)), 0);
+  const acct = order?.cornerAccounting?.[cid] || null;
+  const baseTotal = acct
+    ? (Number(acct.cornerBaseTotal) || computedBase)
+    : (Number(order?.cornerSubtotal ?? computedBase) || computedBase);
+  const cornerDeduction = acct
+    ? Math.max(0, Number(acct.cornerDeduction) || 0)
+    : Math.max(0, Number(order?.cornerDeduction ?? 0) || 0);
+  const netShare = acct
+    ? Math.max(0, Number(acct.netCornerShare ?? (baseTotal - cornerDeduction)))
+    : Math.max(0, Number(order?.cornerNetShare ?? (baseTotal - cornerDeduction)));
+  const settledMap = order?.settledCorners || order?.settled_corners || {};
+  const settledPayoutId = (settledMap && typeof settledMap === 'object') ? (settledMap[cid] || null) : null;
+  return {
+    items,
+    baseTotal,
+    cornerDeduction,
+    netShare,
+    settledPayoutId
+  };
 }
 
 function isOrderTerminalForCorner(order) {
   if (!order) return true;
-  if (['delivered', 'cancelled', 'picked_up', 'rejected'].includes(order.status)) return true;
+  if (['delivered', 'cancelled', 'picked_up', 'rejected', 'undelivered'].includes(order.status)) return true;
   return false;
 }
 
@@ -225,7 +313,12 @@ function checkCornerAlarm(orders) {
     pendingOrders.forEach(o => {
       if (!knownOrderIds.has(o.id)) {
         knownOrderIds.add(o.id);
-        sendSystemNotification('New FoodBliz Corner Order', `Order ${o.id} received. Tap to accept & prepare.`);
+        sendSystemNotification({
+          title: 'New FoodBliz Corner Order',
+          body: `Order ${o.id} received. Tap to accept & prepare.`,
+          tag: `corner-order-${o.id}`,
+          soundType: 'kitchen_alarm'
+        });
       }
     });
   } else {
@@ -234,21 +327,34 @@ function checkCornerAlarm(orders) {
   }
 }
 
+function isOrderBringToSavera(order) {
+  const pickupType = String(order?.pickupLocationType || 'outside_corner');
+  const myEntry = getOrderCornerEntry(order, currentCornerId);
+  const entryHandover = (myEntry && typeof myEntry === 'object') ? String(myEntry.handoverMode || '').trim() : '';
+  if (entryHandover === 'bring_to_savera') return true;
+  if (entryHandover === 'rider_direct') return false;
+  return pickupType === 'savera_main';
+}
+
 function formatHandoverContext(order) {
-  const pickupType = String(order.pickupLocationType || 'outside_corner');
   const statuses = order.cornerStatuses || {};
   const entries = Object.entries(statuses);
   const myStatus = getOrderCornerStatus(order);
+  const isBringToSavera = isOrderBringToSavera(order);
+  const lowerCid = String(currentCornerId || '').trim().toLowerCase();
 
-  if (pickupType === 'savera_main') {
+  if (isBringToSavera) {
     if (myStatus === 'handed_over' || myStatus === 'ready') {
-      const stillPending = entries.filter(([k, st]) => k !== currentCornerId && !['ready', 'handed_over'].includes(st));
+      const stillPending = entries.filter(([k, st]) => {
+        const statusVal = extractCornerStatusValue(st) || 'pending';
+        return String(k).trim().toLowerCase() !== lowerCid && !['ready', 'handed_over'].includes(statusVal);
+      });
       if (stillPending.length > 0) {
-        return `Handed to Savera Main • PUBG Lobby waiting for Main Kitchen (${stillPending.length} remaining)`;
+        return `Handed to Savera Main • Waiting for Main Kitchen (${stillPending.length} remaining)`;
       }
       return 'All Lobby Items Ready • Dispatched to Rider';
     }
-    return 'PUBG Lobby (Mixed Order): Prepare & Hand Over to Savera Main Kitchen';
+    return 'Mixed Lobby Order: Prepare & Hand Over to Savera Main Kitchen';
   }
 
   if (myStatus === 'ready' || myStatus === 'handed_over') {
@@ -264,7 +370,10 @@ function renderCornerOrders() {
   const activeBadge = document.getElementById('corner-active-count');
   const filterActiveCount = document.getElementById('corner-filter-active-count');
   const filterAllCount = document.getElementById('corner-filter-all-count');
-  if (activeBadge) activeBadge.textContent = String(activeOrders.length);
+  if (activeBadge) {
+    activeBadge.textContent = String(activeOrders.length);
+    activeBadge.style.display = activeOrders.length > 0 ? 'inline-flex' : 'none';
+  }
   if (filterActiveCount) filterActiveCount.textContent = `(${activeOrders.length})`;
   if (filterAllCount) filterAllCount.textContent = `(${orders.length})`;
 
@@ -285,18 +394,19 @@ function renderCornerOrders() {
   }
 
   grid.innerHTML = displayOrders.map(order => {
-    const items = getCornerLineItems(order);
+    const fin = getCornerOrderFinancials(order);
+    const items = fin.items;
     const cStatus = getOrderCornerStatus(order);
-    const pickupType = String(order.pickupLocationType || 'outside_corner');
     const isNew = cStatus === 'pending';
-    const cornerTotal = items.reduce((sum, it) => sum + ((Number(it.price) || 0) * Math.max(1, Number(it.quantity) || 1)), 0);
     const createdStr = order.createdAt
       ? new Date(order.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
       : '';
-    const bagPinHtml = order.bagPin
-      ? `<span class="corner-bag-pill"><i class="fa-solid fa-shield"></i> Bag PIN: ${escapeHtml(String(order.bagPin))}</span>`
+    const bagCodeVal = order.pickupCode || order.pickup_code || order.bagPin;
+    const bagPinHtml = bagCodeVal
+      ? `<span class="corner-bag-pill"><i class="fa-solid fa-shield"></i> Bag PIN: ${escapeHtml(String(bagCodeVal))}</span>`
       : '';
 
+    const isBringToSavera = isOrderBringToSavera(order);
     let actionHtml = '';
     if (!isOrderTerminalForCorner(order)) {
       if (cStatus === 'pending') {
@@ -305,8 +415,8 @@ function renderCornerOrders() {
             <i class="fa-solid fa-fire-burner"></i> Accept &amp; Start Preparing
           </button>`;
       } else if (cStatus === 'accepted' || cStatus === 'cooking') {
-        const targetStatus = pickupType === 'savera_main' ? 'handed_over' : 'ready';
-        const btnLabel = pickupType === 'savera_main'
+        const targetStatus = isBringToSavera ? 'handed_over' : 'ready';
+        const btnLabel = isBringToSavera
           ? '<i class="fa-solid fa-people-carry-box"></i> Hand Over to Savera Main'
           : '<i class="fa-solid fa-motorcycle"></i> Ready for Rider Dispatch';
         actionHtml = `
@@ -315,30 +425,32 @@ function renderCornerOrders() {
           </button>`;
       } else {
         actionHtml = `
-          <div style="padding: 10px 12px; border-radius: 10px; background: #D1FAE5; color: #065F46; font-weight: 800; font-size: 0.84rem; text-align: center;">
-            <i class="fa-solid fa-check-double"></i> ${pickupType === 'savera_main' ? 'Handed Over to Savera Main' : 'Ready for Rider'}
+          <div class="corner-done-pill">
+            <i class="fa-solid fa-check-double"></i> ${isBringToSavera ? 'Handed Over to Savera Main' : 'Ready for Rider'}
           </div>`;
       }
     } else {
       actionHtml = `
-        <div style="padding: 8px 12px; border-radius: 10px; background: #F3F4F6; color: #4B5563; font-weight: 800; font-size: 0.82rem; text-align: center; text-transform: capitalize;">
+        <div class="corner-terminal-pill">
           Order ${escapeHtml(String(order.status || 'completed').replace(/_/g, ' '))}
         </div>`;
     }
 
     const note = order.notes || order.customerNotes || '';
     const noteHtml = note
-      ? `<div style="font-size: 0.78rem; background: #FFFBEB; border: 1px solid #FDE68A; padding: 6px 8px; border-radius: 8px; color: #92400E;">
+      ? `<div style="font-size: 0.78rem; background: #FFFBEB; border: 1px solid #FDE68A; padding: 7px 10px; border-radius: 10px; color: #92400E;">
            <strong>Note:</strong> ${escapeHtml(note)}
          </div>`
       : '';
 
+    const scopeLabel = order.orderScope === 'mixed' ? 'Mixed Order' : 'Corner-Only';
+
     return `
       <article class="corner-order-card ${isNew ? 'is-new' : ''}" data-order-card="${escapeHtml(order.id)}">
         <div class="corner-order-head">
-          <div>
+          <div style="min-width: 0;">
             <div class="corner-order-id">${escapeHtml(order.id)}</div>
-            <div style="font-size: 0.74rem; color: var(--corner-muted); font-weight: 600;">${escapeHtml(createdStr)} &bull; ${escapeHtml(cStatus.replace(/_/g, ' ').toUpperCase())}</div>
+            <div class="corner-order-meta">${escapeHtml(createdStr)} &bull; ${escapeHtml(cStatus.replace(/_/g, ' ').toUpperCase())} &bull; ${scopeLabel}</div>
           </div>
           ${bagPinHtml}
         </div>
@@ -346,7 +458,7 @@ function renderCornerOrders() {
         <div class="corner-items-list">
           ${items.map(it => {
             const qty = Math.max(1, Number(it.quantity) || 1);
-            const lineRate = (Number(it.price) || 0) * qty;
+            const lineRate = (Number(it.cornerPrice ?? it.price) || 0) * qty;
             return `
               <div class="corner-item-row">
                 <span>${qty} &times; ${escapeHtml(it.name || 'Item')}</span>
@@ -355,16 +467,28 @@ function renderCornerOrders() {
           }).join('')}
         </div>
 
-        <div style="display: flex; justify-content: space-between; align-items: center; font-weight: 800; font-size: 0.96rem;">
-          <span>Corner Rate Total</span>
-          <span style="color: #059669;">${formatINR(cornerTotal)}</span>
+        <div class="corner-order-total-box">
+          <div class="corner-order-total-row">
+            <span>Corner Rate Total</span>
+            <span class="corner-order-total-val">${formatINR(fin.baseTotal)}</span>
+          </div>
+          ${fin.cornerDeduction > 0 ? `
+            <div class="corner-order-deduct-note">
+              <span>Coupon/Deal Share (Bearer)</span>
+              <span>−${formatINR(fin.cornerDeduction)}</span>
+            </div>
+            <div class="corner-order-total-row" style="font-size: 0.84rem; padding-top: 2px; border-top: 1px dashed #E5DCCB;">
+              <span>Net Corner Share</span>
+              <span class="corner-order-total-val">${formatINR(fin.netShare)}</span>
+            </div>
+          ` : ''}
         </div>
 
         ${noteHtml}
 
         <div class="corner-handover-badge">
-          <i class="fa-solid ${pickupType === 'savera_main' ? 'fa-right-left' : 'fa-motorcycle'}"></i>
-          ${escapeHtml(formatHandoverContext(order))}
+          <i class="fa-solid ${isBringToSavera ? 'fa-right-left' : 'fa-motorcycle'}"></i>
+          <span>${escapeHtml(formatHandoverContext(order))}</span>
         </div>
 
         ${actionHtml}
@@ -396,9 +520,26 @@ function renderCornerOrders() {
 
 function renderCornerMenu() {
   const grid = document.getElementById('corner-menu-grid');
+  const allCountEl = document.getElementById('corner-menu-count-all');
+  const inCountEl = document.getElementById('corner-menu-count-in');
+  const outCountEl = document.getElementById('corner-menu-count-out');
+  const oosBadgeEl = document.getElementById('corner-oos-count');
+
+  const allDishes = Array.isArray(cornerDishes) ? cornerDishes : [];
+  const inStockList = allDishes.filter(d => (d.inStock ?? d.in_stock ?? d.available) !== false);
+  const outStockList = allDishes.filter(d => (d.inStock ?? d.in_stock ?? d.available) === false);
+
+  if (allCountEl) allCountEl.textContent = `(${allDishes.length})`;
+  if (inCountEl) inCountEl.textContent = `(${inStockList.length})`;
+  if (outCountEl) outCountEl.textContent = `(${outStockList.length})`;
+  if (oosBadgeEl) {
+    oosBadgeEl.textContent = String(outStockList.length);
+    oosBadgeEl.style.display = outStockList.length > 0 ? 'inline-flex' : 'none';
+  }
+
   if (!grid) return;
 
-  if (!Array.isArray(cornerDishes) || cornerDishes.length === 0) {
+  if (allDishes.length === 0) {
     grid.innerHTML = `
       <div class="corner-empty">
         <i class="fa-solid fa-utensils" style="font-size: 1.6rem; margin-bottom: 8px; opacity: 0.6;"></i>
@@ -408,19 +549,43 @@ function renderCornerMenu() {
     return;
   }
 
-  const catMap = new Map((cornerCategories || []).map(c => [c.id, c.name]));
+  const query = menuSearchQuery.trim().toLowerCase();
+  const filteredDishes = allDishes.filter(dish => {
+    const isAvailable = (dish.inStock ?? dish.in_stock ?? dish.available) !== false;
+    if (currentMenuStockFilter === 'in' && !isAvailable) return false;
+    if (currentMenuStockFilter === 'out' && isAvailable) return false;
+    if (query && !String(dish.name || '').toLowerCase().includes(query)) return false;
+    return true;
+  });
 
-  grid.innerHTML = cornerDishes.map(dish => {
-    const isAvailable = dish.available !== false;
+  if (filteredDishes.length === 0) {
+    grid.innerHTML = `
+      <div class="corner-empty">
+        <i class="fa-solid fa-magnifying-glass" style="font-size: 1.4rem; margin-bottom: 8px; opacity: 0.6;"></i>
+        <div style="font-weight: 800;">No matching dishes found</div>
+        <div style="font-size: 0.8rem; margin-top: 4px;">Try clearing your search or switching stock filter.</div>
+      </div>`;
+    return;
+  }
+
+  const catMap = new Map();
+  (cornerCategories || []).forEach(c => {
+    if (c?.id) catMap.set(c.id, c.name);
+    if (c?.slug) catMap.set(c.slug, c.name);
+  });
+
+  grid.innerHTML = filteredDishes.map(dish => {
+    const isAvailable = (dish.inStock ?? dish.in_stock ?? dish.available) !== false;
     const stockMode = String(dish.stockOutMode || dish.stock_out_mode || (isAvailable ? 'in_stock' : 'manual'));
-    const imgUrl = sanitizeUrl(dish.image || '') || '/biryani-plate-1.png';
+    const safeImg = sanitizeUrl(dish.image || '');
+    const imgUrl = (safeImg && safeImg !== '#') ? safeImg : '/biryani-plate-1.png';
     const catName = catMap.get(dish.category) || 'Specials';
 
-    let stockBadge = `<span style="background: #D1FAE5; color: #065F46; padding: 3px 8px; border-radius: 9999px; font-size: 0.72rem; font-weight: 800;">In Stock</span>`;
+    let stockBadge = `<span style="background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46; padding: 3px 8px; border-radius: 9999px; font-size: 0.7rem; font-weight: 800;">In Stock</span>`;
     if (!isAvailable) {
       stockBadge = stockMode === 'today'
-        ? `<span style="background: #FEF3C7; color: #92400E; padding: 3px 8px; border-radius: 9999px; font-size: 0.72rem; font-weight: 800;">Out Today (Auto-On 1 AM)</span>`
-        : `<span style="background: #FEE2E2; color: #991B1B; padding: 3px 8px; border-radius: 9999px; font-size: 0.72rem; font-weight: 800;">Out Until Pressed On</span>`;
+        ? `<span style="background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; padding: 3px 8px; border-radius: 9999px; font-size: 0.7rem; font-weight: 800;">Out Today (Auto-On 1 AM)</span>`
+        : `<span style="background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; padding: 3px 8px; border-radius: 9999px; font-size: 0.7rem; font-weight: 800;">Out Until Pressed On</span>`;
     }
 
     return `
@@ -428,10 +593,10 @@ function renderCornerMenu() {
         <div class="corner-dish-head">
           <img class="corner-dish-img" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(dish.name || 'Dish')}" loading="lazy">
           <div style="flex: 1; min-width: 0;">
-            <div style="font-weight: 800; font-size: 0.96rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(dish.name || '')}</div>
-            <div style="font-size: 0.75rem; color: var(--corner-muted); font-weight: 600;">${escapeHtml(catName)}</div>
-            <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap;">
-              <span style="font-weight: 800; color: #191817; font-size: 0.9rem;">Corner Rate: ${formatINR(dish.price)}</span>
+            <div style="font-weight: 800; font-size: 0.94rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(dish.name || '')}</div>
+            <div style="font-size: 0.74rem; color: var(--fb-ink-muted); font-weight: 600;">${escapeHtml(catName)}</div>
+            <div style="display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap;">
+              <span style="font-weight: 800; color: var(--fb-charcoal); font-size: 0.86rem;">Corner Rate: ${formatINR(dish.price)}</span>
               ${stockBadge}
             </div>
           </div>
@@ -474,6 +639,447 @@ function renderCornerMenu() {
   });
 }
 
+function resolveEffectiveCornerLedger() {
+  const corner = currentCorner || {};
+  const dailyRate = Math.max(0, Number(currentCornerLedger?.dailySoftwareFeeRate ?? corner.defaultSoftwareFee ?? 0) || 0);
+  if (currentCornerLedger && typeof currentCornerLedger === 'object') {
+    return {
+      ...currentCornerLedger,
+      unsettledCustomerDiscount: Math.max(0, Number(currentCornerLedger.unsettledCustomerDiscount) || 0),
+      dailySoftwareFeeRate: dailyRate
+    };
+  }
+
+  // Fallback local calculation from synced delivered orders if offline/before first ledger response
+  const scoped = getScopedOrders();
+  const delivered = scoped.filter(o => String(o.status || '').toLowerCase() === 'delivered');
+  const cid = String(currentCornerId || '').trim().toLowerCase();
+  const unsettledDaysSet = new Set();
+  let unsettledCount = 0;
+  let unsettledItems = 0;
+  let unsettledGross = 0;
+  let unsettledCustomerDisc = 0;
+  let unsettledDed = 0;
+  let unsettledNetShare = 0;
+
+  for (const o of delivered) {
+    const fin = getCornerOrderFinancials(o);
+    if (!fin.settledPayoutId) {
+      const acct = o?.cornerAccounting?.[cid] || null;
+      const promoDisc = Number(o?.cornerPromoDiscount ?? o?.corner_promo_discount ?? acct?.promoDiscount ?? 0) || 0;
+      const dealDisc = Number(o?.cornerDealDiscount ?? o?.corner_deal_discount ?? acct?.dealDiscount ?? 0) || 0;
+      const orderCustDisc = Math.max(fin.cornerDeduction, Math.max(0, promoDisc + dealDisc));
+
+      unsettledCount += 1;
+      unsettledItems += fin.items.reduce((s, it) => s + Math.max(1, Number(it.quantity) || 1), 0);
+      unsettledGross += fin.baseTotal;
+      unsettledCustomerDisc += orderCustDisc;
+      unsettledDed += fin.cornerDeduction;
+      unsettledNetShare += fin.netShare;
+      unsettledDaysSet.add(getOperationalDayKey(o.createdAt || Date.now()));
+    }
+  }
+  const dayCount = unsettledDaysSet.size;
+  const swFee = unsettledCount > 0 ? Math.round(dailyRate * dayCount * 100) / 100 : 0;
+  const netPayable = Math.max(0, Math.round((unsettledNetShare - swFee) * 100) / 100);
+  return {
+    deliveredOrderCount: delivered.length,
+    unsettledOrderCount: unsettledCount,
+    unsettledItemCount: unsettledItems,
+    unsettledGrossSales: unsettledGross,
+    unsettledCustomerDiscount: unsettledCustomerDisc,
+    unsettledCouponDeduction: unsettledDed,
+    unsettledNetCornerShare: unsettledNetShare,
+    dailySoftwareFeeRate: dailyRate,
+    calculatedDailySoftwareFee: swFee,
+    unsettledDayCount: dayCount,
+    chargeableSoftwareFeeDayCount: dayCount,
+    unsettledNetPayable: netPayable,
+    totalPaidOut: 0,
+    payoutHistory: []
+  };
+}
+
+function renderCalculatedBreakdown(ledger) {
+  const corner = currentCorner || {};
+  const rules = currentStoreRules || sanitizeStoreRulesForCorner({});
+  const effectiveLedger = ledger || resolveEffectiveCornerLedger();
+
+  const baseSubtotal = Math.max(0, Number(effectiveLedger.unsettledGrossSales) || 0);
+  const customerDiscount = Math.max(0, Number(effectiveLedger.unsettledCustomerDiscount) || 0);
+  const cornerDeduction = Math.max(0, Number(effectiveLedger.unsettledCouponDeduction) || 0);
+  const netBeforeSoftware = Math.max(
+    0,
+    Number(effectiveLedger.unsettledNetCornerShare ?? Math.max(0, baseSubtotal - cornerDeduction)) || 0
+  );
+  const dailyRate = Math.max(0, Number(effectiveLedger.dailySoftwareFeeRate ?? corner.defaultSoftwareFee ?? 0) || 0);
+  const chargeableDays = Math.max(0, Number(effectiveLedger.chargeableSoftwareFeeDayCount) || 0);
+  const softwareFee = Math.max(0, Number(effectiveLedger.calculatedDailySoftwareFee) || 0);
+  const netPayout = Math.max(0, Number(effectiveLedger.unsettledNetPayable) || 0);
+  const saveraAbsorbed = Math.max(0, customerDiscount - cornerDeduction);
+
+  const outBase = document.getElementById('calc-out-base');
+  const outCustDisc = document.getElementById('calc-out-cust-disc');
+  const outBearerTag = document.getElementById('calc-out-bearer-tag');
+  const outCornerDeduct = document.getElementById('calc-out-corner-deduct');
+  const outBeforeSw = document.getElementById('calc-out-before-sw');
+  const outSwFormula = document.getElementById('calc-out-sw-formula');
+  const outSwFee = document.getElementById('calc-out-sw-fee');
+  const outNetPayout = document.getElementById('calc-out-net-payout');
+  const outNetNote = document.getElementById('calc-out-net-note');
+  const outDelivFee = document.getElementById('calc-out-delivery-fee');
+  const outDelivFormula = document.getElementById('calc-out-delivery-formula');
+  const outRoute = document.getElementById('calc-out-route');
+
+  if (outBase) outBase.textContent = formatINR(baseSubtotal);
+  if (outCustDisc) {
+    outCustDisc.textContent = customerDiscount > 0 ? `−${formatINR(customerDiscount)}` : '₹0';
+  }
+  if (outBearerTag) {
+    outBearerTag.textContent = `(${describeBearerMode(corner.couponBearerMode)})`;
+  }
+  if (outCornerDeduct) {
+    outCornerDeduct.textContent = cornerDeduction > 0 ? `−${formatINR(cornerDeduction)}` : '₹0';
+  }
+  if (outBeforeSw) outBeforeSw.textContent = formatINR(netBeforeSoftware);
+  if (outSwFormula) {
+    outSwFormula.textContent = `(${formatINR(dailyRate)}/day × ${chargeableDays}d)`;
+  }
+  if (outSwFee) {
+    outSwFee.textContent = softwareFee > 0 ? `−${formatINR(softwareFee)}` : '₹0';
+  }
+  if (outNetPayout) outNetPayout.textContent = formatINR(netPayout);
+  if (outNetNote) {
+    const unsettledOrders = Math.max(0, Number(effectiveLedger.unsettledOrderCount) || 0);
+    const noteParts = [];
+    if (unsettledOrders > 0) {
+      noteParts.push(`${unsettledOrders} unsettled delivered order${unsettledOrders === 1 ? '' : 's'}`);
+    }
+    if (saveraAbsorbed > 0) {
+      noteParts.push(`Savera absorbs ${formatINR(saveraAbsorbed)} of customer discount`);
+    }
+    outNetNote.textContent = noteParts.length > 0
+      ? `${noteParts.join(' • ')} • Paid directly to you in manual Owner settlement`
+      : 'Paid directly to you in manual Owner settlement';
+  }
+
+  // Delivery Charge & Dispatch Route derived strictly from active Kitchen & Owner rules
+  const delivMode = String(corner.cornerOnlyDeliveryMode || 'free');
+  const payoutCfg = rules.payoutConfig || {};
+  let delivBadge = 'FREE (₹0)';
+  let delivFormula = 'Free Delivery (₹0)';
+  if (delivMode === 'fixed') {
+    const fixedFee = Math.max(0, Math.round(Number(corner.cornerOnlyDeliveryFee) || 0));
+    delivBadge = fixedFee === 0 ? 'FREE (₹0)' : formatINR(fixedFee);
+    delivFormula = fixedFee === 0
+      ? 'Free Delivery (₹0)'
+      : `Fixed Corner-Only Fee: ${formatINR(fixedFee)}`;
+  } else if (delivMode === 'rider_distance') {
+    if (payoutCfg.activeMethod === 'flat_linear') {
+      const rate = Number(payoutCfg.flatLinear?.ratePerKm ?? 30);
+      delivBadge = `${formatINR(rate)}/km`;
+      delivFormula = `Flat Distance Formula: ${formatINR(rate)}/km from Corner GPS`;
+    } else {
+      const tier = payoutCfg.activeMethod === 'tiered_milestone'
+        ? (payoutCfg.tieredMilestone || {})
+        : (payoutCfg.tieredStandard || {});
+      const basePay = Number(tier.basePay ?? 25);
+      const baseKm = Number(tier.baseKm ?? 1.0);
+      const extraKmRate = Number(tier.extraKmRate ?? 10);
+      delivBadge = `From ${formatINR(basePay)}`;
+      delivFormula = `Tiered: ${formatINR(basePay)} first ${baseKm} km + ${formatINR(extraKmRate)}/km (from Corner GPS)`;
+    }
+  }
+  if (outDelivFee) outDelivFee.textContent = delivBadge;
+  if (outDelivFormula) outDelivFormula.textContent = delivFormula;
+
+  if (outRoute) {
+    const handoverMode = String(corner.handoverMode || 'auto');
+    const isBringToSavera = handoverMode === 'always_savera';
+    const routeLabel = isBringToSavera
+      ? 'Bring & Hand Over to Savera Main Kitchen Lobby'
+      : 'Rider Direct Pickup from Your Corner Shop';
+    outRoute.innerHTML = `<i class="fa-solid ${isBringToSavera ? 'fa-right-left' : 'fa-motorcycle'}"></i> Dispatch Route: ${escapeHtml(routeLabel)}`;
+  }
+}
+
+function renderCornerRulesGrid() {
+  const grid = document.getElementById('corner-rules-grid');
+  if (!grid) return;
+  const corner = currentCorner || {};
+  const rules = currentStoreRules || sanitizeStoreRulesForCorner({});
+
+  const dailySwRate = Math.max(0, Number(corner.defaultSoftwareFee) || 0);
+
+  // Delivery rule label
+  const delivMode = String(corner.cornerOnlyDeliveryMode || 'free');
+  const payoutCfg = rules.payoutConfig || {};
+  let delivTitle = 'Free Delivery (₹0)';
+  let delivDesc = 'Corner-only orders ship free to customers.';
+  if (delivMode === 'fixed') {
+    delivTitle = `Fixed ${formatINR(corner.cornerOnlyDeliveryFee || 0)} Fee`;
+    delivDesc = `Flat ${formatINR(corner.cornerOnlyDeliveryFee || 0)} charged to customers on Corner-only orders.`;
+  } else if (delivMode === 'rider_distance') {
+    if (payoutCfg.activeMethod === 'flat_linear') {
+      const rate = payoutCfg.flatLinear?.ratePerKm ?? 30;
+      delivTitle = `Distance Rate (₹${rate}/km)`;
+      delivDesc = `Calculated from your Corner GPS pin using Owner's Flat Linear Rider formula (₹${rate}/km).`;
+    } else {
+      const tier = payoutCfg.activeMethod === 'tiered_milestone' ? (payoutCfg.tieredMilestone || {}) : (payoutCfg.tieredStandard || {});
+      delivTitle = `Tiered Distance (₹${tier.basePay ?? 25} base)`;
+      delivDesc = `From Corner GPS: ₹${tier.basePay ?? 25} for first ${tier.baseKm ?? 1} km + ₹${tier.extraKmRate ?? 10}/km extra (Owner formula).`;
+    }
+  }
+  const mixedDelivNote = rules.freeDeliveryEnabled !== false
+    ? `Mixed w/ Savera: Free at ${formatINR(rules.freeDeliveryThreshold ?? 250)}+, else ${formatINR(rules.deliveryFeeStandard ?? 40)}.`
+    : `Mixed w/ Savera: ${formatINR(rules.deliveryFeeStandard ?? 40)} standard fee.`;
+
+  // Handover rule
+  const handoverMode = String(corner.handoverMode || 'auto');
+  const handoverTitle = handoverMode === 'always_savera'
+    ? 'Always Bring to Savera Main'
+    : (handoverMode === 'always_direct' ? 'Always Rider Direct Pickup' : 'Auto Smart Dispatch');
+  const multiModeLabel = rules.multiCornerPickupMode === 'rider_direct'
+    ? 'Rider Visits Corners Directly'
+    : 'Corners Bring to Savera Main';
+
+  // Coupons rule
+  const couponsMaster = rules.cornersCouponsMasterEnabled !== false;
+  const promoOn = Boolean(corner.promoAllowed && couponsMaster);
+  const promoCaps = [];
+  if (corner.promoMaxPercent) promoCaps.push(`${corner.promoMaxPercent}% cap`);
+  if (corner.promoMaxAmount) promoCaps.push(`${formatINR(corner.promoMaxAmount)} cap`);
+
+  // Dynamic deals rule
+  const dealsMaster = rules.cornersDynamicPricingMasterEnabled !== false;
+  const dealsOn = Boolean(corner.dynamicPricingEnabled && dealsMaster);
+  const dealMin = corner.dynamicPricingMinOrder ?? rules.unlockedDealsMinOrder ?? 299;
+  const dealPct = corner.dynamicPricingDiscountPct ?? rules.unlockedDealsDiscountPct ?? 15;
+
+  // GPS distance from Savera Main
+  const hasGps = Number.isFinite(Number(corner.lat)) && Number.isFinite(Number(corner.lng));
+  const distFromSavera = hasGps
+    ? computeRoadDistanceKm(RESTAURANT_ANCHOR.lat, RESTAURANT_ANCHOR.lng, corner.lat, corner.lng)
+    : null;
+
+  grid.innerHTML = `
+    <article class="corner-rule-card">
+      <div class="crc-head">
+        <span class="crc-title"><i class="fa-solid fa-laptop-code"></i> Daily Software Cost</span>
+        <span class="crc-badge ${dailySwRate > 0 ? 'is-info' : 'is-on'}">${dailySwRate > 0 ? `${formatINR(dailySwRate)}/day` : '₹0 / Free'}</span>
+      </div>
+      <div class="crc-val">${formatINR(dailySwRate)} per active day</div>
+      <div class="crc-desc">Charged once per operational day (1:00 AM IST cutoff) that has delivered orders. Never double-charged on the same day.</div>
+    </article>
+
+    <article class="corner-rule-card">
+      <div class="crc-head">
+        <span class="crc-title"><i class="fa-solid fa-truck-fast"></i> Delivery Formula</span>
+        <span class="crc-badge is-info">${escapeHtml(delivMode.replace(/_/g, ' ').toUpperCase())}</span>
+      </div>
+      <div class="crc-val">${escapeHtml(delivTitle)}</div>
+      <div class="crc-desc">${escapeHtml(delivDesc)} ${escapeHtml(mixedDelivNote)}</div>
+    </article>
+
+    <article class="corner-rule-card">
+      <div class="crc-head">
+        <span class="crc-title"><i class="fa-solid fa-right-left"></i> Dispatch &amp; Handover</span>
+        <span class="crc-badge is-info">${escapeHtml(handoverMode.toUpperCase())}</span>
+      </div>
+      <div class="crc-val">${escapeHtml(handoverTitle)}</div>
+      <div class="crc-desc">Mixed w/ Main Kitchen goes to Savera Lobby unless set Always Direct. Multi-Corner setting: <strong>${escapeHtml(multiModeLabel)}</strong>.</div>
+    </article>
+
+    <article class="corner-rule-card">
+      <div class="crc-head">
+        <span class="crc-title"><i class="fa-solid fa-ticket"></i> Promo Coupons &amp; Bearer</span>
+        <span class="crc-badge ${promoOn ? 'is-on' : 'is-off'}">${promoOn ? 'Active' : (!couponsMaster ? 'Owner Paused' : 'Disabled')}</span>
+      </div>
+      <div class="crc-val">${escapeHtml(describeBearerMode(corner.couponBearerMode))}</div>
+      <div class="crc-desc">${promoOn ? `Code: <strong>${escapeHtml(corner.promoCode || rules.offerCode || 'Store Promo')}</strong>${promoCaps.length ? ` (${escapeHtml(promoCaps.join(', '))})` : ''}.` : 'Coupons do not apply to your items right now.'}</div>
+    </article>
+
+    <article class="corner-rule-card">
+      <div class="crc-head">
+        <span class="crc-title"><i class="fa-solid fa-bolt"></i> Dynamic Deals</span>
+        <span class="crc-badge ${dealsOn ? 'is-on' : 'is-off'}">${dealsOn ? 'Active' : (!dealsMaster ? 'Owner Paused' : 'Disabled')}</span>
+      </div>
+      <div class="crc-val">${dealsOn ? `${dealPct}% OFF on ${formatINR(dealMin)}+` : 'No Auto Deal'}</div>
+      <div class="crc-desc">${dealsOn ? `Unlocked automatically when your corner cart subtotal hits ${formatINR(dealMin)}. Follows ${escapeHtml(describeBearerMode(corner.couponBearerMode))}.` : 'Automatic threshold discounts are turned off.'}</div>
+    </article>
+
+    <article class="corner-rule-card">
+      <div class="crc-head">
+        <span class="crc-title"><i class="fa-solid fa-location-dot"></i> Corner GPS &amp; Zone</span>
+        <span class="crc-badge is-on">${rules.deliveryRadiusKm || 7} km Zone</span>
+      </div>
+      <div class="crc-val">${distFromSavera !== null ? `${distFromSavera < 1 ? `${Math.round(distFromSavera * 1000)}m` : `${distFromSavera.toFixed(1)} km`} from Savera` : 'At Savera Main Anchor'}</div>
+      <div class="crc-desc">${escapeHtml(corner.addressLabel || 'Standard Savera Paradise landmark • Riders navigate to this pin for direct pickup.')}</div>
+    </article>
+  `;
+}
+
+function renderCornerLedgerLists(ledger) {
+  const ordersPanel = document.getElementById('corner-ledger-orders-panel');
+  const payoutsPanel = document.getElementById('corner-ledger-payouts-panel');
+  const ordersCountEl = document.getElementById('corner-ledger-orders-count');
+  const payoutsCountEl = document.getElementById('corner-ledger-payouts-count');
+
+  const deliveredOrders = getScopedOrders().filter(o => String(o.status || '').toLowerCase() === 'delivered');
+  const payoutHistory = Array.isArray(ledger?.payoutHistory) ? ledger.payoutHistory : [];
+
+  if (ordersCountEl) ordersCountEl.textContent = `(${deliveredOrders.length})`;
+  if (payoutsCountEl) payoutsCountEl.textContent = `(${payoutHistory.length})`;
+
+  if (ordersPanel) {
+    if (deliveredOrders.length === 0) {
+      ordersPanel.innerHTML = `<div class="corner-empty"><div style="font-weight:800;">No delivered orders yet</div><div style="font-size:0.78rem; margin-top:4px;">Delivered orders appear here with exact base &amp; net share math.</div></div>`;
+    } else {
+      ordersPanel.innerHTML = deliveredOrders.slice(0, 40).map(order => {
+        const fin = getCornerOrderFinancials(order);
+        const dtStr = order.createdAt
+          ? new Date(order.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+          : '--';
+        const opDay = getOperationalDayKey(order.createdAt || Date.now());
+        const isSettled = Boolean(fin.settledPayoutId);
+        return `
+          <article class="corner-ledger-card">
+            <div class="clc-head">
+              <div>
+                <div class="corner-order-id">${escapeHtml(order.id)}</div>
+                <div class="corner-order-meta">${escapeHtml(dtStr)} &bull; Day ${escapeHtml(opDay)}</div>
+              </div>
+              <span class="clc-badge ${isSettled ? 'is-paid' : 'is-pending'}">
+                ${isSettled ? '<i class="fa-solid fa-check-double"></i> Settled' : '<i class="fa-regular fa-clock"></i> Pending Payout'}
+              </span>
+            </div>
+            <div class="clc-math">
+              <div class="clc-row">
+                <span>Corner Base (${fin.items.reduce((s, it) => s + Math.max(1, Number(it.quantity) || 1), 0)} items)</span>
+                <strong class="corner-ledger-amt">${formatINR(fin.baseTotal)}</strong>
+              </div>
+              ${fin.cornerDeduction > 0 ? `
+                <div class="clc-row" style="color: #DC2626;">
+                  <span>Coupon/Deal Share</span>
+                  <strong class="corner-ledger-amt">−${formatINR(fin.cornerDeduction)}</strong>
+                </div>
+              ` : ''}
+              <div class="clc-row" style="font-weight: 800; color: #059669; border-top: 1px dashed #EFE6D5; padding-top: 4px;">
+                <span>Your Net Share</span>
+                <strong class="corner-ledger-amt">${formatINR(fin.netShare)}</strong>
+              </div>
+            </div>
+          </article>`;
+      }).join('');
+    }
+  }
+
+  if (payoutsPanel) {
+    if (payoutHistory.length === 0) {
+      payoutsPanel.innerHTML = `<div class="corner-empty"><div style="font-weight:800;">No payouts recorded yet</div><div style="font-size:0.78rem; margin-top:4px;">When the Owner settles your balance, receipts appear here with software fee deductions.</div></div>`;
+    } else {
+      payoutsPanel.innerHTML = payoutHistory.slice(0, 40).map(p => {
+        const dtStr = p.paid_at ? new Date(p.paid_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '--';
+        return `
+          <article class="corner-ledger-card">
+            <div class="clc-head">
+              <div>
+                <strong style="font-size: 0.9rem; color: var(--fb-charcoal);">${escapeHtml(dtStr)}</strong>
+                <div class="corner-order-meta">${Number(p.order_count) || 0} orders &bull; ${Number(p.item_count) || 0} items &bull; ${escapeHtml(String(p.payment_method || 'manual').toUpperCase())}</div>
+              </div>
+              <span class="clc-badge is-paid"><i class="fa-solid fa-circle-check"></i> Paid</span>
+            </div>
+            <div class="clc-math">
+              <div class="clc-row">
+                <span>Corner Gross Sales</span>
+                <strong class="corner-ledger-amt">${formatINR(p.corner_gross_sales)}</strong>
+              </div>
+              ${Number(p.coupon_deduction) > 0 ? `
+                <div class="clc-row" style="color: #DC2626;">
+                  <span>Coupon Share Deducted</span>
+                  <strong class="corner-ledger-amt">−${formatINR(p.coupon_deduction)}</strong>
+                </div>
+              ` : ''}
+              <div class="clc-row">
+                <span>Corner Share Before Fee</span>
+                <strong class="corner-ledger-amt">${formatINR(p.net_corner_share)}</strong>
+              </div>
+              <div class="clc-row" style="color: #DC2626;">
+                <span>Daily Software Cost Deducted</span>
+                <strong class="corner-ledger-amt">−${formatINR(p.software_fee)}</strong>
+              </div>
+              <div class="clc-row" style="font-weight: 800; color: #065F46; background: #ECFDF5; padding: 6px 8px; border-radius: 8px; margin-top: 2px;">
+                <span>Net Paid to You</span>
+                <strong class="corner-ledger-amt">${formatINR(p.net_paid)}</strong>
+              </div>
+              ${p.notes ? `<div style="font-size: 0.72rem; color: var(--fb-ink-muted); margin-top: 2px;"><strong>Ref:</strong> ${escapeHtml(p.notes)}</div>` : ''}
+            </div>
+          </article>`;
+      }).join('');
+    }
+  }
+}
+
+function renderCornerPaymentsView() {
+  const ledger = resolveEffectiveCornerLedger();
+  const activeOrders = getScopedOrders().filter(o => !isOrderTerminalForCorner(o));
+  const inFlightValue = activeOrders.reduce((s, o) => s + getCornerOrderFinancials(o).netShare, 0);
+
+  const dueText = formatINR(ledger.unsettledNetPayable);
+  const opsDueEl = document.getElementById('corner-ops-due-val');
+  const tabDueBadge = document.getElementById('corner-payments-due-badge');
+  if (opsDueEl) opsDueEl.textContent = dueText;
+  if (tabDueBadge) {
+    tabDueBadge.textContent = dueText;
+    tabDueBadge.style.display = ledger.unsettledNetPayable > 0 ? 'inline-flex' : 'none';
+  }
+
+  const heroDueEl = document.getElementById('corner-pay-net-due');
+  const heroSubEl = document.getElementById('corner-pay-hero-sub');
+  const heroBaseEl = document.getElementById('corner-pay-base');
+  const heroCouponEl = document.getElementById('corner-pay-coupon');
+  const heroSwLabelEl = document.getElementById('corner-pay-software-label');
+  const heroSwEl = document.getElementById('corner-pay-software');
+
+  if (heroDueEl) heroDueEl.textContent = dueText;
+  if (heroSubEl) {
+    heroSubEl.textContent = ledger.unsettledOrderCount > 0
+      ? `${ledger.unsettledOrderCount} unsettled delivered order${ledger.unsettledOrderCount === 1 ? '' : 's'} across ${ledger.chargeableSoftwareFeeDayCount} chargeable day${ledger.chargeableSoftwareFeeDayCount === 1 ? '' : 's'}`
+      : 'All delivered orders settled • New orders accumulate here';
+  }
+  if (heroBaseEl) heroBaseEl.textContent = formatINR(ledger.unsettledGrossSales);
+  if (heroCouponEl) heroCouponEl.textContent = ledger.unsettledCouponDeduction > 0 ? `−${formatINR(ledger.unsettledCouponDeduction)}` : '₹0';
+  if (heroSwLabelEl) {
+    heroSwLabelEl.textContent = `Software (${formatINR(ledger.dailySoftwareFeeRate)}×${ledger.chargeableSoftwareFeeDayCount}d)`;
+  }
+  if (heroSwEl) heroSwEl.textContent = ledger.calculatedDailySoftwareFee > 0 ? `−${formatINR(ledger.calculatedDailySoftwareFee)}` : '₹0';
+
+  const kpiOrdersEl = document.getElementById('corner-kpi-unsettled-orders');
+  const kpiItemsEl = document.getElementById('corner-kpi-unsettled-items');
+  const kpiInflightEl = document.getElementById('corner-kpi-inflight');
+  const kpiInflightCntEl = document.getElementById('corner-kpi-inflight-count');
+  const kpiSwRateEl = document.getElementById('corner-kpi-software-rate');
+  const kpiSwNoteEl = document.getElementById('corner-kpi-software-note');
+  const kpiPaidTotalEl = document.getElementById('corner-kpi-paid-total');
+  const kpiPaidCntEl = document.getElementById('corner-kpi-paid-count');
+
+  if (kpiOrdersEl) kpiOrdersEl.textContent = `${ledger.unsettledOrderCount} order${ledger.unsettledOrderCount === 1 ? '' : 's'}`;
+  if (kpiItemsEl) kpiItemsEl.textContent = `${ledger.unsettledItemCount} items pending payout`;
+  if (kpiInflightEl) kpiInflightEl.textContent = formatINR(inFlightValue);
+  if (kpiInflightCntEl) kpiInflightCntEl.textContent = `${activeOrders.length} active order${activeOrders.length === 1 ? '' : 's'} preparing`;
+  if (kpiSwRateEl) kpiSwRateEl.textContent = `${formatINR(ledger.dailySoftwareFeeRate)}/day`;
+  if (kpiSwNoteEl) kpiSwNoteEl.textContent = `${ledger.chargeableSoftwareFeeDayCount || 0} day(s) currently chargeable`;
+  if (kpiPaidTotalEl) kpiPaidTotalEl.textContent = formatINR(ledger.totalPaidOut);
+  if (kpiPaidCntEl) {
+    const cnt = Array.isArray(ledger.payoutHistory) ? ledger.payoutHistory.length : 0;
+    kpiPaidCntEl.textContent = `${cnt} settlement${cnt === 1 ? '' : 's'} received`;
+  }
+
+  renderCalculatedBreakdown(ledger);
+  renderCornerRulesGrid();
+  renderCornerLedgerLists(ledger);
+}
+
 async function refreshPortalState(includeOrders = true) {
   const cid = resolveSessionCornerId();
   if (!cid) return;
@@ -487,6 +1093,12 @@ async function refreshPortalState(includeOrders = true) {
       });
       cornerDishes = Array.isArray(portalRes.dishes) ? portalRes.dishes : [];
       cornerCategories = Array.isArray(portalRes.categories) ? portalRes.categories : [];
+      if (portalRes.storeRules && typeof portalRes.storeRules === 'object') {
+        currentStoreRules = sanitizeStoreRulesForCorner(portalRes.storeRules);
+      }
+      if (portalRes.ledger && typeof portalRes.ledger === 'object') {
+        currentCornerLedger = portalRes.ledger;
+      }
       renderCornerHeader();
       renderCornerMenu();
     }
@@ -502,6 +1114,7 @@ async function refreshPortalState(includeOrders = true) {
     }
     renderCornerOrders();
   }
+  renderCornerPaymentsView();
 }
 
 async function runLightweightCornerPoll() {
@@ -518,24 +1131,41 @@ async function runLightweightCornerPoll() {
       headers: { Authorization: `Bearer ${token}` },
       cache: 'no-store'
     });
+    if (res.status === 403) {
+      let errData = {};
+      try { errData = await res.json(); } catch {}
+      if (errData?.lockedByKitchen || String(errData?.error || '').toLowerCase().includes('kitchen')) {
+        if (currentCorner) {
+          currentCorner.isEnabledByKitchen = false;
+          currentCorner.isOpenByCorner = false;
+          currentCorner.isOpen = false;
+          renderCornerHeader();
+        }
+      }
+      return;
+    }
     if (!res.ok) return;
     const data = await res.json();
-    if (data?.lockedByKitchen === true || data?.isEnabledByKitchen === false) {
+    if (!Array.isArray(data) && (data?.lockedByKitchen === true || data?.isEnabledByKitchen === false)) {
       if (currentCorner) {
         currentCorner.isEnabledByKitchen = false;
+        currentCorner.isOpenByCorner = false;
         currentCorner.isOpen = false;
         renderCornerHeader();
       }
       return;
     }
 
-    const sig = JSON.stringify({
-      count: data?.count ?? 0,
-      latest: data?.latestUpdatedAt ?? data?.latestCreatedAt ?? '',
-      open: data?.isOpen,
-      enabled: data?.isEnabledByKitchen,
-      ids: Array.isArray(data?.orders) ? data.orders.map(o => `${o.id}:${o.status}`).join(',') : ''
-    });
+    const pollOrders = Array.isArray(data) ? data : (Array.isArray(data?.orders) ? data.orders : []);
+    const sig = Array.isArray(data)
+      ? JSON.stringify(pollOrders.map(o => `${o.id}:${o.my_corner_status || o.status || ''}`))
+      : JSON.stringify({
+          count: data?.count ?? pollOrders.length,
+          latest: data?.latestUpdatedAt ?? data?.latestCreatedAt ?? '',
+          open: data?.isOpen,
+          enabled: data?.isEnabledByKitchen,
+          ids: pollOrders.map(o => `${o.id}:${o.my_corner_status || o.status}`).join(',')
+        });
 
     if (sig !== lastPollSignature) {
       lastPollSignature = sig;
@@ -551,8 +1181,11 @@ function startPolling() {
   pollTimer = setInterval(runLightweightCornerPoll, POLL_INTERVAL_MS);
 }
 
-function switchTab(viewName) {
-  currentView = viewName === 'menu' ? 'menu' : 'orders';
+function switchTab(viewName, recordHistory = true) {
+  const allowedViews = ['orders', 'menu', 'payments'];
+  const nextView = allowedViews.includes(viewName) ? viewName : 'orders';
+  currentView = nextView;
+
   document.querySelectorAll('.corner-view').forEach(v => v.classList.remove('active'));
   document.querySelectorAll('.corner-nav-pill').forEach(p => p.classList.remove('active'));
 
@@ -560,11 +1193,25 @@ function switchTab(viewName) {
   const targetTab = document.getElementById(`corner-tab-${currentView}`);
   if (targetView) targetView.classList.add('active');
   if (targetTab) targetTab.classList.add('active');
+
+  if (currentView === 'payments') {
+    renderCornerPaymentsView();
+  }
+
+  if (recordHistory) {
+    if (currentView === 'orders') {
+      backNav.removeStepDirect('corner-subview');
+    } else {
+      backNav.pushStep('corner-subview', () => switchTab('orders', false));
+    }
+  }
 }
 
 function wirePortalControls() {
   document.getElementById('corner-tab-orders')?.addEventListener('click', () => switchTab('orders'));
   document.getElementById('corner-tab-menu')?.addEventListener('click', () => switchTab('menu'));
+  document.getElementById('corner-tab-payments')?.addEventListener('click', () => switchTab('payments'));
+  document.getElementById('btn-corner-ops-due')?.addEventListener('click', () => switchTab('payments'));
 
   document.querySelectorAll('#corner-orders-filters .corner-filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -572,6 +1219,32 @@ function wirePortalControls() {
       document.querySelectorAll('#corner-orders-filters .corner-filter-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       renderCornerOrders();
+    });
+  });
+
+  document.getElementById('corner-menu-search')?.addEventListener('input', (e) => {
+    menuSearchQuery = String(e.target?.value || '');
+    renderCornerMenu();
+  });
+
+  document.querySelectorAll('#corner-menu-filters .corner-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      currentMenuStockFilter = btn.getAttribute('data-stock-filter') || 'all';
+      document.querySelectorAll('#corner-menu-filters .corner-filter-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderCornerMenu();
+    });
+  });
+
+  document.querySelectorAll('#corner-ledger-subtabs .corner-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      currentLedgerTab = btn.getAttribute('data-ledger-tab') || 'orders';
+      document.querySelectorAll('#corner-ledger-subtabs .corner-filter-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const ordersPanel = document.getElementById('corner-ledger-orders-panel');
+      const payoutsPanel = document.getElementById('corner-ledger-payouts-panel');
+      if (ordersPanel) ordersPanel.style.display = currentLedgerTab === 'orders' ? 'grid' : 'none';
+      if (payoutsPanel) payoutsPanel.style.display = currentLedgerTab === 'payouts' ? 'grid' : 'none';
     });
   });
 
@@ -594,13 +1267,15 @@ function wirePortalControls() {
       showToast('Turned off by Savera Main Kitchen. Contact Savera Kitchen to re-enable.');
       return;
     }
-    const nextOpen = currentCorner ? (currentCorner.isOpen === false) : false;
+    const currentlyOpen = currentCorner ? ((currentCorner.isOpenByCorner ?? currentCorner.isOpen) !== false) : false;
+    const nextOpen = !currentlyOpen;
     isTogglingOpen = true;
     try {
       const res = await dataService.toggleCornerOpen(currentCornerId, nextOpen);
       if (res && res.corner) {
         currentCorner = { ...currentCorner, ...res.corner };
       } else if (currentCorner) {
+        currentCorner.isOpenByCorner = nextOpen;
         currentCorner.isOpen = nextOpen;
       }
       renderCornerHeader();
@@ -609,6 +1284,7 @@ function wirePortalControls() {
       if (String(err?.message || '').toLowerCase().includes('kitchen')) {
         if (currentCorner) {
           currentCorner.isEnabledByKitchen = false;
+          currentCorner.isOpenByCorner = false;
           currentCorner.isOpen = false;
           renderCornerHeader();
         }
@@ -633,7 +1309,11 @@ function wirePortalControls() {
   });
 
   document.getElementById('btn-corner-refresh')?.addEventListener('click', () => {
-    refreshPortalState(true).then(() => showToast('Refreshed corner orders & stock'));
+    refreshPortalState(true).then(() => showToast('Refreshed corner orders, stock & ledger'));
+  });
+
+  document.getElementById('btn-corner-refresh-ledger')?.addEventListener('click', () => {
+    refreshPortalState(true).then(() => showToast('Synced latest payouts & rules'));
   });
 
   document.getElementById('btn-corner-logout')?.addEventListener('click', () => {
@@ -647,12 +1327,18 @@ function wirePortalControls() {
     } catch {}
     currentCornerId = '';
     currentCorner = null;
+    currentCornerLedger = null;
     isPortalBooted = false;
     const overlay = document.getElementById('corner-lock-overlay');
     if (overlay) {
       overlay.classList.remove('unlocked');
       overlay.style.display = 'flex';
     }
+  });
+
+  backNav.registerFallbackChecker({
+    isOpen: () => currentView !== 'orders',
+    close: () => switchTab('orders', false)
   });
 
   if (typeof document !== 'undefined') {
@@ -690,12 +1376,26 @@ async function init() {
     keypadEl,
     subtitleEl,
     hintEl,
+    minLength: 4,
+    maxLength: 6,
     onVerify: async (pin) => {
-      const res = await verifyStaffPin('corner', pin);
-      if (res && res.valid === true && res.role === 'corner' && res.cornerId) {
-        persistCornerIdentity(res.cornerId, res.corner || null);
-        unlockAudioContext();
-        return true;
+      const valid = await verifyStaffPin('corner', pin);
+      if (valid === true && isStaffSessionActive('corner')) {
+        let cornerObj = null;
+        try {
+          const rawProfile = sessionStorage.getItem('quickbite_corner_profile') || localStorage.getItem('quickbite_corner_profile');
+          if (rawProfile) cornerObj = JSON.parse(rawProfile);
+        } catch {}
+        let cid = '';
+        try {
+          cid = sessionStorage.getItem('quickbite_corner_id') || localStorage.getItem('quickbite_corner_id') || '';
+        } catch {}
+        cid = cid || cornerObj?.id || resolveSessionCornerId();
+        if (cid) {
+          persistCornerIdentity(cid, cornerObj);
+          unlockAudioContext();
+          return true;
+        }
       }
       return false;
     },

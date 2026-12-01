@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>FoodBliz Corner — Live Orders & Stock Control</title>
-  <meta name="description" content="FoodBliz Corner Partner Portal. Real-time outside corner order alerts, Savera main kitchen lobby handover, and 2-mode instant stock control.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
+  <title>FoodBliz Corner — Live Orders, Stock &amp; Payouts</title>
+  <meta name="description" content="FoodBliz Corner Partner Portal. Real-time outside corner order alerts, Savera main kitchen lobby handover, 2-mode instant stock control, and live payout breakdown.">
   <meta name="robots" content="noindex, nofollow">
 
   <!-- Fonts -->
@@ -22,7 +22,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/favicon-admin-16x16.png">
   <link rel="icon" type="image/svg+xml" href="/icon-admin-192.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-admin-apple-touch.png">
-  <meta name="theme-color" content="#0F172A">
+  <meta name="theme-color" content="#F5F0E7">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -46,13 +46,15 @@
         <span>FoodBliz Corner Partner</span>
       </div>
       <h1 class="ios-passcode-title">Enter Corner PIN</h1>
-      <p class="ios-passcode-subtitle" id="corner-pin-subtitle">Enter your 4-digit Corner partner passcode</p>
+      <p class="ios-passcode-subtitle" id="corner-pin-subtitle">Enter your 4–6 digit Corner partner passcode</p>
 
       <div class="ios-passcode-dots" id="corner-pin-dots" aria-live="polite">
         <span class="ios-dot"></span>
         <span class="ios-dot"></span>
         <span class="ios-dot"></span>
         <span class="ios-dot"></span>
+        <span class="ios-dot" style="display: none;"></span>
+        <span class="ios-dot" style="display: none;"></span>
       </div>
 
       <div class="ios-keypad-grid" id="corner-keypad" role="group" aria-label="Corner PIN Keypad">
@@ -65,27 +67,27 @@
         <button type="button" class="ios-key" data-key="7"><span class="key-digit">7</span><span class="key-sub">PQRS</span></button>
         <button type="button" class="ios-key" data-key="8"><span class="key-digit">8</span><span class="key-sub">TUV</span></button>
         <button type="button" class="ios-key" data-key="9"><span class="key-digit">9</span><span class="key-sub">WXYZ</span></button>
-        <div class="ios-key-spacer" aria-hidden="true"></div>
+        <button type="button" class="ios-key ios-key-action" data-action="submit" aria-label="Unlock Corner">OK</button>
         <button type="button" class="ios-key" data-key="0"><span class="key-digit">0</span></button>
         <button type="button" class="ios-key ios-key-action" data-action="delete" aria-label="Delete digit">Delete</button>
       </div>
 
       <p class="ios-passcode-subtitle" id="corner-pin-hint" style="margin-top: 22px; font-size: 0.78rem;">
-        Your orders &amp; stock are securely isolated to your corner.
+        Your orders, stock &amp; payouts are securely isolated to your corner.
       </p>
     </div>
   </div>
 
   <!-- ============================================================== -->
-  <!-- 2. TOP BAR                                                     -->
+  <!-- 2. STICKY FROSTED IVORY APP BAR (SINGLE-ROW MOBILE OPTIMIZED)  -->
   <!-- ============================================================== -->
   <header class="corner-topbar">
     <div class="corner-topbar-inner">
       <div class="corner-brand">
         <div class="corner-emoji-badge" id="corner-brand-emoji" aria-hidden="true">🧁</div>
-        <div>
+        <div class="corner-brand-text">
           <h1 class="corner-title" id="corner-portal-name">Corner Partner</h1>
-          <p class="corner-sub" id="corner-portal-subtitle">Corner Rate View &bull; Live Dispatch</p>
+          <p class="corner-sub" id="corner-portal-subtitle">Corner Rate &bull; Live Dispatch</p>
         </div>
       </div>
 
@@ -97,10 +99,10 @@
         <button type="button" class="corner-icon-btn" id="btn-corner-sound" title="Toggle alarm sound" aria-label="Toggle alarm sound">
           <i class="fa-solid fa-volume-high"></i>
         </button>
-        <button type="button" class="corner-icon-btn" id="btn-corner-refresh" title="Refresh orders & menu" aria-label="Refresh orders and menu">
+        <button type="button" class="corner-icon-btn" id="btn-corner-refresh" title="Refresh orders, menu &amp; ledger" aria-label="Refresh orders, menu and ledger">
           <i class="fa-solid fa-rotate"></i>
         </button>
-        <button type="button" class="corner-icon-btn" id="btn-corner-logout" title="Lock Corner Portal" aria-label="Lock Corner Portal">
+        <button type="button" class="corner-icon-btn is-lock" id="btn-corner-logout" title="Lock Corner Portal" aria-label="Lock Corner Portal">
           <i class="fa-solid fa-lock"></i>
         </button>
       </div>
@@ -110,36 +112,57 @@
   <!-- Hard-locked banner when Main Kitchen disables this corner -->
   <div class="corner-locked-banner" id="corner-locked-banner" role="alert">
     <i class="fa-solid fa-ban"></i>
-    <strong>Locked by Savera Main Kitchen:</strong> Your corner is currently turned off by Main Kitchen. Please contact Savera Main Kitchen to re-enable orders.
+    <span><strong>Locked by Savera Main Kitchen:</strong> Your corner is currently turned off by Main Kitchen. Please contact Savera Main Kitchen to re-enable orders.</span>
   </div>
 
   <!-- Loud Corner Siren / Unacknowledged Order Banner -->
   <div class="corner-alarm-banner" id="corner-alarm-banner" role="alert">
-    <div>
-      <div style="font-weight: 800; font-size: 1rem;">
+    <div class="corner-alarm-info">
+      <div class="corner-alarm-title">
         <i class="fa-solid fa-bell fa-shake"></i> New Corner Order Incoming!
       </div>
-      <div style="font-size: 0.82rem; opacity: 0.92;" id="corner-alarm-summary">Accept order to silence siren.</div>
+      <div class="corner-alarm-desc" id="corner-alarm-summary">Accept order to silence siren.</div>
     </div>
-    <button type="button" id="btn-corner-stop-alarm" style="background: #FFFFFF; color: #B91C1C; border: none; border-radius: 9999px; padding: 9px 16px; font-weight: 800; cursor: pointer;">
+    <button type="button" class="corner-stop-alarm-btn" id="btn-corner-stop-alarm">
       <i class="fa-solid fa-volume-xmark"></i> Stop Alarm
     </button>
   </div>
 
   <!-- ============================================================== -->
-  <!-- 3. MAIN WORKSPACE (2 TABS ONLY: LIVE ORDERS & MENU STOCK)      -->
+  <!-- 3. MAIN WORKSPACE (3 VIEWS: ORDERS, MENU & STOCK, PAYMENTS)    -->
   <!-- ============================================================== -->
   <main class="corner-main">
 
+    <!-- Compact Quick Ops Status Strip -->
+    <div class="corner-ops-strip" id="corner-ops-strip">
+      <div class="corner-ops-chips">
+        <span class="corner-ops-chip" id="corner-ops-day-chip">
+          <i class="fa-regular fa-calendar"></i>
+          <span id="corner-ops-day-text">Day --</span>
+        </span>
+        <span class="corner-ops-chip" id="corner-ops-route-chip">
+          <i class="fa-solid fa-motorcycle"></i>
+          <span id="corner-ops-route-text">Live Dispatch</span>
+        </span>
+      </div>
+      <button type="button" class="corner-ops-due-pill" id="btn-corner-ops-due" title="Open Payments &amp; Payout Breakdown">
+        <i class="fa-solid fa-wallet"></i>
+        <span>Net Due: <strong id="corner-ops-due-val">₹0</strong></span>
+        <i class="fa-solid fa-chevron-right"></i>
+      </button>
+    </div>
+
     <!-- VIEW 1: LIVE ORDERS -->
     <section class="corner-view active" id="corner-view-orders" aria-label="Live Corner Orders">
-      <div class="corner-filter-bar" id="corner-orders-filters">
-        <button type="button" class="corner-filter-btn active" data-filter="active">
-          Active Queue <span id="corner-filter-active-count">(0)</span>
-        </button>
-        <button type="button" class="corner-filter-btn" data-filter="all">
-          All Recent <span id="corner-filter-all-count">(0)</span>
-        </button>
+      <div class="corner-view-head">
+        <div class="corner-filter-bar" id="corner-orders-filters">
+          <button type="button" class="corner-filter-btn active" data-filter="active">
+            Active Queue <span id="corner-filter-active-count">(0)</span>
+          </button>
+          <button type="button" class="corner-filter-btn" data-filter="all">
+            All Recent <span id="corner-filter-all-count">(0)</span>
+          </button>
+        </div>
       </div>
 
       <div class="corner-orders-grid" id="corner-orders-grid">
@@ -149,9 +172,23 @@
 
     <!-- VIEW 2: MENU & STOCK CONTROL -->
     <section class="corner-view" id="corner-view-menu" aria-label="Corner Menu and Stock Control">
-      <div style="background: #FFFFFF; border: 1.5px solid var(--corner-border); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; font-size: 0.84rem; color: #4B5563;">
-        <i class="fa-solid fa-shield-halved" style="color: #EA580C;"></i>
-        <strong>Corner Rate Menu:</strong> Prices shown below are your corner rates managed by Savera Main Kitchen. Tap a stock button anytime an item sells out.
+      <div class="corner-info-banner">
+        <div class="corner-info-icon"><i class="fa-solid fa-shield-halved"></i></div>
+        <div>
+          <strong>Corner Rate Menu:</strong> Prices shown below are your corner rates managed by Savera Main Kitchen. Tap a stock control button anytime an item sells out.
+        </div>
+      </div>
+
+      <div class="corner-menu-toolbar">
+        <div class="corner-search-wrap">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input type="search" id="corner-menu-search" placeholder="Search your dishes..." autocomplete="off">
+        </div>
+        <div class="corner-filter-bar corner-menu-filters" id="corner-menu-filters">
+          <button type="button" class="corner-filter-btn active" data-stock-filter="all">All <span id="corner-menu-count-all">(0)</span></button>
+          <button type="button" class="corner-filter-btn" data-stock-filter="in">In Stock <span id="corner-menu-count-in">(0)</span></button>
+          <button type="button" class="corner-filter-btn" data-stock-filter="out">Out <span id="corner-menu-count-out">(0)</span></button>
+        </div>
       </div>
 
       <div class="corner-menu-grid" id="corner-menu-grid">
@@ -159,21 +196,180 @@
       </div>
     </section>
 
+    <!-- VIEW 3: PAYMENTS, PAYOUT BREAKDOWN & RULES -->
+    <section class="corner-view" id="corner-view-payments" aria-label="Payment Calculation, Delivery and Software Cost">
+
+      <!-- A. Dark Obsidian-Terracotta Financial Hero Card -->
+      <div class="corner-pay-hero" id="corner-pay-hero">
+        <div class="corner-pay-hero-top">
+          <div>
+            <span class="corner-pay-eyebrow"><i class="fa-solid fa-wallet"></i> CORNER PAYOUT LEDGER</span>
+            <div class="corner-pay-hero-val" id="corner-pay-net-due">₹0</div>
+            <div class="corner-pay-hero-sub" id="corner-pay-hero-sub">Unsettled Net Payable (after daily software fee)</div>
+          </div>
+          <button type="button" class="corner-hero-refresh-btn" id="btn-corner-refresh-ledger" title="Sync latest payouts &amp; rules">
+            <i class="fa-solid fa-rotate"></i>
+            <span>Sync</span>
+          </button>
+        </div>
+
+        <div class="corner-pay-hero-math">
+          <div class="corner-hero-math-pill">
+            <span>Corner Base</span>
+            <strong id="corner-pay-base">₹0</strong>
+          </div>
+          <div class="corner-hero-math-pill">
+            <span>Coupon Share</span>
+            <strong id="corner-pay-coupon">−₹0</strong>
+          </div>
+          <div class="corner-hero-math-pill">
+            <span id="corner-pay-software-label">Software Fee</span>
+            <strong id="corner-pay-software">−₹0</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- B. 4-Tile Snapshot KPI Grid -->
+      <div class="corner-pay-kpi-grid" id="corner-pay-kpi-grid">
+        <div class="corner-pay-kpi">
+          <span class="cpk-label"><i class="fa-solid fa-receipt"></i> Unsettled Delivered</span>
+          <strong class="cpk-val" id="corner-kpi-unsettled-orders">0 orders</strong>
+          <span class="cpk-sub" id="corner-kpi-unsettled-items">0 items pending payout</span>
+        </div>
+        <div class="corner-pay-kpi">
+          <span class="cpk-label"><i class="fa-solid fa-fire-burner"></i> Live In-Flight</span>
+          <strong class="cpk-val" id="corner-kpi-inflight">₹0</strong>
+          <span class="cpk-sub" id="corner-kpi-inflight-count">0 active orders preparing</span>
+        </div>
+        <div class="corner-pay-kpi">
+          <span class="cpk-label"><i class="fa-solid fa-laptop-code"></i> Daily Software Fee</span>
+          <strong class="cpk-val" id="corner-kpi-software-rate">₹0/day</strong>
+          <span class="cpk-sub" id="corner-kpi-software-note">Charged once per active day</span>
+        </div>
+        <div class="corner-pay-kpi is-emerald">
+          <span class="cpk-label"><i class="fa-solid fa-circle-check"></i> Total Paid Out</span>
+          <strong class="cpk-val" id="corner-kpi-paid-total">₹0</strong>
+          <span class="cpk-sub" id="corner-kpi-paid-count">0 settlements received</span>
+        </div>
+      </div>
+
+      <!-- C. Live Unsettled Payout Calculated Breakdown -->
+      <section class="corner-section-card corner-breakdown-section" id="corner-calc-section">
+        <div class="corner-calc-results" id="corner-calc-results">
+          <div class="corner-calc-res-title">Calculated Breakdown</div>
+
+          <div class="corner-math-list">
+            <div class="corner-math-row">
+              <span>Your Corner Base Subtotal</span>
+              <strong id="calc-out-base">₹0</strong>
+            </div>
+            <div class="corner-math-row">
+              <span>Customer Promo / Deal Discount</span>
+              <strong id="calc-out-cust-disc">₹0</strong>
+            </div>
+            <div class="corner-math-row">
+              <span>Your Coupon/Deal Deduction <small id="calc-out-bearer-tag">(100% Savera Absorbs)</small></span>
+              <strong id="calc-out-corner-deduct" class="is-danger">₹0</strong>
+            </div>
+            <div class="corner-math-row is-subtotal">
+              <span>Corner Share Before Software Fee</span>
+              <strong id="calc-out-before-sw">₹0</strong>
+            </div>
+            <div class="corner-math-row">
+              <span>Daily Software Cost <small id="calc-out-sw-formula">(₹0/day &times; 0d)</small></span>
+              <strong id="calc-out-sw-fee" class="is-danger">₹0</strong>
+            </div>
+          </div>
+
+          <div class="corner-calc-net-banner">
+            <div>
+              <span class="ccnb-label">Your Final Net Payout</span>
+              <span class="ccnb-sub" id="calc-out-net-note">Paid directly to you in manual Owner settlement</span>
+            </div>
+            <strong class="ccnb-val" id="calc-out-net-payout">₹0</strong>
+          </div>
+
+          <div class="corner-calc-delivery-box">
+            <div class="ccdb-row">
+              <span><i class="fa-solid fa-truck-fast"></i> Customer Delivery Charge</span>
+              <strong id="calc-out-delivery-fee">FREE (₹0)</strong>
+            </div>
+            <div class="ccdb-formula" id="calc-out-delivery-formula">Free Delivery (₹0)</div>
+            <div class="ccdb-route" id="calc-out-route">
+              <i class="fa-solid fa-motorcycle"></i> Dispatch Route: Rider Direct Pickup from Your Corner Shop
+            </div>
+            <div class="ccdb-note">Delivery charge is paid by customer for Rider logistics — it is separate from your Corner food payout.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- D. Active Rules Configured in Kitchen & Owner Portal -->
+      <section class="corner-section-card" id="corner-rules-section">
+        <div class="corner-section-head">
+          <div>
+            <h2 class="corner-section-title"><i class="fa-solid fa-sliders"></i> Active Rules Set in Kitchen &amp; Owner Portal</h2>
+            <p class="corner-section-sub">Live read-only view of your corner's delivery, software cost, coupon split, dynamic deals &amp; GPS settings.</p>
+          </div>
+        </div>
+        <div class="corner-rules-grid" id="corner-rules-grid">
+          <div class="corner-empty">Loading kitchen &amp; owner settings...</div>
+        </div>
+      </section>
+
+      <!-- E. Delivered Orders Earnings & Owner Payout History -->
+      <section class="corner-section-card" id="corner-ledger-section">
+        <div class="corner-section-head">
+          <div>
+            <h2 class="corner-section-title"><i class="fa-solid fa-money-check-dollar"></i> Earnings &amp; Payout History</h2>
+            <p class="corner-section-sub">Order-by-order corner earnings and completed payouts settled by Owner.</p>
+          </div>
+          <div class="corner-filter-bar" id="corner-ledger-subtabs" style="margin-bottom: 0;">
+            <button type="button" class="corner-filter-btn active" data-ledger-tab="orders">
+              Delivered Orders <span id="corner-ledger-orders-count">(0)</span>
+            </button>
+            <button type="button" class="corner-filter-btn" data-ledger-tab="payouts">
+              Payout History <span id="corner-ledger-payouts-count">(0)</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="corner-ledger-orders-panel" class="corner-ledger-list"></div>
+        <div id="corner-ledger-payouts-panel" class="corner-ledger-list" style="display: none;"></div>
+      </section>
+
+    </section>
+
   </main>
 
   <!-- ============================================================== -->
-  <!-- 4. FLOATING 2-TAB NAVIGATION PILL                              -->
+  <!-- 4. FLOATING 3-TAB CAPSULE NAVIGATION (MATCHING PORTALS VIBE)   -->
   <!-- ============================================================== -->
   <nav class="corner-floating-nav" aria-label="Corner Portal Navigation">
-    <button type="button" class="corner-nav-pill active" id="corner-tab-orders" data-view="orders">
-      <i class="fa-solid fa-receipt"></i>
-      <span>Live Orders</span>
-      <span id="corner-active-count" style="background: rgba(255,255,255,0.22); padding: 2px 7px; border-radius: 9999px; font-size: 0.75rem;">0</span>
-    </button>
-    <button type="button" class="corner-nav-pill" id="corner-tab-menu" data-view="menu">
-      <i class="fa-solid fa-boxes-stacked"></i>
-      <span>Menu &amp; Stock</span>
-    </button>
+    <div class="corner-floating-capsule">
+      <button type="button" class="corner-nav-pill active" id="corner-tab-orders" data-view="orders">
+        <span class="corner-nav-icon-wrap">
+          <i class="fa-solid fa-receipt"></i>
+          <span class="corner-nav-badge" id="corner-active-count">0</span>
+        </span>
+        <span class="corner-nav-label">Live Orders</span>
+      </button>
+
+      <button type="button" class="corner-nav-pill" id="corner-tab-menu" data-view="menu">
+        <span class="corner-nav-icon-wrap">
+          <i class="fa-solid fa-boxes-stacked"></i>
+          <span class="corner-nav-badge is-warn" id="corner-oos-count" style="display: none;">0</span>
+        </span>
+        <span class="corner-nav-label">Menu &amp; Stock</span>
+      </button>
+
+      <button type="button" class="corner-nav-pill" id="corner-tab-payments" data-view="payments">
+        <span class="corner-nav-icon-wrap">
+          <i class="fa-solid fa-wallet"></i>
+          <span class="corner-nav-badge is-emerald" id="corner-payments-due-badge" style="display: none;">₹0</span>
+        </span>
+        <span class="corner-nav-label">Payments</span>
+      </button>
+    </div>
   </nav>
 
   <div class="corner-toast-container" id="corner-toast-container" aria-live="polite"></div>

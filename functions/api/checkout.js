@@ -399,6 +399,9 @@ export async function onRequest(context) {
 
       const rawCornerId = matchedDish?.corner_id ?? matchedDish?.cornerId ?? (allowTestOverrides ? item.cornerId : null);
       const cornerId = rawCornerId && String(rawCornerId).trim() ? String(rawCornerId).trim().toLowerCase() : null;
+      if (!allowTestOverrides && cornerId && authoritativeCorners === null) {
+        return jsonResponse({ error: 'Kitchen availability cannot be verified. Please retry in a moment.' }, 503, Object.fromEntries(corsHeaders.entries()));
+      }
       const cornerMeta = cornerId ? cornersMap.get(cornerId) : null;
       if (cornerMeta && (!cornerMeta.isEnabledByKitchen || !cornerMeta.isOpenByCorner)) {
         return jsonResponse({
@@ -574,6 +577,8 @@ export async function onRequest(context) {
           error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
         }, 400, Object.fromEntries(corsHeaders.entries()));
       }
+    } else if (!allowTestOverrides) {
+      return jsonResponse({ error: 'Delivery pin coordinates are required to verify delivery distance' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
     const minOrderValue = Number(storeSettings?.minOrderValue || storeSettings?.minOrder) || 0;
@@ -637,6 +642,7 @@ export async function onRequest(context) {
       numericTotal: total,
       items: verifiedItems,
       itemCount: verifiedItems.length,
+      routing: cornerEval.routing,
       orderScope: cornerEval.routing.orderScope,
       cornerStatuses: cornerEval.routing.cornerStatuses,
       pickupLocationType: cornerEval.routing.pickupLocationType,
@@ -663,6 +669,7 @@ export async function onRequest(context) {
       discountType: finalAppliedType,
       appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? appliedPromo : null,
       appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
+      routing: cornerEval.routing,
       orderScope: cornerEval.routing.orderScope,
       cornerStatuses: cornerEval.routing.cornerStatuses,
       pickupLocationType: cornerEval.routing.pickupLocationType,

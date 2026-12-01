@@ -326,7 +326,7 @@ function r2DevMiddlewarePlugin() {
           const searchParams = new URL(req.url, 'http://localhost').searchParams;
           const key = searchParams.get('key');
           const cleanKey = key ? key.replace(/^\/+/, '') : '';
-          if (!cleanKey || (!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('profile/')) || cleanKey.includes('..') || !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)) {
+          if (!cleanKey || (!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/') && !cleanKey.startsWith('profile/') && !cleanKey.startsWith('homepage/')) || cleanKey.includes('..') || !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)) {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');
             return res.end(JSON.stringify({ error: 'Invalid or missing image key' }));
@@ -538,7 +538,7 @@ function r2DevMiddlewarePlugin() {
               const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
               const mimeType = allowedMimes.includes(rawMime) ? rawMime : 'image/jpeg';
               const rawKey = String(req.headers['x-key'] || `dishes/dish_${Date.now()}.jpg`).trim();
-              const folder = rawKey.startsWith('categories/') ? 'categories' : 'dishes';
+              const folder = rawKey.startsWith('categories/') ? 'categories' : (rawKey.startsWith('corners/') ? 'corners' : 'dishes');
               const sanitizedFilename = rawKey.split('/').pop().replace(/[^a-zA-Z0-9._-]/g, '_');
               const key = `${folder}/${sanitizedFilename || `${folder}_${Date.now()}.jpg`}`;
 
@@ -722,10 +722,10 @@ function r2DevMiddlewarePlugin() {
                 return res.end(JSON.stringify({ error: 'Image key is required' }));
               }
               const cleanKey = rawKey.trim();
-              if ((!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/')) || cleanKey.includes('..')) {
+              if ((!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/')) || cleanKey.includes('..')) {
                 res.statusCode = 400;
                 res.setHeader('Content-Type', 'application/json');
-                return res.end(JSON.stringify({ error: 'Invalid key: restricted to dishes/ and categories/' }));
+                return res.end(JSON.stringify({ error: 'Invalid key: restricted to dishes/, categories/, and corners/' }));
               }
 
               const date = new Date();

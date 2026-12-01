@@ -17,6 +17,7 @@ import {
 } from './notificationService.js';
 import { setupAppDownloadButton } from './pwaInstallService.js';
 import { createBackNavigationManager } from './navigationBackService.js';
+import { createHeroQuoteCarousel, HERO_MEME_QUOTES } from './heroQuoteService.js';
 import { escapeHtml, sanitizeUrl } from './securityUtils.js';
 import './pwa.css';
 import L from 'leaflet';
@@ -539,6 +540,22 @@ function initStorefrontApp() {
     });
   }
 
+  // Hero Meme Quote & Moving Dots Carousel
+  const heroQuoteText = document.getElementById('hero-quote-text');
+  const heroQuoteDots = document.getElementById('hero-quote-dots');
+  if (heroQuoteText && heroQuoteDots) {
+    createHeroQuoteCarousel({
+      quoteEl: heroQuoteText,
+      dotsContainer: heroQuoteDots,
+      quotes: HERO_MEME_QUOTES,
+      onUserSelect: () => {
+        if ('vibrate' in navigator) {
+          try { navigator.vibrate(8); } catch {}
+        }
+      }
+    });
+  }
+
   // ==========================================
   // CATEGORY CAROUSEL & MENU FILTERING
   // ==========================================
@@ -760,7 +777,7 @@ function initStorefrontApp() {
     }
 
     const isPersonal = selectedCorner.cornerType === 'personal';
-    const isOpen = isPersonal || selectedCorner.isOpen !== false;
+    const isOpen = isPersonal || ((selectedCorner.isOpenByCorner ?? selectedCorner.isOpen) !== false);
     const imgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
       ? dataService.sanitizeCornerImageUrl(selectedCorner.image, mainImgUrl)
       : (selectedCorner.image || mainImgUrl);
@@ -868,7 +885,7 @@ function initStorefrontApp() {
       ];
       enabledCorners.forEach(corner => {
         const isPersonal = corner.cornerType === 'personal';
-        const isOpen = isPersonal || corner.isOpen !== false;
+        const isOpen = isPersonal || ((corner.isOpenByCorner ?? corner.isOpen) !== false);
         const subText = isPersonal ? 'Inside' : (isOpen ? 'Open' : 'Closed');
         const statusClass = isPersonal ? 'is-inside' : (isOpen ? 'is-open' : 'is-closed');
         const cornerImgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
@@ -1765,7 +1782,8 @@ function initStorefrontApp() {
     const resolvedCornerId = liveDish?.cornerId || item.cornerId || null;
     if (resolvedCornerId && typeof dataService.getCornerById === 'function') {
       const corner = dataService.getCornerById(resolvedCornerId);
-      if (corner && (corner.isEnabledByKitchen === false || (corner.cornerType !== 'personal' && corner.isOpen === false))) {
+      const isCornerClosed = corner && (corner.isOpenByCorner === false || corner.isOpen === false);
+      if (corner && (corner.isEnabledByKitchen === false || (corner.cornerType !== 'personal' && isCornerClosed))) {
         showToast(`⏳ "${corner.name || 'Corner'}" is currently closed. Please try another outlet!`, 'info');
         return;
       }
@@ -2485,11 +2503,17 @@ function initStorefrontApp() {
     const cartHasCornerItems = cartWithCorners.some(it => Boolean(it.cornerId));
     let cornerPreviewTotal = null;
     if (cartHasCornerItems && typeof dataService.calculateCartCheckoutPreview === 'function') {
-      const selAddr = typeof getCurrentAddresses === 'function' ? (getCurrentAddresses()?.[0] || null) : null;
+      const addrs = typeof getCurrentAddresses === 'function' ? (getCurrentAddresses() || []) : [];
+      const selAddr = (selectedAddressId ? addrs.find(a => a && a.id === selectedAddressId) : null)
+        || addrs.find(a => a && a.isDefault)
+        || addrs[0]
+        || null;
       const preview = dataService.calculateCartCheckoutPreview({
         items: cartWithCorners,
         activePromo: appliedPromo,
-        customerCoords: selAddr && selAddr.lat && selAddr.lng ? { lat: Number(selAddr.lat), lng: Number(selAddr.lng) } : null
+        customerCoords: selAddr && selAddr.lat && selAddr.lng && (Number(selAddr.lat) !== 0 || Number(selAddr.lng) !== 0)
+          ? { lat: Number(selAddr.lat), lng: Number(selAddr.lng) }
+          : null
       });
       if (preview && typeof preview === 'object') {
         if (Number.isFinite(Number(preview.discount))) discount = Math.min(subtotal, Math.max(0, Number(preview.discount)));
@@ -2502,6 +2526,17 @@ function initStorefrontApp() {
           summaryDiscount.textContent = `-₹${Math.round(discount)}`;
         } else {
           discountLine.style.display = 'none';
+          if (appliedPromo && btnApplyPromo) {
+            btnApplyPromo.textContent = 'Apply';
+            btnApplyPromo.classList.remove('applied');
+          }
+          if (appliedPromo && promoStatusMsg) {
+            promoStatusMsg.style.color = '#B45309';
+            promoStatusMsg.textContent = 'ℹ️ Promo code does not apply to the current corner items.';
+          }
+        }
+        if (meterText && deliveryFee > 0) {
+          meterText.innerHTML = `Corner delivery fee: <strong>₹${Math.round(deliveryFee)}</strong>`;
         }
       }
     }
@@ -6612,6 +6647,7 @@ function initStorefrontApp() {
         if (id && id !== selectedAddressId) {
           selectedAddressId = id;
           renderCheckoutAddresses();
+          updateCartUI();
         }
       });
     });
@@ -7218,8 +7254,20 @@ function initStorefrontApp() {
       cashCollected: 0,
       cfOrderId: resolvedOrder?.cf_order_id || draft.cfOrderId || null,
       cfPaymentId: resolvedOrder?.cf_payment_id || draft.cfPaymentId || null,
-      status: (!resolvedOrder?.status || resolvedOrder.status === 'pending_payment') ? 'accepted' : resolvedOrder.status,
-      statusLabel: (!resolvedOrder?.status || resolvedOrder.status === 'pending_payment') ? 'Accepted' : (resolvedOrder.status_label || 'Accepted'),
+      orderScope: resolvedOrder?.order_scope || draft.orderScope || 'main_only',
+      cornerStatuses: resolvedOrder?.corner_statuses || draft.cornerStatuses || null,
+      pickupLocationType: resolvedOrder?.pickup_location_type || draft.pickupLocationType || 'savera_main',
+      pickupCornerId: resolvedOrder?.pickup_corner_id || draft.pickupCornerId || null,
+      status: (() => {
+        if (resolvedOrder?.status && resolvedOrder.status !== 'pending_payment') return resolvedOrder.status;
+        const resolvedScope = String(resolvedOrder?.order_scope || draft.orderScope || '');
+        return resolvedScope === 'outside_only' ? 'pending' : 'accepted';
+      })(),
+      statusLabel: (() => {
+        if (resolvedOrder?.status && resolvedOrder.status !== 'pending_payment') return resolvedOrder.status_label || 'Accepted';
+        const resolvedScope = String(resolvedOrder?.order_scope || draft.orderScope || '');
+        return resolvedScope === 'outside_only' ? 'Pending Corner Accept' : 'Accepted';
+      })(),
       stepIndex: typeof resolvedOrder?.step_index === 'number' ? resolvedOrder.step_index : 0,
       eta: resolvedOrder?.eta || draft.eta || '25 - 35 Minutes',
       trackingToken
@@ -9962,6 +10010,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
           if (id && id !== selectedAddressId) {
             selectedAddressId = id;
             renderCartAddresses();
+            updateCartUI();
           }
         });
       });
@@ -10240,7 +10289,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   }
 
   // ==========================================
-  // LIVE HERO DELIVERY DISTANCE & FRESH ETA BADGE
+  // LIVE HERO DELIVERY DISTANCE & FRESH ETA PILL
   // Calculates actual road route distance & bike ETA (matching Google Maps street routes)
   // Strictly hidden before login and before adding an address
   // ==========================================
@@ -10289,15 +10338,33 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
     if (syncRoadDist === null || isNaN(syncRoadDist)) syncRoadDist = 1.0;
 
-    let syncDistDisplay = (syncRoadDist < 1.0)
+    const syncDistDisplay = (syncRoadDist < 1.0)
       ? `${Math.round(syncRoadDist * 1000)} m`
       : `${syncRoadDist.toFixed(1)} km`;
 
-    let syncMinTime = syncRoadDist <= 1.2 ? 10 : Math.round(10 + syncRoadDist * 2.5);
-    let syncMaxTime = syncMinTime + 5;
-    let syncTimeStr = `${syncMinTime}–${syncMaxTime} mins`;
+    const syncMinTime = syncRoadDist <= 1.2 ? 10 : Math.round(10 + syncRoadDist * 2.5);
+    const syncMaxTime = syncMinTime + 5;
+    const syncTimeStr = `${syncMinTime}–${syncMaxTime} mins`;
 
-    heroDistanceText.innerHTML = `<span class="hero-distance-line-1">We are just <strong class="dist-highlight">${syncDistDisplay}</strong> away from you</span><span class="hero-distance-line-2">Get your favorite meal in <strong class="eta-highlight">${syncTimeStr}</strong>! <span class="hero-distance-cta">Order now</span></span>`;
+    const renderHeroDistanceHtml = (distDisplay, timeStr) => `
+      <span class="hero-dist-segment">
+        <svg class="hero-dist-icon dist-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
+          <circle cx="12" cy="10" r="3"></circle>
+        </svg>
+        <strong class="dist-highlight">${distDisplay}</strong>
+        <span class="dist-label">away</span>
+      </span>
+      <span class="hero-dist-sep" aria-hidden="true">•</span>
+      <span class="hero-dist-segment">
+        <svg class="hero-dist-icon dist-bolt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <polyline points="12 7 12 12 15 14"></polyline>
+        </svg>
+        <strong class="eta-highlight">${timeStr}</strong>
+      </span>`;
+
+    heroDistanceText.innerHTML = renderHeroDistanceHtml(syncDistDisplay, syncTimeStr);
     heroDistanceBadge.style.display = 'inline-flex';
     if (heroContent) heroContent.classList.add('has-distance-badge');
 
@@ -10325,7 +10392,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
             const liveMaxTime = liveMinTime + 5;
             const liveTimeStr = `${liveMinTime}–${liveMaxTime} mins`;
 
-            heroDistanceText.innerHTML = `<span class="hero-distance-line-1">We are just <strong class="dist-highlight">${liveDistDisplay}</strong> away from you</span><span class="hero-distance-line-2">Get your favorite meal in <strong class="eta-highlight">${liveTimeStr}</strong>! <span class="hero-distance-cta">Order now</span></span>`;
+            heroDistanceText.innerHTML = renderHeroDistanceHtml(liveDistDisplay, liveTimeStr);
           }
         }
       } catch (err) {
@@ -10334,14 +10401,13 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     }
   }
 
-  // Hero delivery distance badge: cloud-like floating pill with tactile jelly wobble (pure info, does not open anything)
+  // Hero delivery distance pill: subtle frosted pill with tactile jelly bounce (pure info)
   const heroDistanceBadge = document.getElementById('hero-distance-badge');
   if (heroDistanceBadge) {
     heroDistanceBadge.addEventListener('click', (e) => {
       e.preventDefault();
-      // Tactile jelly squish on tap
       heroDistanceBadge.classList.remove('jelly-pop');
-      void heroDistanceBadge.offsetWidth; // trigger reflow
+      void heroDistanceBadge.offsetWidth;
       heroDistanceBadge.classList.add('jelly-pop');
     });
   }

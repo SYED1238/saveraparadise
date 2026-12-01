@@ -403,6 +403,9 @@ export default async function handler(req, res) {
     }
     const rawCornerId = dish?.corner_id ?? dish?.cornerId ?? (allowTestOverrides ? item.cornerId : null);
     const cornerId = rawCornerId && String(rawCornerId).trim() ? String(rawCornerId).trim().toLowerCase() : null;
+    if (!allowTestOverrides && cornerId && serverCorners === null) {
+      return res.status(503).json({ error: 'Kitchen availability cannot be verified. Please retry in a moment.' });
+    }
     const cornerMeta = cornerId ? cornersMap.get(cornerId) : null;
     if (cornerMeta && (!cornerMeta.isEnabledByKitchen || !cornerMeta.isOpenByCorner)) {
       return res.status(400).json({
@@ -574,6 +577,8 @@ export default async function handler(req, res) {
         error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
       });
     }
+  } else if (!allowTestOverrides) {
+    return res.status(400).json({ error: 'Delivery pin coordinates are required to verify delivery distance' });
   }
 
   // Minimum Order Value (MOV) validation
@@ -639,6 +644,7 @@ export default async function handler(req, res) {
     numericTotal: calculatedTotal,
     items: verifiedItems,
     itemCount: verifiedItems.length,
+    routing: cornerEval.routing,
     orderScope: cornerEval.routing.orderScope,
     cornerStatuses: cornerEval.routing.cornerStatuses,
     pickupLocationType: cornerEval.routing.pickupLocationType,
@@ -666,6 +672,7 @@ export default async function handler(req, res) {
     discountType: finalAppliedType,
     appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? activeAppliedPromo : null,
     appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
+    routing: cornerEval.routing,
     orderScope: cornerEval.routing.orderScope,
     cornerStatuses: cornerEval.routing.cornerStatuses,
     pickupLocationType: cornerEval.routing.pickupLocationType,

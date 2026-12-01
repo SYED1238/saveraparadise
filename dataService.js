@@ -2716,7 +2716,13 @@ class QuickBiteDataService {
     if (typeof window !== 'undefined' && window.location) {
       path = window.location.pathname.toLowerCase();
     }
-    this.portalType = path.includes('admin') ? 'admin' : (path.includes('delivery') ? 'delivery' : (path.includes('owner') ? 'owner' : 'customer'));
+    this.portalType = path.includes('admin')
+      ? 'admin'
+      : (path.includes('delivery')
+        ? 'delivery'
+        : (path.includes('owner')
+          ? 'owner'
+          : (path.includes('corner') ? 'corner' : 'customer')));
 
     // Memory Caches & In-Flight Request Deduplication to prevent excessive Supabase egress
     this._isSyncingCategories = null;
@@ -2883,7 +2889,8 @@ class QuickBiteDataService {
     if (this.portalType === 'admin') return isStaffSessionActive('admin') || isStaffSessionActive('owner');
     if (this.portalType === 'delivery') return isStaffSessionActive('rider');
     if (this.portalType === 'owner') return isStaffSessionActive('owner');
-    return isStaffSessionActive('admin') || isStaffSessionActive('owner') || isStaffSessionActive('rider');
+    if (this.portalType === 'corner') return isStaffSessionActive('corner');
+    return isStaffSessionActive('admin') || isStaffSessionActive('owner') || isStaffSessionActive('rider') || isStaffSessionActive('corner');
   }
 
   sanitizeDishImageUrl(url) {
@@ -3575,6 +3582,13 @@ class QuickBiteDataService {
               pickupCornerId: remote.pickup_corner_id || remote.pickupCornerId || remote.address_details?.pickupCornerId || local?.pickupCornerId || null,
               settledCorners: remote.settled_corners || remote.settledCorners || local?.settledCorners || {},
               cornerAccounting: remote.address_details?.cornerAccounting || remote.cornerAccounting || local?.cornerAccounting || null,
+              cornerSubtotal: remote.corner_subtotal !== undefined ? Number(remote.corner_subtotal) : (local?.cornerSubtotal ?? null),
+              cornerDeduction: remote.corner_deduction !== undefined ? Number(remote.corner_deduction) : (local?.cornerDeduction ?? 0),
+              cornerPromoDiscount: remote.corner_promo_discount !== undefined ? Number(remote.corner_promo_discount) : (local?.cornerPromoDiscount ?? 0),
+              cornerDealDiscount: remote.corner_deal_discount !== undefined ? Number(remote.corner_deal_discount) : (local?.cornerDealDiscount ?? 0),
+              cornerBearerMode: remote.corner_bearer_mode || local?.cornerBearerMode || null,
+              cornerNetShare: remote.corner_net_share !== undefined ? Number(remote.corner_net_share) : (local?.cornerNetShare ?? null),
+              customerFirstName: remote.customer_first_name || local?.customerFirstName || null,
               riderPayoutAmount: local?.riderPayoutAmount || null,
               riderPayoutFormula: local?.riderPayoutFormula || null
             };
@@ -3601,6 +3615,7 @@ class QuickBiteDataService {
                                     local.riderWaitingAtDoorstep !== mergedOrder.riderWaitingAtDoorstep ||
                                     local.cancellationReason !== mergedOrder.cancellationReason ||
                                     JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
+                                    JSON.stringify(local.settledCorners || {}) !== JSON.stringify(mergedOrder.settledCorners || {}) ||
                                     local.orderScope !== mergedOrder.orderScope;
               localList[localIdx] = mergedOrder;
               if (hasDifference) {
@@ -4423,7 +4438,11 @@ class QuickBiteDataService {
             platform_fee: orderData.platformFee || 0,
             lat: (orderData.lat !== undefined && !isNaN(Number(orderData.lat))) ? Number(orderData.lat) : (orderData.addressDetails?.lat ? Number(orderData.addressDetails.lat) : null),
             lng: (orderData.lng !== undefined && !isNaN(Number(orderData.lng))) ? Number(orderData.lng) : (orderData.addressDetails?.lng ? Number(orderData.addressDetails.lng) : null),
-            address_details: orderData.addressDetails || null
+            address_details: orderData.addressDetails || null,
+            order_scope: orderData.orderScope || 'main_only',
+            corner_statuses: orderData.cornerStatuses || null,
+            pickup_location_type: orderData.pickupLocationType || 'savera_main',
+            pickup_corner_id: orderData.pickupCornerId || null
           };
 
           try {
@@ -4725,8 +4744,10 @@ class QuickBiteDataService {
   startLiveHeartbeat() {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
 
-    // Admin portal: 10s fast heartbeat; Delivery & Owner portals: 15s active poll; Other portals: 120s fallback.
-    const intervalMs = (this.portalType === 'admin') ? 10000 : ((this.portalType === 'delivery' || this.portalType === 'owner') ? 15000 : 120000);
+    // Admin portal: 10s fast heartbeat; Delivery, Owner & Corner portals: 15s active poll; Other portals: 120s fallback.
+    const intervalMs = (this.portalType === 'admin')
+      ? 10000
+      : ((this.portalType === 'corner') ? 15000 : ((this.portalType === 'delivery' || this.portalType === 'owner') ? 15000 : 120000));
 
     this.heartbeatTimer = setInterval(async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -5609,7 +5630,7 @@ class QuickBiteDataService {
     }
     if (!res.ok) {
       if (res.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('quickbite:auth-expired', { detail: { role: requiredRole, action } }));
+        window.dispatchEvent(new CustomEvent('quickbite:auth-expired', { detail: { role: useCornerRole ? 'corner' : requiredRole, action } }));
       }
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || `Failed to execute ${action}`);
@@ -7338,8 +7359,9 @@ class QuickBiteDataService {
     orderData.pickupLocationType = cornerEval.routing.pickupLocationType;
     orderData.pickupCornerId = cornerEval.routing.pickupCornerId;
     orderData.cornerAccounting = cornerEval.cornerAccounting;
-    orderData.status = 'accepted';
-    orderData.statusLabel = 'Accepted';
+    const isOutsideOnly = cornerEval.routing.orderScope === 'outside_only';
+    orderData.status = isOutsideOnly ? 'pending' : 'accepted';
+    orderData.statusLabel = isOutsideOnly ? 'Pending Corner Accept' : 'Accepted';
     orderData.stepIndex = 0;
 
     const list = this.getOrders();
@@ -8310,13 +8332,20 @@ class QuickBiteDataService {
   }
 
   saveSettings(settings) {
-    if (settings && typeof settings.directDispatchOnPrep !== 'undefined') {
-      this._directDispatchOnPrep = Boolean(settings.directDispatchOnPrep);
+    const existing = typeof this.getSettings === 'function' ? this.getSettings() : { ...DEFAULT_SETTINGS };
+    const mergedInput = (settings && typeof settings === 'object') ? { ...existing, ...settings } : { ...existing };
+    if (typeof mergedInput.directDispatchOnPrep !== 'undefined') {
+      this._directDispatchOnPrep = Boolean(mergedInput.directDispatchOnPrep);
     }
-    const phone = settings.restaurantPhone || settings.helpline || DEFAULT_SETTINGS.restaurantPhone;
+    if (typeof mergedInput.mainCornerImage === 'string' && mergedInput.mainCornerImage.trim()) {
+      this.mainCornerImageCache = sanitizeCornerImageUrl(mergedInput.mainCornerImage, '/savera-logo.png');
+    } else if (settings && Object.prototype.hasOwnProperty.call(settings, 'mainCornerImage')) {
+      this.mainCornerImageCache = '/savera-logo.png';
+    }
+    const phone = mergedInput.restaurantPhone || mergedInput.helpline || DEFAULT_SETTINGS.restaurantPhone;
     // Preserve fixed backend coordinates
     const toSave = {
-      ...settings,
+      ...mergedInput,
       restaurantLat: RESTAURANT_COORDINATES.lat,
       restaurantLng: RESTAURANT_COORDINATES.lng,
       restaurantPhone: phone,
@@ -8436,21 +8465,54 @@ class QuickBiteDataService {
     return RESTAURANT_COORDINATES;
   }
 
-  // Straight aerial Haversine distance in kilometers from restaurant backend anchor
-  calculateStraightDistance(userLat, userLng) {
+  // Straight aerial Haversine distance in kilometers from target coordinates (defaults to restaurant backend anchor)
+  calculateStraightDistance(userLat, userLng, targetLat = RESTAURANT_COORDINATES.lat, targetLng = RESTAURANT_COORDINATES.lng) {
     const numLat = Number(userLat);
     const numLng = Number(userLng);
+    const destLat = Number(targetLat);
+    const destLng = Number(targetLng);
     if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) return null;
+    if (!Number.isFinite(destLat) || !Number.isFinite(destLng) || (destLat === 0 && destLng === 0)) return null;
     const R = 6371; // Earth's mean radius in km
-    const dLat = (numLat - RESTAURANT_COORDINATES.lat) * (Math.PI / 180);
-    const dLng = (numLng - RESTAURANT_COORDINATES.lng) * (Math.PI / 180);
+    const dLat = (numLat - destLat) * (Math.PI / 180);
+    const dLng = (numLng - destLng) * (Math.PI / 180);
     const a =
       Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos(RESTAURANT_COORDINATES.lat * (Math.PI / 180)) *
+      Math.cos(destLat * (Math.PI / 180)) *
       Math.cos(numLat * (Math.PI / 180)) *
       Math.sin(dLng / 2) * Math.sin(dLng / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return Math.round(R * c * 1000) / 1000;
+  }
+
+  _resolveOrderPickupAnchor(order) {
+    const fallback = {
+      lat: RESTAURANT_COORDINATES.lat,
+      lng: RESTAURANT_COORDINATES.lng,
+      name: 'Savera Paradise',
+      isOutsideCorner: false
+    };
+    if (!order) return fallback;
+    const pickupType = String(order.pickupLocationType || order.pickup_location_type || 'savera_main');
+    const accounting = order.addressDetails?.cornerAccounting || order.address_details?.cornerAccounting;
+    let cornerId = String(order.pickupCornerId || order.pickup_corner_id || '').trim();
+    if (!cornerId && (pickupType === 'outside_corner' || pickupType === 'multi_corner') && accounting && typeof accounting === 'object') {
+      cornerId = Object.keys(accounting).find(k => k && k !== 'main') || '';
+    }
+    if ((pickupType === 'outside_corner' || pickupType === 'multi_corner') && cornerId && typeof this.getCornerById === 'function') {
+      const corner = this.getCornerById(cornerId);
+      const cLat = Number(corner?.lat);
+      const cLng = Number(corner?.lng);
+      if (corner && Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0)) {
+        return {
+          lat: cLat,
+          lng: cLng,
+          name: corner.name || cornerId,
+          isOutsideCorner: true
+        };
+      }
+    }
+    return fallback;
   }
 
   // Synchronous road network distance in KM using actual OSRM cached street routing or calibrated factor (1.55x)
@@ -8665,7 +8727,8 @@ class QuickBiteDataService {
     const nextList = list.map(d => {
       const rawInStock = d.rawInStock !== undefined ? d.rawInStock !== false : (d.in_stock !== false && d.inStock !== false);
       const stockOutDate = normalizeOperationalDayKey(d.stockOutDate ?? d.stock_out_date) || null;
-      const effectiveInStock = resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate }, activeSettings, refTime);
+      const stockOutMode = d.stockOutMode ?? d.stock_out_mode ?? null;
+      const effectiveInStock = resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate, stockOutMode }, activeSettings, refTime);
       if (Boolean(d.inStock !== false) !== effectiveInStock) {
         didChange = true;
       }
@@ -8673,6 +8736,7 @@ class QuickBiteDataService {
         ...d,
         rawInStock,
         stockOutDate,
+        stockOutMode,
         inStock: effectiveInStock
       };
     });
@@ -8699,12 +8763,14 @@ class QuickBiteDataService {
     const settledList = list.map(d => {
       const rawOut = d.rawInStock === false || d.in_stock === false;
       const stockOutDate = normalizeOperationalDayKey(d.stockOutDate ?? d.stock_out_date);
-      if (rawOut && resolveEffectiveDishInStock({ inStock: false, stockOutDate }, settings, refTime)) {
+      const stockOutMode = d.stockOutMode ?? d.stock_out_mode ?? null;
+      if (rawOut && resolveEffectiveDishInStock({ inStock: false, stockOutDate, stockOutMode }, settings, refTime)) {
         expiredIds.push(d.id);
         return {
           ...d,
           rawInStock: true,
           stockOutDate: null,
+          stockOutMode: null,
           inStock: true
         };
       }
@@ -9958,14 +10024,15 @@ class QuickBiteDataService {
         message: 'Live GPS location is required to pick up the parcel at the restaurant.'
       };
     }
-    const distKm = this.calculateStraightDistance(rawLat, rawLng);
+    const pickupAnchor = this._resolveOrderPickupAnchor(order);
+    const distKm = this.calculateStraightDistance(rawLat, rawLng, pickupAnchor.lat, pickupAnchor.lng);
     if (distKm === null || distKm > 3.0) {
       return {
         success: false,
         reason: 'outside_pickup_radius',
         message: distKm === null
           ? 'Invalid live GPS coordinates. Please sync your live GPS location at the restaurant.'
-          : `You are ${distKm.toFixed(2)} km from Savera Paradise. Move within 3 km of the restaurant counter to pick up the parcel.`
+          : `You are ${distKm.toFixed(2)} km from ${pickupAnchor.name}. Move within 3 km of the ${pickupAnchor.isOutsideCorner ? 'corner' : 'restaurant'} counter to pick up the parcel.`
       };
     }
 
@@ -10208,14 +10275,15 @@ class QuickBiteDataService {
         message: 'Live GPS location is required to pick an order.'
       };
     }
-    const distKm = this.calculateStraightDistance(rawLat, rawLng);
+    const pickupAnchor = this._resolveOrderPickupAnchor(order);
+    const distKm = this.calculateStraightDistance(rawLat, rawLng, pickupAnchor.lat, pickupAnchor.lng);
     if (distKm === null || distKm > 3.0) {
       return {
         success: false,
         reason: 'outside_pickup_radius',
         message: distKm === null
           ? 'Invalid live GPS coordinates. Please sync your live GPS location to pick an order.'
-          : `You are ${distKm.toFixed(2)} km from Savera Paradise. You must be within a 3 km radius of the restaurant to pick an order.`
+          : `You are ${distKm.toFixed(2)} km from ${pickupAnchor.name}. You must be within a 3 km radius of the ${pickupAnchor.isOutsideCorner ? 'corner' : 'restaurant'} to pick an order.`
       };
     }
 

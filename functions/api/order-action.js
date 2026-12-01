@@ -446,6 +446,12 @@ function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
     });
   const cornerSubtotal = filteredItems.reduce((s, it) => s + it.total, 0);
   const myAcct = order?.address_details?.cornerAccounting?.[cleanCid] || null;
+  const rawSettled = order?.settled_corners || order?.settledCorners || {};
+  const mySettledId = (rawSettled && typeof rawSettled === 'object') ? (rawSettled[cleanCid] || null) : null;
+  const cornerDeduction = myAcct ? Math.max(0, Number(myAcct.cornerDeduction || 0)) : 0;
+  const cornerNetShare = myAcct
+    ? Math.max(0, Number(myAcct.netCornerShare ?? (cornerSubtotal - cornerDeduction)))
+    : cornerSubtotal;
   return {
     id: order.id,
     created_at: order.created_at,
@@ -462,7 +468,14 @@ function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
     assigned_rider_name: order.assigned_rider_name || null,
     items: filteredItems,
     corner_subtotal: cornerSubtotal,
-    corner_net_share: myAcct ? Number(myAcct.netCornerShare ?? cornerSubtotal) : cornerSubtotal,
+    corner_deduction: cornerDeduction,
+    corner_promo_discount: myAcct ? Math.max(0, Number(myAcct.promoDiscount || 0)) : 0,
+    corner_deal_discount: myAcct ? Math.max(0, Number(myAcct.dealDiscount || 0)) : 0,
+    corner_bearer_mode: myAcct?.bearerMode || null,
+    corner_net_share: cornerNetShare,
+    settled_corners: mySettledId ? { [cleanCid]: mySettledId } : {},
+    delivery_fee: Number(order.delivery_fee ?? order.address_details?.deliveryFee ?? 0) || 0,
+    distance_km: Number(order.distance_km ?? order.address_details?.distanceKm ?? 0) || null,
     total: `₹${cornerSubtotal}`,
     customer_first_name: String(order.customer_name || 'Guest').trim().split(/\s+/)[0] || 'Guest'
   };
@@ -692,6 +705,44 @@ function calculateStraightDistanceKm(lat1, lng1, lat2, lng2) {
     Math.sin(dLng / 2) * Math.sin(dLng / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return Math.round(R * c * 1000) / 1000;
+}
+
+async function resolvePickupCoordinatesForOrder(order, sb = null, simCorners = []) {
+  const fallback = {
+    lat: RESTAURANT_COORDINATES.lat,
+    lng: RESTAURANT_COORDINATES.lng,
+    label: 'Savera Paradise',
+    isOutsideCorner: false
+  };
+  if (!order) return fallback;
+  const pickupType = String(order.pickup_location_type || order.pickupLocationType || 'savera_main');
+  const cornerId = String(order.pickup_corner_id || order.pickupCornerId || '').trim().toLowerCase();
+  if (pickupType !== 'outside_corner' || !cornerId) return fallback;
+
+  let corner = Array.isArray(simCorners)
+    ? simCorners.find(c => String(c?.id || '').trim().toLowerCase() === cornerId)
+    : null;
+  if (!corner && sb) {
+    try {
+      const { data } = await sb
+        .from('corners')
+        .select('id, name, lat, lng')
+        .eq('id', cornerId)
+        .maybeSingle();
+      if (data) corner = data;
+    } catch {}
+  }
+  const cLat = Number(corner?.lat);
+  const cLng = Number(corner?.lng);
+  if (corner && Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0)) {
+    return {
+      lat: cLat,
+      lng: cLng,
+      label: corner.name || cornerId,
+      isOutsideCorner: true
+    };
+  }
+  return fallback;
 }
 
 const riderActionLocks = new Map();
@@ -1555,7 +1606,12 @@ export async function onRequest(context) {
                   code: 'MISSING_GPS_COORDINATES'
                 }, 400, Object.fromEntries(corsHeaders.entries()));
               }
-              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng);
+              const pickupTarget = await resolvePickupCoordinatesForOrder(
+                existing,
+                null,
+                Array.isArray(body.simulateCorners) ? body.simulateCorners : []
+              );
+              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, pickupTarget.lat, pickupTarget.lng);
               if (pickupDistKm === null) {
                 return jsonResponse({
                   error: 'Invalid or missing live GPS coordinates for pickup verification',
@@ -1564,7 +1620,7 @@ export async function onRequest(context) {
               }
               if (pickupDistKm > MAX_RIDER_PICKUP_RADIUS_KM) {
                 return jsonResponse({
-                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from Savera Paradise (outside the 3 km restaurant pickup radius).`,
+                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
                   code: 'OUTSIDE_PICKUP_RADIUS'
                 }, 403, Object.fromEntries(corsHeaders.entries()));
               }
@@ -2829,7 +2885,7 @@ export async function onRequest(context) {
           // 1. Fetch current order state to verify readiness
           const { data: existing, error: fetchErr } = await sb
             .from('orders')
-            .select('id, status, assigned_rider_pin, assigned_rider_name, address_details')
+            .select('id, status, assigned_rider_pin, assigned_rider_name, address_details, pickup_location_type, pickup_corner_id, order_scope')
             .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
             .maybeSingle();
 
@@ -2857,7 +2913,7 @@ export async function onRequest(context) {
               }, 400, Object.fromEntries(corsHeaders.entries()));
             }
 
-            // Unconditionally enforce 3 km restaurant pickup radius for rider Stage 2 pickup
+            // Unconditionally enforce 3 km pickup radius for rider Stage 2 pickup
             if (!isAlreadyPickedUpBySameRider) {
               if (body.riderLat === undefined || body.riderLat === null || body.riderLng === undefined || body.riderLng === null) {
                 return jsonResponse({
@@ -2865,7 +2921,8 @@ export async function onRequest(context) {
                   code: 'MISSING_GPS_COORDINATES'
                 }, 400, Object.fromEntries(corsHeaders.entries()));
               }
-              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng);
+              const pickupTarget = await resolvePickupCoordinatesForOrder(existing, sb);
+              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, pickupTarget.lat, pickupTarget.lng);
               if (pickupDistKm === null) {
                 return jsonResponse({
                   error: 'Invalid or missing live GPS coordinates for pickup verification',
@@ -2874,7 +2931,7 @@ export async function onRequest(context) {
               }
               if (pickupDistKm > MAX_RIDER_PICKUP_RADIUS_KM) {
                 return jsonResponse({
-                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from Savera Paradise (outside the 3 km restaurant pickup radius).`,
+                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
                   code: 'OUTSIDE_PICKUP_RADIUS'
                 }, 403, Object.fromEntries(corsHeaders.entries()));
               }
@@ -2971,6 +3028,7 @@ export async function onRequest(context) {
             assigned_rider_name: riderName ? String(riderName).trim() : null,
             assigned_rider_phone: riderPhone ? String(riderPhone).trim() : null,
             assigned_rider_vehicle: riderVehicle ? String(riderVehicle).trim() : 'Bike',
+            rider_assigned_at: Date.now(),
             address_details: mergedDetails
           };
 

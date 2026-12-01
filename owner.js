@@ -923,15 +923,15 @@ export function splitOrderMainVsCornerAmount(order) {
   if (!acct || (scope !== 'outside_only' && scope !== 'mixed')) {
     return { rawTotal, mainShare: rawTotal, outsidePassThrough: 0, ownerMarkup: 0 };
   }
-  const cornersObj = acct.corners && typeof acct.corners === 'object' ? acct.corners : {};
+  const cornersObj = (acct.corners && typeof acct.corners === 'object') ? acct.corners : acct;
   let outsidePassThrough = 0;
   let ownerMarkup = Number(acct.ownerMarkupTotal ?? acct.owner_markup_total ?? 0) || 0;
   Object.values(cornersObj).forEach(entry => {
-    if (!entry || entry.cornerType === 'personal') return;
+    if (!entry || typeof entry !== 'object' || entry.cornerType === 'personal') return;
     const netShare = Number(
       entry.netCornerShare ??
       entry.cornerNetShare ??
-      Math.max(0, (Number(entry.cornerSubtotal ?? entry.baseSales ?? 0) || 0) - (Number(entry.couponCornerBearerShare ?? entry.couponBearerShare ?? 0) || 0))
+      Math.max(0, (Number(entry.cornerSubtotal ?? entry.cornerBaseTotal ?? entry.baseSales ?? 0) || 0) - (Number(entry.couponCornerBearerShare ?? entry.couponBearerShare ?? entry.cornerDeduction ?? 0) || 0))
     ) || 0;
     outsidePassThrough += Math.max(0, netShare);
     if (!acct.ownerMarkupTotal && !acct.owner_markup_total) {
@@ -5638,7 +5638,12 @@ export async function renderOwnerCornersView(forceFetch = true) {
       settleListEl.innerHTML = `<div style="padding:18px; background:#FFF; border:1px dashed #CBD5E1; border-radius:12px; color:#64748B;">No Outside Corners configured yet. Main Kitchen can add Corners in Admin &rarr; Corners.</div>`;
     } else {
       const ledgerById = new Map(outsideLedgerCorners.map(lc => [String(lc.corner?.id || lc.cornerId || lc.id || ''), lc]));
-      const cardsSource = outsideCorners.length > 0 ? outsideCorners : outsideLedgerCorners;
+      const activeIds = new Set(outsideCorners.map(c => String(c.id || c.cornerId || '')));
+      const extraDeletedUnsettled = outsideLedgerCorners.filter(lc => {
+        const lid = String(lc.corner?.id || lc.cornerId || lc.id || '');
+        return lid && !activeIds.has(lid) && ((Number(lc.unsettledOrderCount ?? 0) || 0) > 0 || (Number(lc.unsettledNetCornerShare ?? 0) || 0) > 0);
+      });
+      const cardsSource = outsideCorners.length > 0 ? [...outsideCorners, ...extraDeletedUnsettled] : outsideLedgerCorners;
       settleListEl.innerHTML = cardsSource.map(c => {
         const lcCorner = c.corner || {};
         const cid = String(c.id || c.cornerId || lcCorner.id || '');
@@ -5840,7 +5845,7 @@ export async function renderOwnerCornersView(forceFetch = true) {
                   <td>₹${Number(p.netCornerShare ?? p.net_corner_share ?? 0).toFixed(2)}</td>
                   <td style="color:#DC2626;">−₹${Number(p.softwareFee ?? p.software_fee ?? 0).toFixed(2)}</td>
                   <td style="color:#059669; font-weight:800;">₹${Number(p.netPaid ?? p.net_paid ?? p.finalNetPayout ?? p.final_net_payout ?? 0).toFixed(2)}</td>
-                  <td>${escapeHtml(p.payoutRef || p.payout_ref || 'Manual')}</td>
+                  <td>${escapeHtml(p.payoutRef || p.payout_ref || p.paymentMethod || p.payment_method || 'Manual')}</td>
                 </tr>`;
             }).join('')}
           </tbody>
@@ -5858,7 +5863,8 @@ if (typeof document !== 'undefined') {
     document.getElementById('owner-toggle-corners-coupons')?.addEventListener('change', async (e) => {
       const enabled = Boolean(e.target.checked);
       try {
-        await dataService.updateSettings({ cornersCouponsMasterEnabled: enabled });
+        const cur = typeof dataService.getSettings === 'function' ? (dataService.getSettings() || {}) : {};
+        await dataService.saveSettings({ ...cur, cornersCouponsMasterEnabled: enabled });
         showToast(enabled ? 'Coupons enabled for Outside Corners' : 'Coupons disabled for Outside Corners (Main only)', 'success');
       } catch (err) {
         showToast(err?.message || 'Failed to update coupon master setting', 'error');
@@ -5868,7 +5874,8 @@ if (typeof document !== 'undefined') {
     document.getElementById('owner-toggle-corners-dynamic')?.addEventListener('change', async (e) => {
       const enabled = Boolean(e.target.checked);
       try {
-        await dataService.updateSettings({ cornersDynamicPricingMasterEnabled: enabled });
+        const cur = typeof dataService.getSettings === 'function' ? (dataService.getSettings() || {}) : {};
+        await dataService.saveSettings({ ...cur, cornersDynamicPricingMasterEnabled: enabled });
         showToast(enabled ? 'Dynamic pricing enabled for Outside Corners' : 'Dynamic pricing turned OFF for Outside Corners', 'success');
       } catch (err) {
         showToast(err?.message || 'Failed to update dynamic pricing setting', 'error');
@@ -5877,17 +5884,24 @@ if (typeof document !== 'undefined') {
 
     document.getElementById('btn-publish-corner-cuts')?.addEventListener('click', async () => {
       const editorEl = document.getElementById('owner-corners-markup-editor');
-      if (!editorEl) return;
+      const selectedCornerId = document.getElementById('owner-cut-corner-select')?.value || '';
+      if (!editorEl || !selectedCornerId) return;
       const rows = Array.from(editorEl.querySelectorAll('tr[data-dish-id]'));
       if (rows.length === 0) return;
       const items = rows.map(r => ({
         dishId: r.getAttribute('data-dish-id'),
+        cornerId: selectedCornerId,
         cornerPrice: Math.max(0, Number(r.querySelector('.js-cut-base')?.value) || 0),
         ownerMarkup: Math.max(0, Number(r.querySelector('.js-cut-markup')?.value) || 0)
       }));
       try {
-        await dataService.saveCornerItemCuts(items);
-        showToast(`✓ Published ${items.length} corner item prices to storefront menu!`, 'success');
+        const res = await dataService.saveCornerItemCuts(items);
+        const savedCount = Array.isArray(res?.items) ? res.items.length : 0;
+        if (savedCount === 0) {
+          showToast('⚠️ No corner cuts were saved on the server. Check dish corner assignment.', 'warning');
+          return;
+        }
+        showToast(`✓ Published ${savedCount} corner item prices to storefront menu!`, 'success');
         await renderOwnerCornersView(true);
       } catch (err) {
         showToast(`⚠️ ${err?.message || 'Could not publish corner cuts'}`, 'error');

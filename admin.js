@@ -3122,7 +3122,8 @@ const initAdminApp = () => {
     const orders = dataService.getOrders();
     const now = Date.now();
     const overdueOrders = orders.filter(o => {
-      if (!o || ((o.status || 'accepted') !== 'accepted' && o.status !== 'pending')) return false;
+      if (!o || !isMainKitchenOrderVisible(o)) return false;
+      if ((o.status || 'accepted') !== 'accepted' && o.status !== 'pending') return false;
       const rawCreated = o.createdAt ?? o.created_at;
       const created = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
       return !isNaN(created) && created > 0 && (now - created) >= 5 * 60 * 1000;
@@ -6060,6 +6061,7 @@ const initAdminApp = () => {
 
     const allOrders = dataService.getOrders();
     const order = payload.order || allOrders.find(o => String(o.id || '').replace(/^#/, '') === normOrderId);
+    if (order && !isMainKitchenOrderVisible(order)) return;
     const customer = order?.customerName || payload.customerName || 'Customer';
 
     // If order was in the ringing queue but has now been moved to cooking or beyond, dismiss it
@@ -8554,13 +8556,18 @@ const initAdminApp = () => {
       : `📍 ${km.toFixed(2)} km from Savera Main`;
   }
 
+  let cornerReverseGeocodeSeq = 0;
+  let cornerSearchSeq = 0;
+
   async function reverseGeocodeCornerCoords(lat, lng, autoFillInput = true) {
+    const reqSeq = ++cornerReverseGeocodeSeq;
     if (cornerMapLiveAddrPreview) {
       cornerMapLiveAddrPreview.textContent = 'Detecting landmark & street address...';
     }
     let resolvedAddr = '';
     try {
       const olaRes = await fetch(`/api/ola-maps?action=reverse&lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+      if (reqSeq !== cornerReverseGeocodeSeq) return;
       if (olaRes.ok) {
         const olaData = await olaRes.json().catch(() => null);
         const first = olaData?.results?.[0];
@@ -8569,9 +8576,11 @@ const initAdminApp = () => {
         }
       }
     } catch {}
+    if (reqSeq !== cornerReverseGeocodeSeq) return;
     if (!resolvedAddr) {
       try {
         const nomRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`);
+        if (reqSeq !== cornerReverseGeocodeSeq) return;
         if (nomRes.ok) {
           const nomData = await nomRes.json().catch(() => null);
           if (nomData?.display_name) {
@@ -8580,6 +8589,7 @@ const initAdminApp = () => {
         }
       } catch {}
     }
+    if (reqSeq !== cornerReverseGeocodeSeq) return;
     const fallbackLabel = `Pinned Location (${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)})`;
     const finalText = resolvedAddr || fallbackLabel;
     if (cornerMapLiveAddrPreview) {
@@ -8674,8 +8684,6 @@ const initAdminApp = () => {
           setCornerPinCoords(c.lat, c.lng, false, true);
         }
       });
-    } else {
-      setCornerPinCoords(initLat, initLng, true, !cornerAddressInput?.value?.trim());
     }
 
     setTimeout(() => {
@@ -8757,6 +8765,7 @@ const initAdminApp = () => {
         cornerUploadStatus.style.display = 'inline-flex';
         cornerUploadStatus.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Processing & compressing photo...';
       }
+      const prevPreviewVal = cornerImageInput ? cornerImageInput.value.trim() : '';
       try {
         let dataUrl = await compressImageFile(file, 640, 0.72);
         if (!dataUrl) dataUrl = await readFileAsDataUrl(file);
@@ -8785,9 +8794,11 @@ const initAdminApp = () => {
           updateCornerModalImagePreview(finalImg);
           showToast('✓ Corner photo uploaded to R2! Click Save Corner to publish.', 'success');
         } else {
+          updateCornerModalImagePreview(prevPreviewVal);
           showToast('⚠️ R2 upload failed. Please retry or check R2 configuration.', 'error');
         }
       } catch (err) {
+        updateCornerModalImagePreview(prevPreviewVal);
         console.warn('[CornerUpload] error:', err);
         showToast('⚠️ Failed to upload corner image.', 'error');
       } finally {
@@ -8816,7 +8827,8 @@ const initAdminApp = () => {
         if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
           const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
           const finalImg = r2Res.key ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}` : r2Res.url;
-          const saveRes = await dataService.saveSettings({ mainCornerImage: finalImg });
+          const fullSettings = { ...(dataService.getSettings() || {}), mainCornerImage: finalImg };
+          const saveRes = await dataService.saveSettings(fullSettings);
           assertCloudSettingsSynced(saveRes);
           if (mainCornerImgPreview) mainCornerImgPreview.src = finalImg;
           if (prevMainImg && prevMainImg !== finalImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
@@ -8839,7 +8851,7 @@ const initAdminApp = () => {
     btnResetMainCornerImg.addEventListener('click', async () => {
       const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
       try {
-        const res = await dataService.saveSettings({ mainCornerImage: '/savera-logo.png' });
+        const res = await dataService.saveSettings({ ...(dataService.getSettings() || {}), mainCornerImage: '/savera-logo.png' });
         assertCloudSettingsSynced(res);
         if (mainCornerImgPreview) mainCornerImgPreview.src = '/savera-logo.png';
         if (prevMainImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
@@ -8895,6 +8907,7 @@ const initAdminApp = () => {
   }
   if (cornerMapSearchInput) {
     const runCornerMapSearch = async (showShortWarning = false) => {
+      const searchSeq = ++cornerSearchSeq;
       const query = cornerMapSearchInput.value.trim();
       if (!query || query.length < 2) {
         if (cornerMapSearchResults) {
@@ -8914,6 +8927,7 @@ const initAdminApp = () => {
         let items = [];
         try {
           const res = await fetch(`/api/ola-maps?action=autocomplete&input=${encodeURIComponent(query)}&location=${RESTAURANT_COORDINATES.lat},${RESTAURANT_COORDINATES.lng}`);
+          if (searchSeq !== cornerSearchSeq) return;
           const data = res.ok ? await res.json().catch(() => null) : null;
           const predictions = data?.predictions || data?.results || [];
           if (Array.isArray(predictions) && predictions.length > 0) {
@@ -8923,13 +8937,19 @@ const initAdminApp = () => {
               title: p.structured_formatting?.main_text || p.description || p.display_name || 'Location',
               sub: p.structured_formatting?.secondary_text || '',
               desc: p.description || p.structured_formatting?.main_text || p.display_name || 'Location'
-            })).filter(it => Number.isFinite(Number(it.lat)) && Number.isFinite(Number(it.lng)));
+            })).filter(it => {
+              const pLat = it.lat === null || it.lat === undefined || it.lat === '' ? NaN : Number(it.lat);
+              const pLng = it.lng === null || it.lng === undefined || it.lng === '' ? NaN : Number(it.lng);
+              return Number.isFinite(pLat) && Number.isFinite(pLng) && (pLat !== 0 || pLng !== 0);
+            });
           }
         } catch {}
 
+        if (searchSeq !== cornerSearchSeq) return;
         if (items.length === 0) {
           try {
             const pRes = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=${RESTAURANT_COORDINATES.lat}&lon=${RESTAURANT_COORDINATES.lng}&limit=5`);
+            if (searchSeq !== cornerSearchSeq) return;
             if (pRes.ok) {
               const pData = await pRes.json().catch(() => null);
               if (Array.isArray(pData?.features)) {
@@ -8945,12 +8965,13 @@ const initAdminApp = () => {
                     sub,
                     desc: [title, sub].filter(Boolean).join(', ')
                   };
-                }).filter(it => Number.isFinite(it.lat) && Number.isFinite(it.lng));
+                }).filter(it => Number.isFinite(it.lat) && Number.isFinite(it.lng) && (it.lat !== 0 || it.lng !== 0));
               }
             }
           } catch {}
         }
 
+        if (searchSeq !== cornerSearchSeq) return;
         if (items.length > 0 && cornerMapSearchResults) {
           cornerMapSearchResults.innerHTML = items.map((it, i) => `
             <button type="button" class="corner-map-search-item" data-idx="${i}" data-lat="${it.lat}" data-lng="${it.lng}" data-desc="${escapeHtml(it.desc)}">
@@ -8963,11 +8984,13 @@ const initAdminApp = () => {
               const pLat = parseFloat(btn.getAttribute('data-lat'));
               const pLng = parseFloat(btn.getAttribute('data-lng'));
               const desc = btn.getAttribute('data-desc') || '';
-              cornerUserEditedAddr = false;
-              if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
-                setCornerPinCoords(pLat, pLng, true, true);
-              }
+              cornerReverseGeocodeSeq++;
+              cornerUserEditedAddr = Boolean(desc);
               if (cornerAddressInput && desc) cornerAddressInput.value = desc.slice(0, 195);
+              if (cornerMapLiveAddrPreview && desc) cornerMapLiveAddrPreview.textContent = desc;
+              if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
+                setCornerPinCoords(pLat, pLng, true, !desc);
+              }
               if (cornerMapSearchInput) cornerMapSearchInput.value = desc;
               cornerMapSearchResults.style.display = 'none';
             });
@@ -9234,7 +9257,8 @@ const initAdminApp = () => {
       const mode = adminMultiCornerMode.value === 'rider_direct' ? 'rider_direct' : 'bring_to_savera';
       btnSaveMultiCornerMode.disabled = true;
       try {
-        await dataService.saveSettings({ multiCornerPickupMode: mode });
+        const res = await dataService.saveSettings({ ...(dataService.getSettings() || {}), multiCornerPickupMode: mode });
+        assertCloudSettingsSynced(res);
         showToast(
           mode === 'bring_to_savera'
             ? '🏃 Multi-corner orders set to Bring to Savera Main.'
@@ -9275,7 +9299,16 @@ const initAdminApp = () => {
       }
       const existingId = cornerEditId ? cornerEditId.value.trim() : '';
       const existingCornerObj = existingId ? dataService.getCornerById(existingId) : null;
-      const slugId = existingId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+      let slugId = existingId;
+      if (!slugId) {
+        const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 44) || `corner-${Date.now()}`;
+        slugId = baseSlug;
+        const allCurCorners = typeof dataService.getCorners === 'function' ? (dataService.getCorners() || []) : [];
+        let suffix = 2;
+        while (allCurCorners.some(c => c && String(c.id).toLowerCase() === slugId)) {
+          slugId = `${baseSlug.slice(0, 40)}-${suffix++}`;
+        }
+      }
       const isPersonal = Boolean(cornerTypePersonalRadio && cornerTypePersonalRadio.checked);
       const rawPin = cornerPinInput ? cornerPinInput.value.trim() : '';
       if (!isPersonal && rawPin && !/^\d{4,6}$/.test(rawPin)) {

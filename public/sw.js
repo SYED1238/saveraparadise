@@ -122,6 +122,7 @@ self.addEventListener('fetch', (event) => {
           if (url.pathname.startsWith('/admin')) return caches.match('/admin.html');
           if (url.pathname.startsWith('/delivery')) return caches.match('/delivery.html');
           if (url.pathname.startsWith('/owner')) return caches.match('/owner.html');
+          if (url.pathname.startsWith('/corner')) return caches.match('/corner.html');
           return caches.match('/index.html');
         }))
     );

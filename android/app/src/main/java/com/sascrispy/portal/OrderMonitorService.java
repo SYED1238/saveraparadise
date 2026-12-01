@@ -518,13 +518,15 @@ public class OrderMonitorService extends Service {
             NotificationChannel serviceChannel = new NotificationChannel(
                 CHANNEL_ID_SERVICE,
                 isMultiTenantFoodBlizApp()
-                    ? (isRiderApp ? "FoodBliz Rider Monitor" : "FoodBliz Kitchen Monitor")
-                    : (isRiderApp ? "Savera Paradise Rider Monitor" : "Savera Paradise Kitchen Monitor"),
+                    ? (isRiderApp ? "FoodBliz Rider Monitor" : (isCornerApp ? "FoodBliz Corner Monitor" : "FoodBliz Kitchen Monitor"))
+                    : (isRiderApp ? "Savera Paradise Rider Monitor" : (isCornerApp ? "Savera Paradise Corner Monitor" : "Savera Paradise Kitchen Monitor")),
                 NotificationManager.IMPORTANCE_LOW
             );
             serviceChannel.setDescription(isRiderApp
                 ? "Receives parcel ready-for-pickup alerts during active operating hours"
-                : "Receives kitchen order alerts during active operating hours");
+                : (isCornerApp
+                    ? "Receives partner corner order alerts during active operating hours"
+                    : "Receives kitchen order alerts during active operating hours"));
             serviceChannel.setShowBadge(false);
             manager.createNotificationChannel(serviceChannel);
 
@@ -917,12 +919,14 @@ public class OrderMonitorService extends Service {
                     if (id.isEmpty()) continue;
 
                     long createdAt = parseCreatedAtMillis(order);
-                    String status = order.optString("status");
+                    String rawStatus = order.optString("status");
+                    String myCornerStatus = order.optString("my_corner_status", "").trim();
+                    String status = (isCornerApp && !myCornerStatus.isEmpty()) ? myCornerStatus : rawStatus;
                     String assignedRider = order.optString("assigned_rider_pin", "").trim();
                     boolean isClaimed = !assignedRider.isEmpty();
                     boolean isFreshKitchenOrder = (createdAt > 0 && (now - createdAt <= 5 * 60 * 1000L));
                     boolean isActiveReadyOrder = (createdAt > 0 && (now - createdAt <= 2 * 60 * 60 * 1000L))
-                        && "ready_for_pickup".equalsIgnoreCase(status) && !isClaimed;
+                        && "ready_for_pickup".equalsIgnoreCase(rawStatus) && !isClaimed;
 
                     if (!isRiderApp && isFreshKitchenOrder && !knownOrderIds.contains(id) && !isOrderAlarmAcknowledged(id)) {
                         addNormalizedOrderIdVariants(knownOrderIds, id);
@@ -965,7 +969,9 @@ public class OrderMonitorService extends Service {
             for (int i = 0; i < orders.length(); i++) {
                 JSONObject order = orders.getJSONObject(i);
                 String id = order.optString("id");
-                String status = order.optString("status");
+                String rawStatus = order.optString("status");
+                String myCornerStatus = order.optString("my_corner_status", "").trim();
+                String status = (isCornerApp && !myCornerStatus.isEmpty()) ? myCornerStatus : rawStatus;
                 String custName = order.optString("customer_name", "Customer");
                 String total = order.optString("total", "");
                 String pickupCode = extractPickupCode(order, id);
@@ -999,7 +1005,7 @@ public class OrderMonitorService extends Service {
                     // Rider App: Alert when food is marked ready for pickup (blinded notification - bag number remains inside physical bag)
                     boolean onDuty = isRiderOnDuty(getApplicationContext());
                     boolean isClaimed = !order.optString("assigned_rider_pin", "").trim().isEmpty();
-                    boolean isReady = "ready_for_pickup".equalsIgnoreCase(status) && !isClaimed;
+                    boolean isReady = "ready_for_pickup".equalsIgnoreCase(rawStatus) && !isClaimed;
                     if (isReady) {
                         addNormalizedOrderIdVariants(currentUnclaimedReadyIds, id);
                     }
@@ -1650,7 +1656,9 @@ public class OrderMonitorService extends Service {
                 .setContentIntent(pendingIntent);
 
             if (!isRiderApp) {
-                builder.setFullScreenIntent(pendingIntent, true);
+                if (!isMultiTenantFoodBlizApp()) {
+                    builder.setFullScreenIntent(pendingIntent, true);
+                }
             }
 
             if (soundUri != null) {

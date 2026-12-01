@@ -22,10 +22,10 @@ html.perf-tier-lite .jelly-shape {
   opacity: 0.85;
 }
 
-/* 3. Solid, high-contrast, clean acrylic surfaces for elements that previously had glass blur */
+/* 3. Solid/scrim, high-contrast acrylic surfaces without expensive backdrop-filter blur */
 html.perf-tier-lite .navbar {
-  background: #ffffff !important;
-  border-bottom: 1px solid #e5e7eb !important;
+  background: linear-gradient(180deg, rgba(14, 10, 8, 0.88) 0%, rgba(14, 10, 8, 0.45) 70%, transparent 100%) !important;
+  border-bottom: none !important;
 }
 
 html.perf-tier-lite .cat-viewall-backdrop,
@@ -50,6 +50,11 @@ html.perf-tier-lite .swiggy-location-sheet {
 html.perf-tier-lite .btn-app-download-compact {
   background: #ffffff !important;
   border: 1.5px solid #FF5A26 !important;
+}
+
+html.perf-tier-lite #navbar .btn-app-download-compact {
+  background: rgba(24, 19, 16, 0.86) !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
 }
 
 html.perf-tier-lite .swiggy-save-sticky-bar,

@@ -322,8 +322,11 @@ export async function recordVerifiedCashfreePayment({
   };
 
   if (!existingOrder.status || existingOrder.status === 'pending_payment') {
-    updateFields.status = 'accepted';
-    updateFields.status_label = 'Accepted';
+    const isOutsideOnly = String(
+      existingOrder.order_scope || existingOrder.orderScope || existingOrder.address_details?.orderScope || ''
+    ) === 'outside_only';
+    updateFields.status = isOutsideOnly ? 'pending' : 'accepted';
+    updateFields.status_label = isOutsideOnly ? 'Waiting for Corner Acceptance' : 'Accepted';
   }
 
   const { data: savedOrder, error } = await sb

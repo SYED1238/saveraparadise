@@ -13,6 +13,8 @@ export function initIosPasscodeLock(options) {
     subtitleEl,
     hintEl,
     defaultCode = '4422',
+    minLength = 4,
+    maxLength = 4,
     onVerify,
     onSuccess
   } = options;
@@ -30,6 +32,10 @@ export function initIosPasscodeLock(options) {
   function updateDots() {
     const dots = dotsEl.querySelectorAll('.ios-dot');
     dots.forEach((dot, idx) => {
+      if (maxLength > minLength) {
+        const visibleCount = Math.max(minLength, Math.min(maxLength, enteredPin.length));
+        dot.style.display = idx < visibleCount ? '' : 'none';
+      }
       if (idx < enteredPin.length) {
         dot.classList.add('filled');
       } else {
@@ -37,6 +43,7 @@ export function initIosPasscodeLock(options) {
       }
     });
   }
+  updateDots();
 
   function triggerHaptic(type = 'tap') {
     try {
@@ -127,7 +134,7 @@ export function initIosPasscodeLock(options) {
   }
 
   function enterDigit(digit) {
-    if (isVerifying || enteredPin.length >= 4) return;
+    if (isVerifying || enteredPin.length >= maxLength) return;
     if (lockoutUntil > Date.now()) {
       const remainingSecs = Math.ceil((lockoutUntil - Date.now()) / 1000);
       triggerHaptic('error');
@@ -149,7 +156,7 @@ export function initIosPasscodeLock(options) {
     updateDots();
     triggerHaptic('tap');
 
-    if (enteredPin.length === 4) {
+    if (enteredPin.length === maxLength) {
       handleComplete();
     }
   }
@@ -159,6 +166,16 @@ export function initIosPasscodeLock(options) {
     enteredPin = enteredPin.slice(0, -1);
     updateDots();
     triggerHaptic('tap');
+  }
+
+  function submitPin() {
+    if (isVerifying || enteredPin.length < minLength) {
+      if (enteredPin.length > 0 && enteredPin.length < minLength) {
+        triggerHaptic('error');
+      }
+      return;
+    }
+    handleComplete();
   }
 
   // Keypad click / touch listener
@@ -174,6 +191,8 @@ export function initIosPasscodeLock(options) {
       enterDigit(digit);
     } else if (action === 'delete') {
       deleteDigit();
+    } else if (action === 'submit') {
+      submitPin();
     }
   });
 
@@ -193,6 +212,10 @@ export function initIosPasscodeLock(options) {
       const delBtn = keypadEl.querySelector('.ios-key[data-action="delete"]');
       if (delBtn) flashKey(delBtn);
       deleteDigit();
+    } else if (e.key === 'Enter') {
+      const subBtn = keypadEl.querySelector('.ios-key[data-action="submit"]');
+      if (subBtn) flashKey(subBtn);
+      submitPin();
     }
   });
 

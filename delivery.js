@@ -54,19 +54,24 @@ const KITCHEN_INFO = {
 
 function getOrderPickupTarget(order) {
   const pickupType = String(order?.pickupLocationType || order?.pickup_location_type || 'savera_main');
-  const cornerId = String(order?.pickupCornerId || order?.pickup_corner_id || '').trim();
-  if (pickupType === 'outside_corner' && cornerId && typeof dataService.getCornerById === 'function') {
+  const accounting = order?.addressDetails?.cornerAccounting || order?.address_details?.cornerAccounting;
+  let cornerId = String(order?.pickupCornerId || order?.pickup_corner_id || '').trim();
+  if (!cornerId && (pickupType === 'outside_corner' || pickupType === 'multi_corner') && accounting && typeof accounting === 'object') {
+    cornerId = Object.keys(accounting).find(k => k && k !== 'main') || '';
+  }
+  if ((pickupType === 'outside_corner' || pickupType === 'multi_corner') && cornerId && typeof dataService.getCornerById === 'function') {
     const corner = dataService.getCornerById(cornerId);
-    const cLat = Number(corner?.lat);
-    const cLng = Number(corner?.lng);
-    if (corner && Number.isFinite(cLat) && Number.isFinite(cLng) && cLat !== 0 && cLng !== 0) {
+    if (corner) {
+      const cLat = Number(corner.lat);
+      const cLng = Number(corner.lng);
+      const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
       return {
         isOutsideCorner: true,
         cornerId,
         name: corner.name || 'Partner Corner',
-        address: corner.address || 'Partner Corner Shop',
-        lat: cLat,
-        lng: cLng
+        address: corner.addressLabel || corner.address || 'Partner Corner Shop',
+        lat: hasCornerCoords ? cLat : RESTAURANT_COORDINATES.lat,
+        lng: hasCornerCoords ? cLng : RESTAURANT_COORDINATES.lng
       };
     }
   }
@@ -1691,18 +1696,25 @@ const initDeliveryApp = () => {
     );
   }
 
-  function getRiderDistanceFromRestaurantMeters() {
+  function getRiderDistanceFromPickupTargetMeters(order = null) {
     if (!isRiderGpsSyncedAndFresh()) return Infinity;
+    const target = order
+      ? getOrderPickupTarget(order)
+      : { lat: RESTAURANT_COORDINATES.lat, lng: RESTAURANT_COORDINATES.lng };
     return calculateStraightDistanceMeters(
       riderLiveLocation.lat,
       riderLiveLocation.lng,
-      RESTAURANT_COORDINATES.lat,
-      RESTAURANT_COORDINATES.lng
+      target.lat,
+      target.lng
     );
   }
 
-  function isRiderWithinRestaurantPickupRadius() {
-    const distMeters = getRiderDistanceFromRestaurantMeters();
+  function getRiderDistanceFromRestaurantMeters() {
+    return getRiderDistanceFromPickupTargetMeters(null);
+  }
+
+  function isRiderWithinRestaurantPickupRadius(order = null) {
+    const distMeters = getRiderDistanceFromPickupTargetMeters(order);
     return Number.isFinite(distMeters) && distMeters <= MAX_RESTAURANT_PICKUP_RADIUS_METERS;
   }
 
@@ -1728,7 +1740,8 @@ const initDeliveryApp = () => {
     );
     const otwOrders = activeList.filter(o => o.status === 'on_the_way');
     if (otwOrders.length > 0) {
-      const withinCounterZone = isRiderGpsSyncedAndFresh() && isRiderWithinRestaurantPickupRadius();
+      const withinCounterZone = isRiderGpsSyncedAndFresh() &&
+        (isRiderWithinRestaurantPickupRadius(otwOrders[0]) || isRiderWithinRestaurantPickupRadius());
       const now = Date.now();
       const allRecentPickup = otwOrders.every(o => {
         const pickedAt = Number(o?.addressDetails?.pickedUpAt || o?.pickedUpAt || 0);
@@ -2334,7 +2347,7 @@ const initDeliveryApp = () => {
         } else {
           actionHtml = `
             <div class="row-kitchen-action">
-              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" title="${gpsReady ? 'One-tap to take order and head to restaurant' : 'Tap to Sync Live GPS & Take Order'}">
+              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" title="${gpsReady ? (pickupTarget.isOutsideCorner ? `One-tap to take order and head to ${escapeHtml(pickupTarget.name)}` : 'One-tap to take order and head to restaurant') : 'Tap to Sync Live GPS & Take Order'}">
                 <i class="fa-solid ${gpsReady ? 'fa-bolt' : 'fa-location-crosshairs'}"></i>
                 <span>${gpsReady ? 'Take Order' : 'Sync GPS & Take Order'}</span>
               </button>
@@ -2885,7 +2898,8 @@ const initDeliveryApp = () => {
       updateActiveTabUI();
       renderPortal();
 
-      showToast(`🏪 Order ${latestOrder.id} (Bag #${code}) accepted! Head to Savera Paradise to pick up your parcel.`, 'success');
+      const acceptedTarget = getOrderPickupTarget(latestOrder);
+      showToast(`🏪 Order ${latestOrder.id} (Bag #${code}) accepted! Head to ${acceptedTarget.name} to pick up your parcel.`, 'success');
       playNotificationSound('rider_new_task');
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         try { navigator.vibrate([100, 50, 100]); } catch {}
@@ -2979,10 +2993,12 @@ const initDeliveryApp = () => {
       return;
     }
 
-    if (!isRiderWithinRestaurantPickupRadius()) {
-      const distMeters = getRiderDistanceFromRestaurantMeters();
+    const pickupTarget = getOrderPickupTarget(order);
+    if (!isRiderWithinRestaurantPickupRadius(order)) {
+      const distMeters = getRiderDistanceFromPickupTargetMeters(order);
       const kmAway = Number.isFinite(distMeters) ? (distMeters / 1000).toFixed(2) : 'unknown';
-      showToast(`📍 Arrive at Restaurant to Pick Up Parcel: You are ${kmAway} km away from Savera Paradise (must be within 3 km).`, 'error');
+      const arriveLabel = pickupTarget.isOutsideCorner ? pickupTarget.name : 'Restaurant';
+      showToast(`📍 Arrive at ${arriveLabel} to Pick Up Parcel: You are ${kmAway} km away from ${pickupTarget.name} (must be within 3 km).`, 'error');
       updatePickupGpsGateUI();
       renderPortal();
       return;
@@ -5474,7 +5490,9 @@ const initDeliveryApp = () => {
     if (previewPayoutPill) previewPayoutPill.textContent = `+₹${payout.amount.toFixed(2)}`;
     if (previewPayoutFormula) previewPayoutFormula.textContent = payout.formula || 'Base pay + distance';
     if (btnConfirmBagClaim) {
-      btnConfirmBagClaim.innerHTML = '<i class="fa-solid fa-motorcycle"></i> <span>Accept & Go to Restaurant</span>';
+      const previewTarget = getOrderPickupTarget(order);
+      const destLabel = previewTarget.isOutsideCorner ? escapeHtml(previewTarget.name) : 'Restaurant';
+      btnConfirmBagClaim.innerHTML = `<i class="fa-solid fa-motorcycle"></i> <span>Accept & Go to ${destLabel}</span>`;
     }
 
     if (modalBagPreviewBackdrop) {

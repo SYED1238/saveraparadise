@@ -443,6 +443,14 @@ describe('CLOUDFLARE PAGES FUNCTIONS & COMPATIBILITY SUITE', () => {
       assert.equal(res.status, 400);
     });
 
+    it('accepts homepage/ keys on R2 image proxy', async () => {
+      const req = new Request('https://saveraparadise.com/api/r2-image?key=homepage%2Fd8431d41-207c-42a7-9404-bf003de5d8f8.webp', {
+        method: 'GET'
+      });
+      const res = await r2ImageHandler({ request: req, env: mockEnv });
+      assert.notEqual(res.status, 400);
+    });
+
     it('rejects path traversal attacks on R2 video stream proxy', async () => {
       const req = new Request('https://saveraparadise.com/api/r2-video?key=../secret.mp4', {
         method: 'GET'

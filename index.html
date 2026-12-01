@@ -9,7 +9,7 @@
   
   <!-- Google Fonts: Plus Jakarta Sans & Outfit -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@400;500;600;700;800;900&family=Playfair+Display:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/performanceTier.css">
@@ -185,121 +185,72 @@
       </div>
     </div>
 
-    <!-- HERO SECTION -->
-    <section class="hero-section" id="hero-section">
-      <!-- Showcase Biryani Plates (2 Rotating Edge Stages with 5s Alternating 3rd Plate Exchange) -->
-      <div class="showcase-biryani-stage" aria-hidden="true" id="hero-biryani-stage">
-        <!-- 1st Plate: Upper Right (Huge, exchanges with 3rd plate for 5s) -->
-        <div class="showcase-plate-side side-upper-right plate-huge">
-          <div class="showcase-plate-disc">
-            <img src="/biryani-plate-2.png" alt="" class="showcase-plate-img plate-img-primary plate-img-ur-primary" loading="eager" decoding="async"/>
-            <img src="/biryani-plate-3.png" alt="" class="showcase-plate-img plate-img-swap plate-img-ur-swap" loading="eager" decoding="async"/>
-          </div>
-        </div>
+    <!-- HERO SECTION (Full-Bleed Studio Tandoor & Biryani Wallpaper Background for Desktop & Mobile) -->
+    <section class="hero-section get-started-hero" id="hero-section">
+      <picture class="hero-bg-picture" aria-hidden="true">
+        <source media="(max-width: 768px)" srcset="/api/r2-image?key=homepage%2F34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp" />
+        <img
+          src="/api/r2-image?key=homepage%2Fd8431d41-207c-42a7-9404-bf003de5d8f8.webp"
+          alt=""
+          class="hero-bg-img"
+          loading="eager"
+          decoding="async"
+          fetchpriority="high"
+        />
+      </picture>
+      <div class="hero-bg-scrim" aria-hidden="true"></div>
 
-        <!-- 2nd Plate: Middle of Left (Big, exchanges with 3rd plate for 5s) -->
-        <div class="showcase-plate-side side-mid-left plate-big">
-          <div class="showcase-plate-disc">
-            <img src="/biryani-plate-1.png" alt="" class="showcase-plate-img plate-img-primary plate-img-ml-primary" loading="eager" decoding="async"/>
-            <img src="/biryani-plate-3.png" alt="" class="showcase-plate-img plate-img-swap plate-img-ml-swap" loading="eager" decoding="async"/>
-          </div>
-        </div>
-      </div>
-
-      <div class="hero-container">
-        
-        <!-- Left Hero Copy & Search -->
-        <div class="hero-content">
-          <div class="hero-eyebrow">
-            <span class="sparkle-chip">✨ Crispy & Fresh Gourmet Delivery</span>
+      <div class="gs-hero-container">
+        <!-- Left Copy (Desktop) / Upper Dark-Zone Copy (Mobile) -->
+        <div class="hero-content gs-content">
+          <!-- Kitchen Status / Closed Notice (Reveals automatically only when kitchen is closed or rush-paused) -->
+          <div class="restaurant-action-bar gs-status-bar" id="restaurant-action-bar">
+            <div class="restaurant-status-tag" id="restaurant-status-tag">
+              <span class="status-indicator-dot" id="home-status-dot"></span>
+              <span class="status-text" id="home-status-text"><strong>Open Now:</strong> 11:00 AM – 11:00 PM • Delivery &amp; Pickup</span>
+            </div>
           </div>
 
-          <h1 class="hero-title">
-            <span class="title-line">Craving Something</span>
-            <span class="title-line">Delicious? <span class="hero-highlight">Delivered</span></span>
-            <span class="title-line"><span class="hero-highlight">hot & fresh,</span> straight to</span>
-            <span class="title-line">your doorstep!</span>
+          <div class="hero-eyebrow gs-eyebrow" aria-hidden="true"></div>
+
+          <h1 class="hero-title gs-title">
+            <span class="title-line">Order your</span>
+            <span class="title-line">Favorite Food</span>
           </h1>
 
-          <!-- Live Delivery Distance & Fresh ETA Text (Strictly visible only for logged-in users with a saved address) -->
+          <p class="gs-subtitle" id="hero-quote-text" aria-live="off">My diet starts tomorrow. Tonight, we biryani.</p>
+
+          <div class="gs-dots" id="hero-quote-dots" role="group" aria-label="Food quotes">
+            <button type="button" class="gs-dot active" data-quote-index="0" aria-label="Quote 1 of 4" aria-pressed="true"></button>
+            <button type="button" class="gs-dot" data-quote-index="1" aria-label="Quote 2 of 4" aria-pressed="false"></button>
+            <button type="button" class="gs-dot" data-quote-index="2" aria-label="Quote 3 of 4" aria-pressed="false"></button>
+            <button type="button" class="gs-dot" data-quote-index="3" aria-label="Quote 4 of 4" aria-pressed="false"></button>
+          </div>
+
+          <!-- Live Delivery Distance & Fresh ETA Pill (Strictly visible only for logged-in users with a saved address) -->
           <div class="hero-distance-badge" id="hero-distance-badge" role="status" aria-live="polite" style="display: none;">
             <div class="hero-distance-inner">
               <span class="hero-distance-text" id="hero-distance-text"></span>
             </div>
           </div>
 
-          <!-- Single Restaurant Order Actions & Status -->
-          <div class="restaurant-action-bar" id="restaurant-action-bar">
-            <a href="#menu-section" class="btn btn-hero-order" id="btn-hero-order">
-              <span>Order Online Now 🔥</span>
-              <svg class="cta-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="9 18 15 12 9 6"></polyline>
-              </svg>
-            </a>
-            
-            <div class="restaurant-status-tag" id="restaurant-status-tag">
-              <span class="status-indicator-dot" id="home-status-dot"></span>
-              <span class="status-text" id="home-status-text"><strong>Open Now:</strong> 11:00 AM – 11:00 PM • Delivery & Pickup</span>
-            </div>
-
-          </div>
-
-          <!-- Hero WhatsApp Best Offers CTA -->
-          <div class="hero-whatsapp-wrap" id="hero-whatsapp-wrap">
-            <a href="https://chat.whatsapp.com/CiASaHQH0A9D0s2m2jedzb" target="_blank" rel="noopener noreferrer" class="hero-whatsapp-cta" id="hero-whatsapp-cta" aria-label="Join WhatsApp for Best Offers">
-              <span class="wa-cta-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                  <path fill-rule="evenodd" clip-rule="evenodd" d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.816 9.816 0 0 0 12.04 2Zm5.75 14.12c-.24.68-1.42 1.3-1.95 1.38-.5.07-1.13.11-1.82-.11-.42-.13-.96-.31-1.65-.61-2.9-1.26-4.79-4.18-4.94-4.37-.14-.2-1.18-1.57-1.18-3s.75-2.13 1.01-2.42c.27-.29.58-.36.77-.36h.56c.18 0 .42-.07.66.5.24.58.83 2.02.9 2.17.08.15.13.32.02.52-.1.2-.15.32-.3.5-.15.17-.31.38-.44.51-.14.14-.29.3-.13.58.17.29.74 1.22 1.59 1.98 1.09.97 2.01 1.27 2.3 1.42.29.14.46.12.63-.07.17-.2.73-.85.92-1.14.2-.29.39-.24.66-.14.27.1 1.72.81 2.01.96.29.14.49.22.56.34.07.13.07.72-.17 1.4Z"/>
-                </svg>
-              </span>
-              <span class="wa-cta-label">Join WhatsApp for Best Offers</span>
-              <span class="wa-cta-arrow" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="9 18 15 12 9 6"></polyline>
+          <div class="hero-order-cta-wrap gs-cta-wrap">
+            <a href="#menu-section" class="btn btn-hero-order gs-cta-btn" id="btn-hero-order">
+              <span class="gs-cta-text">Order Now</span>
+              <span class="gs-cta-arrow-box" aria-hidden="true">
+                <svg class="cta-arrow" viewBox="0 0 28 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="3" y1="12" x2="24" y2="12"></line>
+                  <polyline points="17 6 24 12 17 18"></polyline>
                 </svg>
               </span>
             </a>
           </div>
-
-          <!-- Feature Pills / Badges -->
-          <div class="hero-badges-row">
-            <!-- Fast Delivery -->
-            <div class="badge-pill badge-fast" id="badge-fast">
-              <span class="badge-icon-wrap icon-purple">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"></circle>
-                  <polyline points="12 6 12 12 16 14"></polyline>
-                </svg>
-              </span>
-              <span class="badge-text">Fast Delivery</span>
-            </div>
-
-            <!-- Free Shipping -->
-            <div class="badge-pill badge-free" id="badge-free">
-              <span class="badge-icon-wrap icon-green">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="6" cy="19" r="3"></circle>
-                  <circle cx="17" cy="19" r="3"></circle>
-                  <path d="M10 19h4"></path>
-                  <path d="M19 19v-4a2 2 0 0 0-2-2h-3l-2.5-5H6a2 2 0 0 0-2 2v9"></path>
-                </svg>
-              </span>
-              <span class="badge-text">Free Shipping <small class="sub-badge">on first order</small></span>
-            </div>
-          </div>
-
-          <!-- Active Delivery Notification Toast Preview -->
-          <div class="live-delivery-stat" id="live-delivery-stat">
-            <span class="live-pulse-dot"></span>
-            <span class="stat-text"><strong>380+ happy foodies</strong> served sizzling hot today!</span>
-          </div>
         </div>
 
-        <!-- Blank Hero Lower Spacer (Floating dishes removed cleanly while preserving button placement) -->
-        <div class="hero-visual" id="hero-visual" aria-hidden="true">
-          <div class="hero-collage-scene hero-collage-spacer" id="hero-collage-scene"></div>
+        <!-- Clean Right Visual Spacer preserving #hero-visual -> #hero-collage-scene without covering studio food artwork -->
+        <div class="hero-visual gs-visual-spacer" id="hero-visual" aria-hidden="true">
+          <div class="hero-collage-scene" id="hero-collage-scene"></div>
         </div>
-
       </div>
     </section>
 
@@ -341,12 +292,7 @@
           </div>
         </div>
 
-        <!-- Storefront Partner Corners Switcher (Auto-hidden when all corners disabled) -->
-        <div class="corners-storefront-bar" id="corners-storefront-bar" style="display: none;" aria-label="Savera Corners"></div>
-        <!-- Active Corner Info Banner (Shown when an individual Corner is selected) -->
-        <div class="active-corner-banner" id="active-corner-banner" style="display: none;" aria-live="polite"></div>
-
-        <!-- Category Header Row with Small View All -->
+        <!-- Category Header Row & "View All" Trigger -->
         <div class="category-header-row" id="category-header-row">
           <span class="category-header-title">Categories</span>
           <button type="button" class="btn-category-view-all" id="btn-category-view-all" aria-label="View all categories" aria-haspopup="dialog">
@@ -355,7 +301,7 @@
           </button>
         </div>
 
-        <!-- Sticky Category Filter Bar Wrapper (Preserves layout when pinned) -->
+        <!-- Sticky Category Filter Bar Wrapper -->
         <div class="category-sticky-wrapper" id="category-sticky-wrapper">
           <div class="category-sticky-bar" id="category-sticky-bar">
             <div class="category-pills-wrap" id="category-pills-wrap">
@@ -437,6 +383,11 @@
           </div>
           <div class="category-expand-backdrop" id="category-expand-backdrop"></div>
         </div>
+
+        <!-- Storefront Partner Corners Switcher (Auto-hidden when all corners disabled) -->
+        <div class="corners-storefront-bar" id="corners-storefront-bar" style="display: none;" aria-label="Savera Corners"></div>
+        <!-- Active Corner Info Banner (Shown when an individual Corner is selected) -->
+        <div class="active-corner-banner" id="active-corner-banner" style="display: none;" aria-live="polite"></div>
 
         <!-- Customer Recently Ordered Dishes (Shown only in "All" view when cached customer orders exist) -->
         <section class="recently-ordered-section" id="recently-ordered-section" style="display: none;" aria-label="Recently ordered dishes">
@@ -4068,6 +4019,23 @@
             <i class="fa-solid fa-chevron-up"></i>
             <span>Show Top Dishes</span>
           </button>
+        </div>
+
+        <!-- Community WhatsApp Offers CTA -->
+        <div class="hero-whatsapp-wrap menu-whatsapp-wrap" id="hero-whatsapp-wrap">
+          <a href="https://chat.whatsapp.com/CiASaHQH0A9D0s2m2jedzb" target="_blank" rel="noopener noreferrer" class="hero-whatsapp-cta" id="hero-whatsapp-cta" aria-label="Join WhatsApp for Best Offers">
+            <span class="wa-cta-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.816 9.816 0 0 0 12.04 2Zm5.75 14.12c-.24.68-1.42 1.3-1.95 1.38-.5.07-1.13.11-1.82-.11-.42-.13-.96-.31-1.65-.61-2.9-1.26-4.79-4.18-4.94-4.37-.14-.2-1.18-1.57-1.18-3s.75-2.13 1.01-2.42c.27-.29.58-.36.77-.36h.56c.18 0 .42-.07.66.5.24.58.83 2.02.9 2.17.08.15.13.32.02.52-.1.2-.15.32-.3.5-.15.17-.31.38-.44.51-.14.14-.29.3-.13.58.17.29.74 1.22 1.59 1.98 1.09.97 2.01 1.27 2.3 1.42.29.14.46.12.63-.07.17-.2.73-.85.92-1.14.2-.29.39-.24.66-.14.27.1 1.72.81 2.01.96.29.14.49.22.56.34.07.13.07.72-.17 1.4Z"/>
+              </svg>
+            </span>
+            <span class="wa-cta-label">Join WhatsApp for Best Offers</span>
+            <span class="wa-cta-arrow" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+            </span>
+          </a>
         </div>
       </div>
     </section>

@@ -256,6 +256,7 @@ export function buildSafeCornerAuthProfile(row) {
     dynamicPricingEnabled: Boolean(row.dynamic_pricing_enabled ?? row.dynamicPricingEnabled ?? false),
     dynamicPricingMinOrder: row.dynamic_pricing_min_order ?? row.dynamicPricingMinOrder ?? null,
     dynamicPricingDiscountPct: row.dynamic_pricing_discount_pct ?? row.dynamicPricingDiscountPct ?? null,
+    defaultSoftwareFee: Math.max(0, Number(row.default_software_fee ?? row.defaultSoftwareFee ?? 0) || 0),
     lat: row.lat !== null && row.lat !== undefined ? Number(row.lat) : null,
     lng: row.lng !== null && row.lng !== undefined ? Number(row.lng) : null,
     addressLabel: String(row.address_label ?? row.addressLabel ?? ''),

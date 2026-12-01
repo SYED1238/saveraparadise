@@ -192,8 +192,11 @@ public class WebAppInterface {
                 }
                 builder.setVibrate(new long[]{0, 500, 250, 500, 250, 700});
                 boolean isRider = context.getPackageName().toLowerCase().contains("rider");
+                boolean isPlayStoreFlavor = context.getPackageName().toLowerCase().startsWith("com.foodbliz.");
                 if (!isRider) {
-                    builder.setFullScreenIntent(pendingIntent, true);
+                    if (!isPlayStoreFlavor) {
+                        builder.setFullScreenIntent(pendingIntent, true);
+                    }
                 }
 
                 Intent stopIntent = new Intent(context, OrderMonitorService.class);
