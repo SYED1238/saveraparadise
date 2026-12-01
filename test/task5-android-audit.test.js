@@ -159,4 +159,38 @@ test('Task 5: Android APK Security, Background Alarms & CI Keystore', async (t) 
       /boolean\s+isRider\s*=\s*context\.getPackageName\(\)\.toLowerCase\(\)\.contains\("rider"\);[\s\S]*?if\s*\(!isRider\)\s*\{[\s\S]*?builder\.setFullScreenIntent\(pendingIntent,\s*true\);[\s\S]*?\}/
     );
   });
+
+  await t.test('13. Native Android WebView and all portals lock zoom so the app never pinches or zooms like a webpage', () => {
+    assert.match(mainActivity, /settings\.setSupportZoom\(\s*false\s*\)\s*;/);
+    assert.match(mainActivity, /settings\.setBuiltInZoomControls\(\s*false\s*\)\s*;/);
+    assert.match(mainActivity, /settings\.setDisplayZoomControls\(\s*false\s*\)\s*;/);
+    assert.match(mainActivity, /settings\.setTextZoom\(\s*100\s*\)\s*;/);
+
+    const portalFiles = [
+      'index.html',
+      'admin.html',
+      'delivery.html',
+      'owner.html',
+      'corner.html',
+      'public/corner-launcher-template/index.html'
+    ];
+    for (const relPath of portalFiles) {
+      const html = fs.readFileSync(path.join(rootDir, relPath), 'utf8');
+      const viewportMatch = html.match(/<meta\s+name="viewport"\s+content="([^"]+)"/i);
+      assert.ok(viewportMatch, `${relPath} must define viewport meta tag`);
+      assert.match(viewportMatch[1], /width=device-width/, `${relPath} viewport must set width=device-width`);
+      assert.match(viewportMatch[1], /initial-scale=1\.0/, `${relPath} viewport must set initial-scale=1.0`);
+      assert.match(viewportMatch[1], /maximum-scale=1\.0/, `${relPath} viewport must lock maximum-scale=1.0`);
+      assert.match(viewportMatch[1], /user-scalable=no/, `${relPath} viewport must disable user-scalable zoom`);
+    }
+
+    const pwaCss = fs.readFileSync(path.join(rootDir, 'pwa.css'), 'utf8');
+    const styleCss = fs.readFileSync(path.join(rootDir, 'style.css'), 'utf8');
+    const cornerCss = fs.readFileSync(path.join(rootDir, 'corner.css'), 'utf8');
+
+    assert.match(pwaCss, /html,\s*body\s*\{[\s\S]*?touch-action:\s*pan-x pan-y;/);
+    assert.match(pwaCss, /button,\s*a,\s*input,\s*select,\s*textarea\s*\{[\s\S]*?touch-action:\s*manipulation;/);
+    assert.match(styleCss, /html\s*\{[\s\S]*?touch-action:\s*pan-x pan-y;/);
+    assert.match(cornerCss, /html\s*\{[\s\S]*?touch-action:\s*pan-x pan-y;/);
+  });
 });

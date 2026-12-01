@@ -1,0 +1,881 @@
+/* ==========================================================================
+   SAVERA PARADISE — KITCHEN PORTAL FUTURISTIC GLASS & OBSIDIAN VIBE
+   Experimental Localhost UI Layer (Zero Logic/Settings Changes)
+   Strictly excludes #view-menu, #modal-category-backdrop, and #modal-dish-backdrop.
+   ========================================================================== */
+
+:root {
+  --kv-canvas: #F3F2EE;
+  --kv-glass: rgba(255, 255, 255, 0.74);
+  --kv-glass-strong: rgba(255, 255, 255, 0.88);
+  --kv-glass-border: rgba(255, 255, 255, 0.94);
+  --kv-hairline: rgba(20, 20, 19, 0.075);
+  --kv-ink: #141413;
+  --kv-muted: #706D66;
+  --kv-obsidian: #0E0E0F;
+  --kv-obsidian-soft: #1B1C19;
+  --kv-lime: #D9F93B;
+  --kv-lime-soft: rgba(217, 249, 59, 0.22);
+  --kv-olive: #384329;
+  --kv-bronze: #9D765F;
+  --kv-coral: #F06449;
+  --kv-shadow-glass: 0 12px 32px rgba(20, 20, 19, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --kv-shadow-obsidian: 0 16px 38px rgba(14, 14, 15, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* ==========================================================================
+   1. Soft Pearl & Botanical Mist Canvas
+   ========================================================================== */
+body.admin-body {
+  background:
+    radial-gradient(720px 520px at 84% -6%, rgba(188, 210, 142, 0.38) 0%, transparent 70%),
+    radial-gradient(660px 480px at 6% 10%, rgba(236, 194, 162, 0.36) 0%, transparent 72%),
+    radial-gradient(560px 440px at 54% 84%, rgba(206, 222, 186, 0.28) 0%, transparent 74%),
+    var(--kv-canvas);
+  background-attachment: fixed;
+  color: var(--kv-ink);
+}
+
+/* ==========================================================================
+   2. Frosted Top Header & Dynamic Island Status Chips
+   ========================================================================== */
+body.admin-body .admin-header {
+  background: rgba(244, 243, 239, 0.72);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 24px rgba(20, 20, 19, 0.04);
+}
+
+body.admin-body .admin-logo {
+  color: var(--kv-ink);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+body.admin-body .logo-text-accent {
+  color: #5A6B39;
+}
+
+body.admin-body .logo-icon-bubble {
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 6px 16px rgba(20, 20, 19, 0.08);
+}
+
+/* Liquid-Black Dynamic Island Status Pills (Inspired by Image 3) */
+body.admin-body .store-status-pill,
+body.admin-body #view-hours .store-live-status-chip,
+body.admin-body #view-offers .store-live-status-chip,
+body.admin-body #view-delivery .store-live-status-chip {
+  background: linear-gradient(145deg, #0D0D0E 0%, #191B17 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #F9F9F7;
+  border-radius: 9999px;
+  padding: 6px 14px;
+  box-shadow: 0 10px 24px rgba(14, 14, 15, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+body.admin-body .store-status-pill .status-pulse-dot,
+body.admin-body #view-hours .store-live-status-chip .status-pulse-dot,
+body.admin-body #view-offers .store-live-status-chip .status-pulse-dot,
+body.admin-body #view-delivery .store-live-status-chip .status-pulse-dot {
+  background: var(--kv-lime);
+  box-shadow: 0 0 0 3px rgba(217, 249, 59, 0.28), 0 0 10px rgba(217, 249, 59, 0.65);
+}
+
+/* Circular Glass / Obsidian Menu Toggle Button */
+body.admin-body .btn-admin-menu-toggle {
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: var(--kv-glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--kv-glass-border);
+  color: var(--kv-ink);
+  box-shadow: 0 6px 18px rgba(20, 20, 19, 0.06);
+  transition: transform 0.18s ease, background 0.2s ease, color 0.2s ease;
+}
+
+body.admin-body .btn-admin-menu-toggle:hover {
+  background: #FFFFFF;
+  color: var(--kv-ink);
+  border-color: rgba(20, 20, 19, 0.14);
+  transform: scale(1.04);
+}
+
+body.admin-body .btn-admin-menu-toggle.active {
+  background: var(--kv-obsidian);
+  border-color: var(--kv-obsidian);
+  color: var(--kv-lime);
+  box-shadow: var(--kv-shadow-obsidian);
+}
+
+/* Frosted Dropdown Sheet */
+body.admin-body .admin-menu-dropdown {
+  background: rgba(252, 252, 250, 0.90);
+  backdrop-filter: blur(30px) saturate(170%);
+  -webkit-backdrop-filter: blur(30px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  border-radius: 26px;
+  box-shadow: 0 24px 54px rgba(20, 20, 19, 0.14);
+}
+
+body.admin-body .admin-menu-dropdown-header {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.85) 0%, rgba(232, 238, 218, 0.62) 100%);
+  border-bottom: 1px solid var(--kv-hairline);
+}
+
+body.admin-body .amd-badge {
+  background: var(--kv-obsidian);
+  color: var(--kv-lime);
+  border: 1px solid rgba(217, 249, 59, 0.35);
+}
+
+body.admin-body .admin-dropdown-item {
+  border-radius: 16px;
+  transition: background 0.16s ease, transform 0.14s ease;
+}
+
+body.admin-body .admin-dropdown-item:hover {
+  background: rgba(255, 255, 255, 0.96);
+  transform: translateX(2px);
+}
+
+/* ==========================================================================
+   3. Liquid-Black Floating Kitchen Alarm Island
+   ========================================================================== */
+body.admin-body .kitchen-alarm-banner {
+  background: linear-gradient(135deg, #0D0E0C 0%, #1F2418 55%, #3B2820 100%);
+  border: 1px solid rgba(217, 249, 59, 0.35);
+  box-shadow: 0 18px 42px rgba(14, 14, 15, 0.32);
+}
+
+body.admin-body .kitchen-alarm-banner .btn-stop-alarm {
+  background: #FFFFFF;
+  color: var(--kv-obsidian);
+  border-radius: 9999px;
+  font-weight: 800;
+}
+
+body.admin-body .kitchen-alarm-banner .btn-view-alarm-order {
+  background: var(--kv-lime);
+  color: var(--kv-obsidian);
+  border-radius: 9999px;
+  font-weight: 800;
+}
+
+/* ==========================================================================
+   4. Floating Navigation Rail (Original Styling from admin.css, Color Swap Only)
+   ========================================================================== */
+@media (min-width: 1024px) {
+  body.admin-body .admin-floating-bar .floating-capsule,
+  body.admin-body .admin-floating-bar .admin-five-btn-capsule {
+    background: rgba(248, 247, 244, 0.96) !important;
+    border: 1.5px solid rgba(20, 20, 19, 0.08) !important;
+    box-shadow: 0 20px 48px -10px rgba(20, 20, 19, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+  }
+
+  body.admin-body .admin-floating-bar .capsule-icon-bubble {
+    background: #ECEBE4 !important;
+    color: var(--kv-muted) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn:hover .capsule-icon-bubble {
+    background: #E0DFD4 !important;
+    color: var(--kv-ink) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-icon-bubble {
+    background: linear-gradient(135deg, #171B13 0%, #3E4C2D 64%, #9D765F 100%) !important;
+    color: var(--kv-lime) !important;
+    box-shadow: 0 8px 18px -6px rgba(20, 20, 19, 0.52) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active:hover .capsule-icon-bubble {
+    background: linear-gradient(135deg, #1D2218 0%, #485834 64%, #A8816A 100%) !important;
+    color: var(--kv-lime) !important;
+  }
+
+  body.admin-body .admin-floating-bar .capsule-label {
+    color: var(--kv-muted) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-label {
+    color: var(--kv-olive) !important;
+    font-weight: 800 !important;
+  }
+}
+
+@media (max-width: 1023px) {
+  body.admin-body .admin-floating-bar .floating-capsule,
+  body.admin-body .admin-floating-bar .admin-five-btn-capsule {
+    background: rgba(248, 247, 244, 0.96) !important;
+    border: 1.5px solid rgba(20, 20, 19, 0.08) !important;
+    box-shadow: 0 18px 40px -12px rgba(20, 20, 19, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn {
+    color: var(--kv-muted);
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active {
+    background: linear-gradient(135deg, #171B13 0%, #3E4C2D 64%, #9D765F 100%) !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 8px 18px -6px rgba(20, 20, 19, 0.56);
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-icon-bubble,
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-svg {
+    color: var(--kv-lime) !important;
+  }
+
+  body.admin-body .admin-floating-bar .admin-nav-btn.active .capsule-label {
+    color: #FFFFFF !important;
+    font-weight: 800 !important;
+  }
+}
+
+/* ==========================================================================
+   5. View Headings & Shared Pills (Excluding #view-menu Completely)
+   ========================================================================== */
+body.admin-body #view-orders .admin-view-title,
+body.admin-body #view-hours .admin-view-title,
+body.admin-body #view-offers .admin-view-title,
+body.admin-body #view-delivery .admin-view-title,
+body.admin-body #view-corners h2 {
+  font-family: 'Plus Jakarta Sans', 'Outfit', sans-serif;
+  color: var(--kv-ink);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+body.admin-body #view-orders .admin-view-sub,
+body.admin-body #view-hours .admin-view-sub,
+body.admin-body #view-offers .admin-view-sub,
+body.admin-body #view-delivery .admin-view-sub,
+body.admin-body #view-corners .section-hint {
+  color: var(--kv-muted);
+}
+
+/* Primary Buttons across non-menu views: Matte Obsidian Pill */
+body.admin-body #view-orders .btn-secondary-admin,
+body.admin-body #view-hours .btn-brand-primary,
+body.admin-body #view-hours .btn-primary,
+body.admin-body #view-offers .btn-brand-primary,
+body.admin-body #view-offers .btn-primary,
+body.admin-body #view-delivery .btn-brand-primary,
+body.admin-body #view-delivery .btn-primary,
+body.admin-body #view-corners .btn-brand-primary,
+body.admin-body #view-corners .btn-primary {
+  background: var(--kv-obsidian);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #FFFFFF !important;
+  border-radius: 9999px;
+  box-shadow: 0 10px 24px rgba(14, 14, 15, 0.18);
+  transition: transform 0.16s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+body.admin-body #view-orders .btn-secondary-admin {
+  background: var(--kv-glass-strong);
+  color: var(--kv-ink) !important;
+  border: 1px solid var(--kv-hairline);
+  box-shadow: var(--kv-shadow-glass);
+}
+
+body.admin-body #view-orders .btn-secondary-admin:hover {
+  background: #FFFFFF;
+  transform: translateY(-1px);
+}
+
+body.admin-body #view-hours .btn-brand-primary:hover,
+body.admin-body #view-offers .btn-brand-primary:hover,
+body.admin-body #view-delivery .btn-brand-primary:hover,
+body.admin-body #view-corners .btn-brand-primary:hover {
+  background: #23261F;
+  transform: translateY(-1px);
+  box-shadow: 0 14px 30px rgba(14, 14, 15, 0.24);
+}
+
+/* Secondary / Accordion Pills in non-menu views */
+body.admin-body #view-hours .btn-secondary,
+body.admin-body #view-offers .btn-secondary,
+body.admin-body #view-delivery .btn-secondary,
+body.admin-body #view-corners .btn-secondary,
+body.admin-body #view-hours .btn-toggle-offer-accordion,
+body.admin-body #view-offers .btn-toggle-offer-accordion,
+body.admin-body #view-delivery .btn-toggle-offer-accordion {
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid var(--kv-hairline);
+  color: var(--kv-ink);
+  border-radius: 9999px;
+}
+
+/* ==========================================================================
+   6. VIEW 2: LIVE ORDERS DASHBOARD (#view-orders)
+   ========================================================================== */
+/* 7-Tile Frosted Porcelain KPI Pipeline (Matching Image 1 Stats Tiles) */
+body.admin-body #view-orders .orders-kpi-grid .kpi-card {
+  background: var(--kv-glass);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border: 1px solid var(--kv-glass-border);
+  border-radius: 22px;
+  padding: 13px 14px;
+  color: var(--kv-ink);
+  box-shadow: var(--kv-shadow-glass);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, box-shadow 0.2s ease;
+}
+
+body.admin-body #view-orders .orders-kpi-grid .kpi-card:hover {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 1);
+  transform: translateY(-2px);
+  box-shadow: 0 16px 34px rgba(20, 20, 19, 0.08);
+}
+
+body.admin-body #view-orders .orders-kpi-grid .kpi-value {
+  font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
+  font-size: 1.55rem;
+  font-weight: 500;
+  letter-spacing: -0.04em;
+  color: var(--kv-ink);
+}
+
+body.admin-body #view-orders .orders-kpi-grid .kpi-label {
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--kv-muted);
+}
+
+/* Active KPI Tile: Dark Olive-Moss to Bronze Glass Accent */
+body.admin-body #view-orders .orders-kpi-grid .kpi-card.active {
+  background:
+    radial-gradient(120px 80px at 85% 10%, rgba(217, 249, 59, 0.22) 0%, transparent 72%),
+    linear-gradient(145deg, #151812 0%, #2C3521 58%, #5F543D 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 16px 32px rgba(20, 24, 18, 0.26) !important;
+}
+
+body.admin-body #view-orders .orders-kpi-grid .kpi-card.active:hover {
+  transform: translateY(-2px);
+}
+
+body.admin-body #view-orders .orders-kpi-grid .kpi-card.active .kpi-value {
+  color: #FFFFFF !important;
+}
+
+body.admin-body #view-orders .orders-kpi-grid .kpi-card.active .kpi-label {
+  color: var(--kv-lime) !important;
+}
+
+/* Signature Olive-Moss-to-Bronze Smoked Gradient Revenue Hero Card */
+body.admin-body #view-orders .revenue-overview-card {
+  background:
+    radial-gradient(320px 210px at 88% 12%, rgba(217, 249, 59, 0.20) 0%, transparent 72%),
+    radial-gradient(280px 210px at 14% 92%, rgba(208, 136, 98, 0.28) 0%, transparent 72%),
+    linear-gradient(125deg, #191D14 0%, #3E4C2D 45%, #84654F 84%, #A9816A 100%);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-left: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 26px;
+  padding: 20px 22px;
+  box-shadow: 0 20px 44px rgba(22, 24, 18, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+}
+
+body.admin-body #view-orders .revenue-overview-icon {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: var(--kv-lime);
+  border-radius: 16px;
+  backdrop-filter: blur(12px);
+}
+
+body.admin-body #view-orders .revenue-overview-label {
+  color: rgba(255, 255, 255, 0.72);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+body.admin-body #view-orders .revenue-overview-value {
+  font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
+  font-size: 2.05rem;
+  font-weight: 500;
+  letter-spacing: -0.04em;
+  color: #FFFFFF;
+}
+
+body.admin-body #view-orders .btn-all-orders-pill,
+body.admin-body #view-orders .btn-refresh-orders {
+  background: rgba(14, 14, 15, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+  border-radius: 9999px;
+  backdrop-filter: blur(12px);
+}
+
+body.admin-body #view-orders .btn-all-orders-pill:hover,
+body.admin-body #view-orders .btn-refresh-orders:hover {
+  background: rgba(14, 14, 15, 0.72);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+body.admin-body #view-orders .btn-all-orders-pill.active {
+  background: var(--kv-lime) !important;
+  border-color: var(--kv-lime) !important;
+  color: var(--kv-obsidian) !important;
+  box-shadow: 0 8px 20px rgba(217, 249, 59, 0.34);
+}
+
+/* Search Pill Capsule (Matching Image 1 Quick Search) */
+body.admin-body #view-orders .orders-search-input-wrap {
+  background: var(--kv-glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--kv-glass-border);
+  border-radius: 9999px;
+  min-height: 46px;
+  padding: 0 12px 0 42px;
+  box-shadow: 0 8px 22px rgba(20, 20, 19, 0.04);
+}
+
+body.admin-body #view-orders .orders-search-input-wrap > i {
+  color: var(--kv-muted);
+  left: 16px;
+}
+
+body.admin-body #view-orders .orders-search-input-wrap:focus-within {
+  border-color: var(--kv-ink);
+  box-shadow: 0 0 0 3px rgba(20, 20, 19, 0.08);
+  background: #FFFFFF;
+}
+
+/* Live Order Cards (Frosted Porcelain Surfaces) */
+body.admin-body #view-orders .order-card-admin {
+  background: var(--kv-glass-strong);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border: 1px solid var(--kv-glass-border);
+  border-radius: 26px;
+  box-shadow: var(--kv-shadow-glass);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+body.admin-body #view-orders .order-card-admin.is-collapsed {
+  border-radius: 22px;
+}
+
+body.admin-body #view-orders .order-card-admin.is-terminal-order {
+  background: rgba(255, 255, 255, 0.66);
+}
+
+body.admin-body #view-orders .order-card-admin:hover {
+  border-color: rgba(20, 20, 19, 0.14);
+  box-shadow: 0 18px 40px rgba(20, 20, 19, 0.08);
+  transform: translateY(-2px);
+}
+
+body.admin-body #view-orders .order-card-admin.order-card-overdue {
+  border-color: rgba(240, 100, 73, 0.55);
+  box-shadow: 0 14px 34px rgba(240, 100, 73, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+body.admin-body #view-orders .order-card-header {
+  border-bottom: 1px solid var(--kv-hairline);
+}
+
+body.admin-body #view-orders .order-id-label {
+  background: var(--kv-obsidian);
+  color: #FFFFFF;
+  border-radius: 9999px;
+  padding: 4px 11px;
+  font-weight: 700;
+}
+
+body.admin-body #view-orders .order-pickup-code-badge {
+  background: rgba(217, 249, 59, 0.26);
+  border: 1px solid rgba(114, 138, 12, 0.28);
+  color: #2B3314;
+  border-radius: 9999px;
+}
+
+body.admin-body #view-orders .order-customer-box,
+body.admin-body #view-orders .order-items-scroll-box,
+body.admin-body #view-orders .order-total-row,
+body.admin-body #view-orders .order-item-combo-breakdown {
+  background: rgba(243, 242, 238, 0.72);
+  border: 1px solid rgba(20, 20, 19, 0.06);
+  border-radius: 18px;
+}
+
+body.admin-body #view-orders .order-terminal-summary-line {
+  border-top: 1px dashed rgba(20, 20, 19, 0.10);
+}
+
+/* Circular Porcelain / Obsidian Utility Buttons (Matching Image 1 Top-Right Circles) */
+body.admin-body #view-orders .btn-toggle-order-expand,
+body.admin-body #view-orders .btn-speak-order {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--kv-hairline);
+  color: var(--kv-ink);
+  box-shadow: 0 4px 12px rgba(20, 20, 19, 0.05);
+}
+
+body.admin-body #view-orders .btn-toggle-order-expand:hover,
+body.admin-body #view-orders .btn-speak-order:hover {
+  background: var(--kv-obsidian);
+  border-color: var(--kv-obsidian);
+  color: #FFFFFF;
+}
+
+body.admin-body #view-orders .btn-speak-order.is-speaking {
+  background: var(--kv-obsidian);
+  border-color: var(--kv-lime);
+  color: var(--kv-lime);
+  box-shadow: 0 0 0 3px rgba(217, 249, 59, 0.28);
+}
+
+/* Order Card Primary & Secondary Pill Actions */
+body.admin-body #view-orders .btn-manage-order,
+body.admin-body #view-orders .btn-quick-kot {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--kv-hairline);
+  color: var(--kv-ink);
+  border-radius: 9999px;
+}
+
+body.admin-body #view-orders .btn-manage-order:hover,
+body.admin-body #view-orders .btn-quick-kot:hover {
+  background: #FFFFFF;
+  border-color: var(--kv-ink);
+  color: var(--kv-ink);
+}
+
+body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept) {
+  background: linear-gradient(145deg, #111210 0%, #272D20 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #FFFFFF !important;
+  border-radius: 9999px !important;
+  box-shadow: 0 10px 22px rgba(14, 14, 15, 0.22);
+}
+
+body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept):hover {
+  background: linear-gradient(145deg, #1E211A 0%, #384329 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 14px 28px rgba(14, 14, 15, 0.28);
+}
+
+body.admin-body #view-orders .btn-advance-status.rider-only-pill {
+  background: rgba(243, 179, 79, 0.16);
+  border: 1px solid rgba(180, 83, 9, 0.24);
+  color: #7C3D12 !important;
+  border-radius: 9999px !important;
+}
+
+body.admin-body #view-orders .btn-admin-call,
+body.admin-body #view-orders .btn-admin-wa {
+  border-radius: 9999px;
+}
+
+body.admin-body #view-orders .pending-overdue-alert-banner,
+body.admin-body #view-orders .stale-shift-orders-banner {
+  border-radius: 22px;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+body.admin-body #view-orders .admin-pagination-bar {
+  background: var(--kv-glass-strong);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--kv-glass-border);
+  border-radius: 20px;
+}
+
+/* ==========================================================================
+   7. VIEWS 3–6: HOURS, OFFERS, DELIVERY & CORNERS FROSTED CARDS
+   ========================================================================== */
+body.admin-body #view-hours .admin-card-section,
+body.admin-body #view-hours .offer-settings-section,
+body.admin-body #view-offers .admin-card-section,
+body.admin-body #view-offers .offer-settings-section,
+body.admin-body #view-delivery .admin-card-section,
+body.admin-body #view-delivery .offer-settings-section,
+body.admin-body #view-corners .admin-card-section,
+body.admin-body #view-corners .corner-admin-card,
+body.admin-body #view-offers .offer-preview-card {
+  background: var(--kv-glass-strong);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border: 1px solid var(--kv-glass-border);
+  border-radius: 26px;
+  box-shadow: var(--kv-shadow-glass);
+}
+
+body.admin-body #view-hours .offer-summary-chip,
+body.admin-body #view-offers .offer-summary-chip,
+body.admin-body #view-delivery .offer-summary-chip,
+body.admin-body #view-corners .corner-chip {
+  background: rgba(243, 242, 238, 0.85);
+  border: 1px solid var(--kv-hairline);
+  border-radius: 9999px;
+}
+
+body.admin-body #view-hours .rush-preset-btn,
+body.admin-body #view-offers .offer-preset-btn,
+body.admin-body #view-offers .min-order-preset-btn,
+body.admin-body #view-offers .discount-type-tab,
+body.admin-body #view-delivery .threshold-preset-btn,
+body.admin-body #view-delivery .mov-preset-btn,
+body.admin-body #view-delivery .radius-preset-btn {
+  border-radius: 9999px;
+  border-color: var(--kv-hairline);
+}
+
+body.admin-body #view-hours .rush-preset-btn.active,
+body.admin-body #view-offers .offer-preset-btn.active,
+body.admin-body #view-offers .min-order-preset-btn.active,
+body.admin-body #view-offers .discount-type-tab.active,
+body.admin-body #view-delivery .threshold-preset-btn.active,
+body.admin-body #view-delivery .mov-preset-btn.active,
+body.admin-body #view-delivery .radius-preset-btn.active {
+  background: var(--kv-obsidian) !important;
+  border-color: var(--kv-obsidian) !important;
+  color: var(--kv-lime) !important;
+  box-shadow: 0 8px 18px rgba(14, 14, 15, 0.22);
+}
+
+/* ==========================================================================
+   8. SMOKED OLIVE-BRONZE GLASS ORDER DETAIL SHEET (#modal-order-backdrop)
+   Directly inspired by Image 2 floating smoked translucent detail sheet
+   ========================================================================== */
+body.admin-body #modal-order-backdrop.admin-modal-backdrop {
+  background: rgba(16, 17, 14, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+body.admin-body #modal-order-backdrop .order-modal-card {
+  background:
+    radial-gradient(290px 230px at 84% 12%, rgba(163, 198, 66, 0.34) 0%, transparent 72%),
+    radial-gradient(310px 260px at 14% 88%, rgba(202, 126, 88, 0.38) 0%, transparent 72%),
+    linear-gradient(155deg, rgba(24, 27, 20, 0.92) 0%, rgba(56, 63, 41, 0.88) 46%, rgba(124, 84, 62, 0.88) 100%) !important;
+  backdrop-filter: blur(36px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(36px) saturate(165%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.24) !important;
+  border-radius: 30px !important;
+  box-shadow: 0 32px 72px rgba(10, 11, 8, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+  color: #F7F6F2 !important;
+}
+
+body.admin-body #modal-order-backdrop .sheet-drag-pill {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+body.admin-body #modal-order-backdrop .order-modal-card .modal-card-header {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14) !important;
+}
+
+body.admin-body #modal-order-backdrop .modal-header-icon {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop .modal-card-title {
+  color: #FFFFFF;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+body.admin-body #modal-order-backdrop .modal-card-sub {
+  color: rgba(247, 246, 242, 0.72);
+}
+
+body.admin-body #modal-order-backdrop #modal-order-close {
+  background: #0F100E;
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 50%;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+body.admin-body #modal-order-backdrop #modal-order-close:hover {
+  background: #FFFFFF;
+  color: #0F100E;
+}
+
+body.admin-body #modal-order-backdrop .detail-section-label {
+  color: rgba(247, 246, 242, 0.68);
+}
+
+body.admin-body #modal-order-backdrop .order-status-step-pill {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  color: rgba(247, 246, 242, 0.85);
+}
+
+body.admin-body #modal-order-backdrop .order-status-step-pill:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop .order-status-step-pill.active {
+  background: rgba(217, 249, 59, 0.20) !important;
+  border-color: var(--kv-lime) !important;
+  color: var(--kv-lime) !important;
+  box-shadow: 0 6px 18px rgba(217, 249, 59, 0.22);
+}
+
+body.admin-body #modal-order-backdrop .order-status-step-pill.status-passed-locked {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border-color: rgba(255, 255, 255, 0.10) !important;
+  color: rgba(255, 255, 255, 0.55) !important;
+}
+
+body.admin-body #modal-order-backdrop .order-status-step-pill.status-passed-locked::after {
+  color: var(--kv-lime);
+}
+
+body.admin-body #modal-order-backdrop .order-readonly-card,
+body.admin-body #modal-order-backdrop .order-items-readonly-list {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 20px;
+}
+
+body.admin-body #modal-order-backdrop .readonly-card-label {
+  color: rgba(247, 246, 242, 0.66);
+}
+
+body.admin-body #modal-order-backdrop .readonly-card-label i {
+  color: var(--kv-lime);
+}
+
+body.admin-body #modal-order-backdrop .readonly-card-value,
+body.admin-body #modal-order-backdrop .item-readonly-name,
+body.admin-body #modal-order-backdrop .item-readonly-subtotal {
+  color: #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop .item-readonly-unit-price,
+body.admin-body #modal-order-backdrop .order-items-count-tag {
+  color: rgba(247, 246, 242, 0.78);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+body.admin-body #modal-order-backdrop .order-item-readonly-row {
+  border-bottom-color: rgba(255, 255, 255, 0.14);
+}
+
+body.admin-body #modal-order-backdrop .item-readonly-qty-badge {
+  background: rgba(217, 249, 59, 0.18);
+  border-color: rgba(217, 249, 59, 0.42);
+  color: var(--kv-lime);
+}
+
+body.admin-body #modal-order-backdrop .order-readonly-total-box {
+  background: rgba(12, 13, 10, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 22px;
+}
+
+body.admin-body #modal-order-backdrop .readonly-payment-tag {
+  color: var(--kv-lime);
+}
+
+body.admin-body #modal-order-backdrop .readonly-total-val {
+  font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
+  font-weight: 600;
+  color: #FFFFFF;
+}
+
+/* Smoked Glass Action Dock inside Order Details Modal */
+body.admin-body #modal-order-backdrop .order-modal-actions {
+  background: rgba(18, 20, 15, 0.56) !important;
+  backdrop-filter: blur(22px) !important;
+  -webkit-backdrop-filter: blur(22px) !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: none !important;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-cancel,
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-print-kot {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+  border-radius: 9999px;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-cancel:hover,
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-print-kot:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-reject {
+  background: rgba(220, 38, 38, 0.22);
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  color: #FECACA;
+  border-radius: 9999px;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-reject:hover {
+  background: rgba(220, 38, 38, 0.36);
+  color: #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions #btn-modal-advance-status {
+  background: #FFFFFF !important;
+  color: var(--kv-obsidian) !important;
+  border: none !important;
+  border-radius: 9999px !important;
+  font-weight: 800;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+
+@media (max-width: 640px) {
+  body.admin-body #modal-order-backdrop .order-modal-card {
+    border-radius: 28px 28px 0 0 !important;
+    border-bottom: none !important;
+  }
+}
+
+/* Secondary Modals (Cancel Order & Corner Config) in Porcelain Glass */
+body.admin-body #modal-cancel-order-backdrop .admin-modal-card,
+body.admin-body #modal-corner-backdrop .admin-modal-card {
+  background: rgba(252, 252, 250, 0.92);
+  backdrop-filter: blur(30px) saturate(160%);
+  -webkit-backdrop-filter: blur(30px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  border-radius: 28px;
+}
+
+body.admin-body #modal-cancel-order-backdrop .cancel-reason-pill.active {
+  background: var(--kv-obsidian);
+  border-color: var(--kv-obsidian);
+  color: var(--kv-lime);
+}
+
+body.admin-body #modal-corner-backdrop .btn-brand-primary {
+  background: var(--kv-obsidian);
+  border-radius: 9999px;
+}
+
+/* ==========================================================================
+   9. Print Safety & Reduced Motion Preserved
+   ========================================================================== */
+@media print {
+  body.admin-body .admin-header,
+  body.admin-body .admin-main,
+  body.admin-body .admin-floating-bar,
+  body.admin-body #admin-connection-banner {
+    display: none !important;
+  }
+}
