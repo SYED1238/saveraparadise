@@ -534,5 +534,8 @@ describe('RESEND TRANSACTIONAL EMAIL INTEGRATION SUITE', () => {
     const edgeResend = fs.readFileSync(path.resolve(process.cwd(), 'functions/api/_resend.js'), 'utf8');
     const nodeResend = fs.readFileSync(path.resolve(process.cwd(), 'api/_resend.js'), 'utf8');
     assert.equal(edgeResend, nodeResend);
+
+    const nodeCustomerEmailSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/customer-email.js'), 'utf8');
+    assert.ok(nodeCustomerEmailSrc.includes("'saveraparadise.pages.dev'") || nodeCustomerEmailSrc.includes('saveraparadise.pages.dev'));
   });
 });

@@ -24,7 +24,8 @@ const ALLOWED_ORIGINS = [
   'http://localhost:5173',
   'http://localhost:4173',
   'http://127.0.0.1:5173',
-  'http://localhost:3000'
+  'http://localhost:3000',
+  'http://localhost:8788'
 ];
 
 function isOriginAllowed(origin) {
@@ -36,6 +37,8 @@ function isOriginAllowed(origin) {
     if (host === 'saveraparadise.com' || host.endsWith('.saveraparadise.com')) return true;
     if (host === 'foodbliz.in' || host.endsWith('.foodbliz.in')) return true;
     if (host === 'saveraparadise.vercel.app' || (host.startsWith('saveraparadise-') && host.endsWith('.vercel.app'))) return true;
+    if (host === 'saveraparadise.pages.dev' || host.endsWith('.saveraparadise.pages.dev')) return true;
+    if (host === 'localhost' || host === '127.0.0.1') return true;
   } catch {}
   return false;
 }

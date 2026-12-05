@@ -1857,7 +1857,7 @@ export default async function handler(req, res) {
             });
             recordPendingCashfreeSweepOutcome(sweep, now);
             if (sweep?.promotedIds?.length > 0) {
-              invalidateOrderActionMemoryCache();
+              await purgeKitchenPollEdgeCache();
             }
           } catch {}
         }
@@ -2092,7 +2092,7 @@ export default async function handler(req, res) {
               });
               recordPendingCashfreeSweepOutcome(sweep, now);
               if (sweep?.promotedIds?.length > 0) {
-                invalidateOrderActionMemoryCache();
+                await purgeKitchenPollEdgeCache();
               }
             } catch {}
           }

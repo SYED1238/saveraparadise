@@ -2189,7 +2189,7 @@ export async function onRequest(context) {
             });
             await recordPendingCashfreeSweepOutcome(request, context, sweep, now);
             if (sweep?.promotedIds?.length > 0) {
-              invalidateOrderActionMemoryCache();
+              await purgeKitchenPollEdgeCache(request, context);
             }
           } catch {}
         }

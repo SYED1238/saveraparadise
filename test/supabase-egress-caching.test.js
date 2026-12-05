@@ -590,6 +590,14 @@ describe('SUPABASE EGRESS REDUCTION & EDGE CACHING SUITE', () => {
         assert.match(deliverySrc, /maybeSyncRiderSettlementHistory\(/);
         assert.match(deliverySrc, /syncRiderSettlementModalData\(/);
         assert.match(deliverySrc, /dataService\.loadOrderHistory\(true\)/);
+
+        const edgeOrderActionSrc = fs.readFileSync(path.join(ROOT, 'functions/api/order-action.js'), 'utf8');
+        const sweepMatches = edgeOrderActionSrc.match(/if\s*\(sweep\?\.promotedIds\?\.length\s*>\s*0\)\s*\{\s*await\s+purgeKitchenPollEdgeCache\(request,\s*context\);/g) || [];
+        assert.strictEqual(
+          sweepMatches.length >= 2,
+          true,
+          'Both kitchen_poll and sync_orders must purge edge cache when Cashfree sweep promotes pending_payment orders'
+        );
       } finally {
         if (typeof dataService.teardownRealtime === 'function') dataService.teardownRealtime();
         dataService.portalType = prevPortal;
