@@ -674,4 +674,30 @@ describe('Menu Display Ordering & Customer Recently Ordered (Zero DB Log Ingesti
     assert.match(adminCss, /\.is-drag-placeholder\s*\{/);
     assert.match(adminCss, /\.quick-place-numbers-grid\s*\{/);
   });
+
+  it('16. Service Worker and portal auto-update monitor prevent stale pre-deploy Admin/Customer UI caching', () => {
+    const swJs = readProjectFile('public/sw.js');
+    const notifJs = readProjectFile('notificationService.js');
+
+    const cacheMatch = swJs.match(/const CACHE_NAME\s*=\s*['"]crispy-pwa-v(\d+)['"]/);
+    assert.ok(cacheMatch && Number(cacheMatch[1]) >= 31, 'sw.js CACHE_NAME must be bumped to >= v31');
+    assert.match(swJs, /url\.pathname === '\/sw\.js'/);
+    assert.match(swJs, /url\.pathname === '\/version\.json'/);
+    assert.doesNotMatch(
+      swJs,
+      /mode === 'navigate'[\s\S]{0,160}fetch\(event\.request,\s*\{/,
+      'sw.js must pass raw event.request on navigate (non-empty RequestInit throws TypeError in Fetch spec)'
+    );
+
+    assert.match(notifJs, /const PORTAL_BUILD_ID\s*=\s*typeof __APP_BUILD_ID__ !== 'undefined'/);
+    assert.match(notifJs, /export async function checkPortalWebsiteUpdate\(/);
+    assert.match(notifJs, /export function initAppAutoUpdateMonitor\(/);
+    assert.match(notifJs, /fetch\(`\/version\.json\?_cb=\$\{now\}`/);
+    assert.match(notifJs, /function isPortalUnsafeToAutoReload\(/);
+    assert.match(notifJs, /is-grid-reordering/);
+    assert.match(notifJs, /\.admin-modal-backdrop\.open/);
+    assert.match(notifJs, /quickbite_portal_reloaded_build/);
+    assert.match(notifJs, /k !== 'savera-map-tiles-v1'/);
+    assert.match(notifJs, /path\.includes\('delivery'\)/);
+  });
 });

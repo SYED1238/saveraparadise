@@ -7,7 +7,7 @@
  * 4. Background Supabase Order Polling & Sync Channel
  */
 
-const CACHE_NAME = 'crispy-pwa-v30';
+const CACHE_NAME = 'crispy-pwa-v31';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -95,9 +95,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Avoid caching Supabase REST, live APIs, Cloudflare storage, APK binaries, version manifest, or tokens
+  // Avoid caching Supabase REST, live APIs, Cloudflare storage, APK binaries, service worker, version manifest, or tokens
   if (url.origin.includes('supabase.co') || 
       url.origin.includes('cloudflarestorage.com') || 
+      url.pathname === '/sw.js' ||
       url.pathname === '/version.json' ||
       url.pathname.startsWith('/api/') ||
       url.pathname.startsWith('/apk/') ||
