@@ -83,7 +83,7 @@ public class OrderMonitorService extends Service {
     // Procedural AudioTrack Siren Synthesizer (Zero-dependency fallback if device ringtones fail)
     private static volatile boolean isSirenRunning = false;
     private static Thread sirenThread = null;
-    private static AudioTrack sirenAudioTrack = null;
+    private static volatile AudioTrack sirenAudioTrack = null;
 
     private static final String CLOUDFLARE_ENDPOINT = 
         "https://saveraparadise.foodbliz.in/api/order-action?action=kitchen_poll";
@@ -1376,8 +1376,12 @@ public class OrderMonitorService extends Service {
                         track.release();
                     } catch (Exception ignored) {}
                     if (sirenAudioTrack == track) {
-                        isSirenRunning = false;
-                        sirenAudioTrack = null;
+                        synchronized (alarmLock) {
+                            if (sirenAudioTrack == track) {
+                                isSirenRunning = false;
+                                sirenAudioTrack = null;
+                            }
+                        }
                     }
                 }
             }, "Savera-ProceduralSirenThread");
@@ -1389,40 +1393,49 @@ public class OrderMonitorService extends Service {
 
     private static boolean startBundledRawAlarmFallback(Context appCtx, int preferredUsage) {
         if (appCtx == null) return false;
-        try {
-            int rawResId = appCtx.getResources().getIdentifier("kitchen_alarm", "raw", appCtx.getPackageName());
-            if (rawResId == 0) return false;
-            MediaPlayer mp = new MediaPlayer();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                mp.setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(preferredUsage)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build());
-            } else {
-                mp.setAudioStreamType(preferredUsage == AudioAttributes.USAGE_MEDIA ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM);
-            }
-            AssetFileDescriptor afd = null;
+        int[] usages = (preferredUsage != AudioAttributes.USAGE_MEDIA)
+            ? new int[]{ preferredUsage, AudioAttributes.USAGE_MEDIA }
+            : new int[]{ preferredUsage };
+        for (int usage : usages) {
+            MediaPlayer mp = null;
             try {
-                afd = appCtx.getResources().openRawResourceFd(rawResId);
-            } catch (Exception ignored) {}
-            if (afd != null) {
-                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-                try { afd.close(); } catch (Exception ignored) {}
-            } else {
-                mp.setDataSource(appCtx, Uri.parse("android.resource://" + appCtx.getPackageName() + "/" + rawResId));
+                int rawResId = appCtx.getResources().getIdentifier("kitchen_alarm", "raw", appCtx.getPackageName());
+                if (rawResId == 0) return false;
+                mp = new MediaPlayer();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(usage)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
+                } else {
+                    mp.setAudioStreamType(usage == AudioAttributes.USAGE_MEDIA ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM);
+                }
+                AssetFileDescriptor afd = null;
+                try {
+                    afd = appCtx.getResources().openRawResourceFd(rawResId);
+                } catch (Exception ignored) {}
+                if (afd != null) {
+                    mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                    try { afd.close(); } catch (Exception ignored) {}
+                } else {
+                    mp.setDataSource(appCtx, Uri.parse("android.resource://" + appCtx.getPackageName() + "/" + rawResId));
+                }
+                mp.setLooping(true);
+                mp.setVolume(1.0f, 1.0f);
+                mp.prepare();
+                mp.start();
+                if (mp.isPlaying()) {
+                    alarmPlayer = mp;
+                    Log.i(TAG, "Rider fallback MediaPlayer started with R.raw.kitchen_alarm (usage=" + usage + ")");
+                    return true;
+                }
+                try { mp.release(); } catch (Exception ignored) {}
+            } catch (Exception e) {
+                if (mp != null) {
+                    try { mp.release(); } catch (Exception ignored) {}
+                }
+                Log.w(TAG, "Bundled raw alarm fallback failed (usage=" + usage + "): " + e.getMessage());
             }
-            mp.setLooping(true);
-            mp.setVolume(1.0f, 1.0f);
-            mp.prepare();
-            mp.start();
-            if (mp.isPlaying()) {
-                alarmPlayer = mp;
-                Log.i(TAG, "Rider fallback MediaPlayer started with R.raw.kitchen_alarm");
-                return true;
-            }
-            try { mp.release(); } catch (Exception ignored) {}
-        } catch (Exception e) {
-            Log.w(TAG, "Bundled raw alarm fallback failed: " + e.getMessage());
         }
         return false;
     }
