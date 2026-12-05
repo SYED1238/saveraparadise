@@ -6,6 +6,10 @@
 import { getR2Config, buildSigV4Headers, awsUriEncode } from './_r2.js';
 import { hydrateEnv, jsonResponse } from './_adapter.js';
 
+const ALLOWED_EXPLICIT_KEYS = new Set([
+  '34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp'
+]);
+
 export async function onRequest(context) {
   hydrateEnv(context);
   const { request, env } = context;
@@ -35,8 +39,10 @@ export async function onRequest(context) {
   }
 
   const cleanKey = key.replace(/^\/+/, '');
+  const isAllowedFolder = cleanKey.startsWith('dishes/') || cleanKey.startsWith('categories/') || cleanKey.startsWith('corners/') || cleanKey.startsWith('profile/') || cleanKey.startsWith('homepage/');
+  const isAllowedExplicit = ALLOWED_EXPLICIT_KEYS.has(cleanKey);
   if (
-    (!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/') && !cleanKey.startsWith('profile/') && !cleanKey.startsWith('homepage/')) ||
+    (!isAllowedFolder && !isAllowedExplicit) ||
     cleanKey.includes('..') ||
     !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)
   ) {

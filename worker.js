@@ -18,6 +18,7 @@ import { onRequest as r2VideoHandler } from './functions/api/r2-video.js';
 import { onRequest as r2AudioHandler } from './functions/api/r2-audio.js';
 import { onRequest as adminStoreHandler } from './functions/api/admin-store.js';
 import { onRequest as orderActionHandler } from './functions/api/order-action.js';
+import { onRequest as customerEmailHandler } from './functions/api/customer-email.js';
 
 const ROUTES = {
   '/api/admin-auth': adminAuthHandler,
@@ -27,6 +28,7 @@ const ROUTES = {
   '/api/cashfree-generate-qr': cashfreeGenerateQrHandler,
   '/api/cashfree-payout': cashfreePayoutHandler,
   '/api/cashfree-webhook': cashfreeWebhookHandler,
+  '/api/customer-email': customerEmailHandler,
   '/api/ola-maps': olaMapsHandler,
   '/api/order-action': orderActionHandler,
   '/api/r2-upload': r2UploadHandler,

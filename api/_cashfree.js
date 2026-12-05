@@ -5,6 +5,11 @@
  */
 import crypto from 'node:crypto';
 import { invalidateOrderActionMemoryCache } from './order-action.js';
+import {
+  sendOrderConfirmedEmail,
+  sendCashfreeReceiptEmail,
+  dispatchEmailTask
+} from './_resend.js';
 
 export function getCashfreeConfig() {
   const appId = process.env.CASHFREE_APP_ID || process.env.VITE_CASHFREE_APP_ID || '';
@@ -251,7 +256,8 @@ export async function recordVerifiedCashfreePayment({
   paymentAmount,
   cleanOrderId = '',
   env = null,
-  sb: providedSb = null
+  sb: providedSb = null,
+  context = null
 }) {
   let sb = providedSb;
   if (!sb) {
@@ -344,7 +350,19 @@ export async function recordVerifiedCashfreePayment({
     invalidateOrderActionMemoryCache();
   } catch {}
 
-  return { updated: true, order: savedOrder || { ...existingOrder, ...updateFields } };
+  const finalOrder = savedOrder || { ...existingOrder, ...updateFields };
+  try {
+    if (finalOrder && finalOrder.customer_email) {
+      const emailPromise = isDoorstepOrder
+        ? (finalOrder.status === 'delivered'
+            ? Promise.resolve(null)
+            : sendCashfreeReceiptEmail({ order: finalOrder, env, sb }))
+        : sendOrderConfirmedEmail({ order: finalOrder, isCashfreePaidReceipt: true, env, sb });
+      await dispatchEmailTask(context, emailPromise);
+    }
+  } catch {}
+
+  return { updated: true, order: finalOrder };
 }
 
 export async function recordVerifiedCashfreeRefund({
@@ -875,6 +893,7 @@ export async function reconcilePendingCashfreeOrders({
   sb,
   orders = null,
   env = null,
+  context = null,
   maxChecks = 3,
   cooldownMs = 20000,
   maxAgeMs = 2 * 60 * 60 * 1000,
@@ -962,7 +981,8 @@ export async function reconcilePendingCashfreeOrders({
           paymentAmount: verification.paymentAmount,
           cleanOrderId: row.id,
           env,
-          sb
+          sb,
+          context
         });
         if (rec?.updated && rec.order) {
           promotedIds.push(rec.order.id || row.id);

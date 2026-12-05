@@ -72,7 +72,8 @@ export async function onRequest(context) {
           cfPaymentId: verifyRes.cfPaymentId,
           paymentAmount: verifyRes.paymentAmount,
           cleanOrderId: String(body?.orderId || '').replace(/^#+/, ''),
-          env
+          env,
+          context
         });
         await purgeKitchenPollEdgeCache(request, context);
       } catch (dbErr) {
@@ -232,6 +233,8 @@ export async function onRequest(context) {
         if (decodedPayload.deliveryFee !== undefined) addressDetails.deliveryFee = decodedPayload.deliveryFee;
         if (decodedPayload.platformFee !== undefined) addressDetails.platformFee = decodedPayload.platformFee;
         if (decodedPayload.cornerAccounting) addressDetails.cornerAccounting = decodedPayload.cornerAccounting;
+        if (typeof decodedPayload.kitchenPrepMinMins === 'number') addressDetails.kitchenPrepMinMins = decodedPayload.kitchenPrepMinMins;
+        if (typeof decodedPayload.kitchenPrepMaxMins === 'number') addressDetails.kitchenPrepMaxMins = decodedPayload.kitchenPrepMaxMins;
         addressDetails.numericTotal = Math.round(finalAmount);
 
         const insertPayload = {
@@ -254,7 +257,7 @@ export async function onRequest(context) {
           step_index: 0,
           status: 'pending_payment',
           status_label: 'Awaiting Payment',
-          eta: orderDraft.eta || '25 - 35 Minutes',
+          eta: decodedPayload.eta || orderDraft.eta || '25 - 35 Minutes',
           items_summary: itemsSummary,
           items: enforcedItems,
           total: `₹${Math.round(finalAmount)}`,

@@ -9,8 +9,11 @@ import {
   resolveEffectiveDishInStock,
   normalizeCornerRecord,
   evaluateCornerAwareCheckout,
-  computeRoadDistanceKm
+  computeRoadDistanceKm,
+  applyCornerPrepTimesMap,
+  computeBagPrepTimeRange
 } from './_corners.js';
+import { checkCustomerCodBlockedRest } from './_codBlock.js';
 
 const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 const FALLBACK_SUPABASE_URL = isTestEnv ? '' : 'https://zrgkglwqkdxmwrgepnqh.supabase.co';
@@ -312,7 +315,9 @@ export async function onRequest(context) {
       offerCode: 'SAVERA20',
       offerPromoCode: 'SAVERA20',
       offerMinOrder: 199,
-      offerDiscountPercent: 20
+      offerDiscountPercent: 20,
+      kitchenPrepMinMins: 15,
+      kitchenPrepMaxMins: 20
     };
 
     const storeSettings = (authoritativeSettings && typeof authoritativeSettings === 'object' && Object.keys(authoritativeSettings).length > 0)
@@ -336,7 +341,8 @@ export async function onRequest(context) {
       ? authoritativeCorners
       : (allowTestOverrides && Array.isArray(body?.simulateCorners) ? body.simulateCorners : []);
     for (const rawCorner of cornerSource) {
-      const normalized = normalizeCornerRecord(rawCorner);
+      const enrichedCorner = applyCornerPrepTimesMap([rawCorner], storeSettings?.cornerPrepTimes)[0] || rawCorner;
+      const normalized = normalizeCornerRecord(enrichedCorner);
       if (normalized) cornersMap.set(normalized.id, normalized);
     }
 
@@ -630,6 +636,32 @@ export async function onRequest(context) {
     const platformFee = Number.isFinite(rawPlatformFee) ? Math.max(0, Math.round(rawPlatformFee)) : 0;
     const total = Math.max(0, subtotal - effectiveDiscount + deliveryFee + platformFee);
 
+    const catalogDishesForPrep = Array.from(new Set(catalogMap.values()));
+    const itemsForPrep = (hasAuthoritativeCatalog || !allowTestOverrides) ? verifiedItems : items;
+    const bagPrep = computeBagPrepTimeRange(itemsForPrep, catalogDishesForPrep, cornersMap, storeSettings);
+    const prepMinMins = bagPrep.minMins;
+    const prepMaxMins = bagPrep.maxMins;
+    const estRideMin = (roadDist !== null && Number.isFinite(roadDist))
+      ? (roadDist <= 1.2 ? 4 : Math.max(3, Math.round(roadDist * 2.8)))
+      : 5;
+    const estRideMax = (roadDist !== null && Number.isFinite(roadDist)) ? estRideMin : 8;
+    const etaTotalMin = prepMinMins + estRideMin;
+    const etaTotalMax = Math.max(etaTotalMin, prepMaxMins + estRideMax);
+    const authoritativeEta = etaTotalMin === etaTotalMax ? `${etaTotalMin} Minutes` : `${etaTotalMin} - ${etaTotalMax} Minutes`;
+
+    const supabaseUrlCod = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+      (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)) ||
+      FALLBACK_SUPABASE_URL;
+    const serviceKeyCod = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+      (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY) || '';
+    const codBlockStatus = await checkCustomerCodBlockedRest({
+      supabaseUrl: supabaseUrlCod,
+      serviceKey: serviceKeyCod,
+      phone: phoneDigits,
+      userId: body?.userId || body?.user_id || '',
+      isTestEnv
+    });
+
     const checkoutPayload = {
       subtotal,
       discount: effectiveDiscount,
@@ -640,6 +672,10 @@ export async function onRequest(context) {
       platformFee,
       total,
       numericTotal: total,
+      eta: authoritativeEta,
+      kitchenPrepMinMins: prepMinMins,
+      kitchenPrepMaxMins: prepMaxMins,
+      prepSource: bagPrep.source,
       items: verifiedItems,
       itemCount: verifiedItems.length,
       routing: cornerEval.routing,
@@ -649,6 +685,8 @@ export async function onRequest(context) {
       pickupCornerId: cornerEval.routing.pickupCornerId,
       cornerAccounting: cornerEval.cornerAccounting,
       userPhone: phoneDigits ? String(phoneDigits).slice(-10) : null,
+      codBlocked: Boolean(codBlockStatus.blocked),
+      codBlockedReason: codBlockStatus.entry?.reason || null,
       verifiedAt: Date.now(),
       timestamp: Date.now()
     };
@@ -679,6 +717,12 @@ export async function onRequest(context) {
       platformFee,
       total,
       numericTotal: total,
+      eta: authoritativeEta,
+      kitchenPrepMinMins: prepMinMins,
+      kitchenPrepMaxMins: prepMaxMins,
+      prepSource: bagPrep.source,
+      codBlocked: Boolean(codBlockStatus.blocked),
+      codBlockedReason: codBlockStatus.entry?.reason || null,
       items: verifiedItems,
       signature: checkoutToken,
       checkoutToken

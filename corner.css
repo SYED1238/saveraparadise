@@ -130,6 +130,10 @@ body.corner-body select:focus-visible {
   flex-shrink: 0;
 }
 
+.corner-emoji-badge:has(> .corner-brand-img:not([style*="none"])) {
+  background: #FFFDF8;
+}
+
 .corner-brand-img {
   width: 100%;
   height: 100%;

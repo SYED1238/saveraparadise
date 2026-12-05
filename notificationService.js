@@ -17,6 +17,22 @@ const STORAGE_KEYS = {
 // Global AudioContext singleton
 let globalAudioCtx = null;
 let soundEnabled = true;
+let _lastAudioAutoplayBlocked = false;
+let _fallbackKitchenAudio = null;
+
+function emitAudioStateChanged(blocked) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('qb-audio-state-changed', {
+        detail: { blocked: Boolean(blocked), soundEnabled: Boolean(soundEnabled) }
+      }));
+    }
+  } catch {}
+}
+
+export function isAudioAutoplayBlocked() {
+  return Boolean(_lastAudioAutoplayBlocked || (globalAudioCtx && globalAudioCtx.state === 'suspended'));
+}
 
 try {
   const savedSound = localStorage.getItem(STORAGE_KEYS.SOUND_ENABLED);
@@ -50,7 +66,18 @@ export function getAudioContext() {
 export function unlockAudioContext() {
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'suspended') {
-    return ctx.resume().catch(() => {});
+    return Promise.resolve(ctx.resume())
+      .then(() => {
+        if (ctx.state === 'running') {
+          _lastAudioAutoplayBlocked = false;
+          emitAudioStateChanged(false);
+        }
+      })
+      .catch(() => {});
+  }
+  if (ctx && ctx.state === 'running') {
+    _lastAudioAutoplayBlocked = false;
+    emitAudioStateChanged(false);
   }
   return Promise.resolve();
 }
@@ -59,7 +86,17 @@ function autoUnlockAudio() {
   const unlock = () => {
     const ctx = getAudioContext();
     if (ctx && ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+      Promise.resolve(ctx.resume())
+        .then(() => {
+          if (ctx.state === 'running') {
+            _lastAudioAutoplayBlocked = false;
+            emitAudioStateChanged(false);
+          }
+        })
+        .catch(() => {});
+    } else if (ctx && ctx.state === 'running') {
+      _lastAudioAutoplayBlocked = false;
+      emitAudioStateChanged(false);
     }
     window.removeEventListener('pointerdown', unlock);
     window.removeEventListener('keydown', unlock);
@@ -100,6 +137,7 @@ export function setSoundEnabled(enabled) {
   try {
     localStorage.setItem(STORAGE_KEYS.SOUND_ENABLED, String(soundEnabled));
   } catch {}
+  emitAudioStateChanged(_lastAudioAutoplayBlocked);
 }
 
 export function isSoundEnabled() {
@@ -118,6 +156,29 @@ export function playNotificationSound(type = 'general_alert') {
     if (!ctx) return;
 
     const scheduleToneBurst = () => {
+      if (ctx.state === 'suspended') {
+        _lastAudioAutoplayBlocked = true;
+        emitAudioStateChanged(true);
+        if (type === 'kitchen_alarm' && typeof Audio !== 'undefined') {
+          try {
+            if (!_fallbackKitchenAudio) {
+              _fallbackKitchenAudio = new Audio('/audio/kitchen-alarm.mp3');
+              _fallbackKitchenAudio.volume = 0.85;
+            } else {
+              _fallbackKitchenAudio.currentTime = 0;
+            }
+            Promise.resolve(_fallbackKitchenAudio.play()).then(() => {
+              _lastAudioAutoplayBlocked = false;
+              emitAudioStateChanged(false);
+            }).catch(() => {});
+          } catch {}
+        }
+      } else {
+        if (_lastAudioAutoplayBlocked) {
+          _lastAudioAutoplayBlocked = false;
+          emitAudioStateChanged(false);
+        }
+      }
       const now = ctx.currentTime || 0;
 
       // Master volume

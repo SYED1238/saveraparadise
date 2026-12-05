@@ -148,7 +148,20 @@ export function normalizeCornerRecord(row) {
     dynamicPricingMinOrder: parseNullableNum(row.dynamic_pricing_min_order ?? row.dynamicPricingMinOrder),
     dynamicPricingDiscountPct: parseNullableNum(row.dynamic_pricing_discount_pct ?? row.dynamicPricingDiscountPct),
     defaultSoftwareFee: Math.max(0, Number(row.default_software_fee ?? row.defaultSoftwareFee ?? 0) || 0),
-    sortOrder: Number(row.sort_order ?? row.sortOrder ?? 0) || 0
+    sortOrder: Number(row.sort_order ?? row.sortOrder ?? 0) || 0,
+    prepMinMins: (() => {
+      const pMin = parseOptionalPrepMins(row.prep_min_mins ?? row.prepMinMins, 0, 180);
+      const pMax = parseOptionalPrepMins(row.prep_max_mins ?? row.prepMaxMins, 0, 240);
+      if (pMin === null && pMax === null) return null;
+      return pMin !== null ? pMin : Math.min(180, pMax);
+    })(),
+    prepMaxMins: (() => {
+      const pMin = parseOptionalPrepMins(row.prep_min_mins ?? row.prepMinMins, 0, 180);
+      const pMax = parseOptionalPrepMins(row.prep_max_mins ?? row.prepMaxMins, 0, 240);
+      if (pMin === null && pMax === null) return null;
+      const effMin = pMin !== null ? pMin : Math.min(180, pMax);
+      return pMax !== null ? Math.max(effMin, pMax) : effMin;
+    })()
   };
 }
 
@@ -251,10 +264,15 @@ export function resolveCornerItemHandoverMode(corner, orderScope, outsideCornerC
 }
 
 export function buildOrderCornerRouting(verifiedItems = [], cornersMap = new Map(), storeSettings = {}, now = Date.now()) {
-  const hasMainOrPersonalItems = verifiedItems.some(it => (it.cornerType || null) !== 'outside');
+  const resolveItemCornerType = (it) => {
+    const cid = it?.cornerId ? String(it.cornerId).trim().toLowerCase() : null;
+    const corner = cid ? cornersMap.get(cid) : null;
+    return it?.cornerType || it?.corner_type || (corner ? (corner.cornerType || corner.corner_type) : null) || null;
+  };
+  const hasMainOrPersonalItems = verifiedItems.some(it => resolveItemCornerType(it) !== 'outside');
   const outsideCornerIds = Array.from(new Set(
     verifiedItems
-      .filter(it => it.cornerType === 'outside' && it.cornerId)
+      .filter(it => resolveItemCornerType(it) === 'outside' && it.cornerId)
       .map(it => String(it.cornerId).trim().toLowerCase())
   )).sort();
 
@@ -413,12 +431,15 @@ export function evaluateCornerAwareCheckout({
     };
   }
 
-  // 1. Dynamic Pricing (Unlocked Deals)
+  // 1. Dynamic Pricing (Unlocked Deals) — strictly isolated per outlet base
   let mainDealDiscount = 0;
+  let mainAppliedDeal = null;
   let appliedDeal = null;
+  const cornerDeals = {};
   if (storeSettings?.unlockedDealsEnabled && mainDealEligibleSubtotal > 0) {
     const mainRes = resolveThresholdTierDiscount(mainDealEligibleSubtotal, storeSettings);
     mainDealDiscount = mainRes.discount;
+    mainAppliedDeal = mainRes.appliedDeal;
     appliedDeal = mainRes.appliedDeal;
   }
 
@@ -434,8 +455,18 @@ export function evaluateCornerAwareCheckout({
       const cPct = (corner.dynamicPricingDiscountPct !== null && corner.dynamicPricingDiscountPct !== undefined)
         ? Math.min(50, Math.max(1, Number(corner.dynamicPricingDiscountPct)))
         : Math.min(50, Math.max(1, Number(storeSettings?.unlockedDealsDiscountPct) || 15));
-      if (cSub >= cMin) {
-        const cDeal = Math.round((cSub * cPct) / 100);
+      const cDeal = cSub >= cMin ? Math.round((cSub * cPct) / 100) : 0;
+      cornerDeals[cid] = {
+        cornerId: cid,
+        cornerName: corner.name,
+        minOrder: cMin,
+        discountPct: cPct,
+        discount: cDeal,
+        unlocked: cSub >= cMin && cDeal > 0,
+        baseSubtotal: cSub,
+        label: `${corner.name} ${cPct}% Deal`
+      };
+      if (cSub >= cMin && cDeal > 0) {
         cornerDealDiscountTotal += cDeal;
         const split = splitDiscountByBearer(cDeal, corner.couponBearerMode);
         cornerAccounting[cid].dealDiscount += cDeal;
@@ -453,8 +484,10 @@ export function evaluateCornerAwareCheckout({
   }
   const dealDiscount = mainDealDiscount + cornerDealDiscountTotal;
 
-  // 2. Promo Coupons (Store + Per-Corner Caps + 3-Way Split)
+  // 2. Promo Coupons (Store + Per-Corner Caps + 3-Way Split) — strictly separate outlet offer bases
   let promoDiscount = 0;
+  let mainPromoDiscount = 0;
+  let cornerPromoDiscountTotal = 0;
   let appliedPromo = null;
   let promoFreeDelivery = false;
 
@@ -496,76 +529,60 @@ export function evaluateCornerAwareCheckout({
       }
     }
 
-    // Determine eligible corner subtotals for this promo code
+    // Evaluate Main Kitchen & each Outside Corner independently against its own offer base (never combine subtotals across outlets)
+    const mainQualifiesStoreRule = Boolean(
+      storeMatchedRule &&
+      mainCouponEligibleSubtotal > 0 &&
+      mainCouponEligibleSubtotal >= storeMatchedRule.minOrder
+    );
+
     const eligibleOutsideCorners = [];
-    let eligibleCornersSum = 0;
+    let cornersStoreQualifyingSum = 0;
     if (masterCouponsAllowed) {
       for (const [cid, cSub] of outsideSubtotals.entries()) {
         const corner = cornersMap.get(cid);
-        if (!corner || !corner.promoAllowed) continue;
+        if (!corner || !corner.promoAllowed || cSub <= 0) continue;
         const matchesCornerCode = Boolean(corner.promoCode && cleanCode === corner.promoCode);
-        if (matchesCornerCode || storeMatchedRule) {
-          eligibleOutsideCorners.push({ cid, corner, cSub, matchesCornerCode });
-          eligibleCornersSum += cSub;
+        const qualifiesStoreRuleOnOwnBase = Boolean(
+          !matchesCornerCode &&
+          !corner.promoCode &&
+          storeMatchedRule &&
+          cSub >= storeMatchedRule.minOrder
+        );
+        if (matchesCornerCode || qualifiesStoreRuleOnOwnBase) {
+          eligibleOutsideCorners.push({ cid, corner, cSub, matchesCornerCode, qualifiesStoreRuleOnOwnBase });
+          if (qualifiesStoreRuleOnOwnBase) {
+            cornersStoreQualifyingSum += cSub;
+          }
         }
       }
     }
 
-    const totalEligibleForStoreRule = mainCouponEligibleSubtotal + eligibleCornersSum;
+    const storeFlatQualifyingSum = (mainQualifiesStoreRule ? mainCouponEligibleSubtotal : 0) + cornersStoreQualifyingSum;
 
-    if (storeMatchedRule && totalEligibleForStoreRule > 0 && totalEligibleForStoreRule >= storeMatchedRule.minOrder) {
-      let mainPromoPart = 0;
-      if (mainCouponEligibleSubtotal > 0) {
-        if (storeMatchedRule.isFlat) {
-          mainPromoPart = Math.min(
-            mainCouponEligibleSubtotal,
-            Math.round(storeMatchedRule.flatAmt * (mainCouponEligibleSubtotal / totalEligibleForStoreRule))
-          );
-        } else {
-          mainPromoPart = Math.min(
-            mainCouponEligibleSubtotal,
-            Math.round((mainCouponEligibleSubtotal * storeMatchedRule.pct) / 100)
-          );
-        }
+    let mainPromoPart = 0;
+    if (mainQualifiesStoreRule) {
+      if (storeMatchedRule.isFlat) {
+        const shareRatio = storeFlatQualifyingSum > 0 ? (mainCouponEligibleSubtotal / storeFlatQualifyingSum) : 0;
+        mainPromoPart = Math.min(
+          mainCouponEligibleSubtotal,
+          Math.round(storeMatchedRule.flatAmt * shareRatio)
+        );
+      } else {
+        mainPromoPart = Math.min(
+          mainCouponEligibleSubtotal,
+          Math.round((mainCouponEligibleSubtotal * storeMatchedRule.pct) / 100)
+        );
       }
+      if (storeMatchedRule.freeDelivery) {
+        promoFreeDelivery = true;
+      }
+    }
 
-      let cornersPromoPart = 0;
-      for (const entry of eligibleOutsideCorners) {
-        let rawCornerDisc = 0;
-        if (storeMatchedRule.isFlat) {
-          rawCornerDisc = Math.round(storeMatchedRule.flatAmt * (entry.cSub / totalEligibleForStoreRule));
-        } else {
-          rawCornerDisc = Math.round((entry.cSub * storeMatchedRule.pct) / 100);
-        }
-        let capped = rawCornerDisc;
-        if (entry.corner.promoMaxPercent !== null && Number(entry.corner.promoMaxPercent) > 0) {
-          const maxPctCap = Math.round((entry.cSub * Math.min(50, Number(entry.corner.promoMaxPercent))) / 100);
-          capped = Math.min(capped, maxPctCap);
-        }
-        if (entry.corner.promoMaxAmount !== null && Number(entry.corner.promoMaxAmount) > 0) {
-          capped = Math.min(capped, Math.round(Number(entry.corner.promoMaxAmount)));
-        }
-        capped = Math.max(0, Math.min(capped, entry.cSub));
-        cornersPromoPart += capped;
-        const split = splitDiscountByBearer(capped, entry.corner.couponBearerMode);
-        cornerAccounting[entry.cid].promoDiscount += capped;
-        cornerAccounting[entry.cid].cornerDeduction += split.cornerDeduction;
-        cornerAccounting[entry.cid].ownerDeduction += split.ownerDeduction;
-      }
-
-      promoDiscount = mainPromoPart + cornersPromoPart;
-      if (promoDiscount > 0 || storeMatchedRule.freeDelivery) {
-        appliedPromo = storeMatchedRule.code;
-        if (storeMatchedRule.freeDelivery) {
-          promoFreeDelivery = true;
-        }
-      }
-    } else if (!storeMatchedRule && eligibleOutsideCorners.some(e => e.matchesCornerCode)) {
-      // Corner-specific promo code (independent from Main store coupon)
-      let cornersPromoPart = 0;
-      for (const entry of eligibleOutsideCorners) {
-        if (!entry.matchesCornerCode) continue;
-        let rawCornerDisc = 0;
+    let cornersPromoPart = 0;
+    for (const entry of eligibleOutsideCorners) {
+      let rawCornerDisc = 0;
+      if (entry.matchesCornerCode) {
         if (entry.corner.promoMaxPercent !== null && Number(entry.corner.promoMaxPercent) > 0) {
           rawCornerDisc = Math.round((entry.cSub * Math.min(50, Number(entry.corner.promoMaxPercent))) / 100);
         } else if (entry.corner.promoMaxAmount !== null && Number(entry.corner.promoMaxAmount) > 0) {
@@ -574,17 +591,36 @@ export function evaluateCornerAwareCheckout({
         if (entry.corner.promoMaxAmount !== null && Number(entry.corner.promoMaxAmount) > 0) {
           rawCornerDisc = Math.min(rawCornerDisc, Math.round(Number(entry.corner.promoMaxAmount)));
         }
-        const capped = Math.max(0, Math.min(rawCornerDisc, entry.cSub));
-        cornersPromoPart += capped;
+      } else if (entry.qualifiesStoreRuleOnOwnBase && storeMatchedRule) {
+        if (storeMatchedRule.isFlat) {
+          const shareRatio = storeFlatQualifyingSum > 0 ? (entry.cSub / storeFlatQualifyingSum) : 0;
+          rawCornerDisc = Math.round(storeMatchedRule.flatAmt * shareRatio);
+        } else {
+          rawCornerDisc = Math.round((entry.cSub * storeMatchedRule.pct) / 100);
+        }
+        if (entry.corner.promoMaxPercent !== null && Number(entry.corner.promoMaxPercent) > 0) {
+          const maxPctCap = Math.round((entry.cSub * Math.min(50, Number(entry.corner.promoMaxPercent))) / 100);
+          rawCornerDisc = Math.min(rawCornerDisc, maxPctCap);
+        }
+        if (entry.corner.promoMaxAmount !== null && Number(entry.corner.promoMaxAmount) > 0) {
+          rawCornerDisc = Math.min(rawCornerDisc, Math.round(Number(entry.corner.promoMaxAmount)));
+        }
+      }
+      const capped = Math.max(0, Math.min(rawCornerDisc, entry.cSub));
+      cornersPromoPart += capped;
+      if (capped > 0) {
         const split = splitDiscountByBearer(capped, entry.corner.couponBearerMode);
         cornerAccounting[entry.cid].promoDiscount += capped;
         cornerAccounting[entry.cid].cornerDeduction += split.cornerDeduction;
         cornerAccounting[entry.cid].ownerDeduction += split.ownerDeduction;
       }
-      if (cornersPromoPart > 0) {
-        promoDiscount = cornersPromoPart;
-        appliedPromo = cleanCode;
-      }
+    }
+
+    mainPromoDiscount = mainPromoPart;
+    cornerPromoDiscountTotal = cornersPromoPart;
+    promoDiscount = mainPromoDiscount + cornerPromoDiscountTotal;
+    if (promoDiscount > 0 || (mainQualifiesStoreRule && storeMatchedRule?.freeDelivery)) {
+      appliedPromo = storeMatchedRule ? storeMatchedRule.code : cleanCode;
     }
   }
 
@@ -646,6 +682,15 @@ export function evaluateCornerAwareCheckout({
     discount: effectiveDiscount,
     promoDiscount,
     dealDiscount,
+    mainDealEligibleSubtotal,
+    mainCouponEligibleSubtotal,
+    mainDealDiscount,
+    cornerDealDiscountTotal,
+    mainAppliedDeal,
+    cornerDeals,
+    mainPromoDiscount,
+    cornerPromoDiscountTotal,
+    outsideSubtotals: Object.fromEntries(outsideSubtotals.entries()),
     discountType: finalAppliedType,
     appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? appliedPromo : null,
     appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
@@ -736,7 +781,20 @@ export function sanitizeCornerInput(rawCorner) {
     dynamic_pricing_min_order: cornerType === 'outside' ? toNullableNum(rawCorner.dynamic_pricing_min_order ?? rawCorner.dynamicPricingMinOrder) : null,
     dynamic_pricing_discount_pct: cornerType === 'outside' ? toNullableNum(rawCorner.dynamic_pricing_discount_pct ?? rawCorner.dynamicPricingDiscountPct) : null,
     default_software_fee: cornerType === 'outside' ? Math.max(0, Math.round(Number(rawCorner.default_software_fee ?? rawCorner.defaultSoftwareFee ?? 0) || 0)) : 0,
-    sort_order: Number.isFinite(Number(rawCorner.sort_order ?? rawCorner.sortOrder)) ? Math.round(Number(rawCorner.sort_order ?? rawCorner.sortOrder)) : 0
+    sort_order: Number.isFinite(Number(rawCorner.sort_order ?? rawCorner.sortOrder)) ? Math.round(Number(rawCorner.sort_order ?? rawCorner.sortOrder)) : 0,
+    prep_min_mins: (() => {
+      const pMin = parseOptionalPrepMins(rawCorner.prep_min_mins ?? rawCorner.prepMinMins, 0, 180);
+      const pMax = parseOptionalPrepMins(rawCorner.prep_max_mins ?? rawCorner.prepMaxMins, 0, 240);
+      if (pMin === null && pMax === null) return null;
+      return pMin !== null ? pMin : Math.min(180, pMax);
+    })(),
+    prep_max_mins: (() => {
+      const pMin = parseOptionalPrepMins(rawCorner.prep_min_mins ?? rawCorner.prepMinMins, 0, 180);
+      const pMax = parseOptionalPrepMins(rawCorner.prep_max_mins ?? rawCorner.prepMaxMins, 0, 240);
+      if (pMin === null && pMax === null) return null;
+      const effMin = pMin !== null ? pMin : Math.min(180, pMax);
+      return pMax !== null ? Math.max(effMin, pMax) : effMin;
+    })()
   };
 }
 
@@ -1359,5 +1417,245 @@ export function simulateCornerPaymentBreakdown({
     deliveryFee,
     deliveryFormulaLabel,
     handoverMode
+  };
+}
+
+export function parseOptionalPrepMins(val, minBound = 0, maxBound = 240) {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.min(maxBound, Math.max(minBound, Math.round(num)));
+}
+
+export function formatPrepTimeLabels(minMins, maxMins, maxCap = 360) {
+  const safeMin = Math.min(maxCap, Math.max(0, Math.round(Number(minMins) || 0)));
+  const rawMax = (maxMins === undefined || maxMins === null || maxMins === '') ? safeMin : Number(maxMins);
+  const safeMax = Math.min(maxCap, Math.max(safeMin, Math.round(Number.isFinite(rawMax) ? rawMax : safeMin)));
+  if (safeMin === 0 && safeMax === 0) {
+    return {
+      minMins: 0,
+      maxMins: 0,
+      shortLabel: 'Instant',
+      longLabel: 'Instant'
+    };
+  }
+  const shortLabel = safeMin === safeMax ? `${safeMin} mins` : `${safeMin}–${safeMax} mins`;
+  const longLabel = safeMin === safeMax ? `${safeMin} Minutes` : `${safeMin} - ${safeMax} Minutes`;
+  return { minMins: safeMin, maxMins: safeMax, shortLabel, longLabel };
+}
+
+export function normalizeKitchenPrepRange(settings = null) {
+  const src = (settings && typeof settings === 'object') ? settings : {};
+  const parsedMin = parseOptionalPrepMins(src.kitchenPrepMinMins ?? src.kitchen_prep_min_mins, 0, 180);
+  const minMins = parsedMin !== null ? parsedMin : 15;
+  const parsedMax = parseOptionalPrepMins(src.kitchenPrepMaxMins ?? src.kitchen_prep_max_mins, 0, 240);
+  const maxMins = parsedMax !== null
+    ? Math.max(minMins, parsedMax)
+    : (minMins === 0 ? 0 : Math.max(minMins, 20));
+  return formatPrepTimeLabels(minMins, maxMins, 240);
+}
+
+export function parseDishPrepTimeRange(rawTime, fallback = null) {
+  const fb = (fallback && typeof fallback === 'object' && fallback.minMins !== null && fallback.minMins !== undefined && Number.isFinite(Number(fallback.minMins)))
+    ? formatPrepTimeLabels(fallback.minMins, fallback.maxMins, 240)
+    : null;
+  if (rawTime === null || rawTime === undefined) return fb;
+  if (typeof rawTime === 'number') {
+    if (!Number.isFinite(rawTime) || rawTime < 0) return fb;
+    const mins = Math.min(180, Math.max(0, Math.round(rawTime)));
+    return formatPrepTimeLabels(mins, mins, 240);
+  }
+  const text = String(rawTime).trim();
+  if (!text) return fb;
+  const lower = text.toLowerCase();
+  const compoundMatch = lower.match(/^(\d+(?:\.\d+)?)\s*(?:hr|hrs|hour|hours|h)\s*(?:and\s*)?(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)?$/);
+  if (compoundMatch) {
+    const total = Math.round(Number(compoundMatch[1]) * 60 + Number(compoundMatch[2]));
+    const clampedMin = Math.min(180, Math.max(0, total));
+    return formatPrepTimeLabels(clampedMin, Math.min(240, clampedMin), 240);
+  }
+  const nums = text.match(/\d+(?:\.\d+)?/g);
+  if (!nums || nums.length === 0) {
+    if (/\binstant\b|\bready\b/i.test(lower)) {
+      return formatPrepTimeLabels(0, 0, 240);
+    }
+    return fb;
+  }
+  const isHours = /\b(?:hr|hrs|hour|hours)\b/i.test(lower);
+  const scale = isHours ? 60 : 1;
+  const firstVal = Math.min(180, Math.max(0, Math.round(Number(nums[0]) * scale)));
+  const secondVal = nums.length >= 2
+    ? Math.min(240, Math.max(firstVal, Math.round(Number(nums[1]) * scale)))
+    : Math.min(240, firstVal);
+  return formatPrepTimeLabels(firstVal, secondVal, 240);
+}
+
+export function resolveCornerPrepTimeRange(corner, fallback = null) {
+  const fb = (fallback && typeof fallback === 'object' && fallback.minMins !== null && fallback.minMins !== undefined && Number.isFinite(Number(fallback.minMins)))
+    ? { ...formatPrepTimeLabels(fallback.minMins, fallback.maxMins, 240), source: fallback.source || 'main_hours' }
+    : null;
+  if (!corner || typeof corner !== 'object') return fb;
+  const pMin = parseOptionalPrepMins(corner.prepMinMins ?? corner.prep_min_mins ?? corner.minMins, 0, 180);
+  const pMax = parseOptionalPrepMins(corner.prepMaxMins ?? corner.prep_max_mins ?? corner.maxMins, 0, 240);
+  if (pMin === null && pMax === null) return fb;
+  const effMin = pMin !== null ? pMin : Math.min(180, pMax);
+  const effMax = pMax !== null ? Math.max(effMin, pMax) : effMin;
+  return {
+    ...formatPrepTimeLabels(effMin, effMax, 240),
+    source: 'corner'
+  };
+}
+
+export function applyCornerPrepTimesMap(corners = [], cornerPrepTimes = null) {
+  if (!Array.isArray(corners) || !cornerPrepTimes || typeof cornerPrepTimes !== 'object') {
+    return Array.isArray(corners) ? corners : [];
+  }
+  return corners.map(row => {
+    if (!row || typeof row !== 'object') return row;
+    const cid = String(row.id ?? row.corner_id ?? row.cornerId ?? '').trim().toLowerCase();
+    if (!cid) return row;
+    const hasColMin = row.prep_min_mins !== undefined && row.prep_min_mins !== null && row.prep_min_mins !== '';
+    const hasColMax = row.prep_max_mins !== undefined && row.prep_max_mins !== null && row.prep_max_mins !== '';
+    const hasCamelMin = row.prepMinMins !== undefined && row.prepMinMins !== null && row.prepMinMins !== '';
+    const hasCamelMax = row.prepMaxMins !== undefined && row.prepMaxMins !== null && row.prepMaxMins !== '';
+    if (hasColMin || hasColMax || hasCamelMin || hasCamelMax) return row;
+    const mapped = cornerPrepTimes[cid];
+    if (!mapped || typeof mapped !== 'object') return row;
+    const mMin = parseOptionalPrepMins(mapped.minMins ?? mapped.prepMinMins ?? mapped.prep_min_mins, 0, 180);
+    const mMax = parseOptionalPrepMins(mapped.maxMins ?? mapped.prepMaxMins ?? mapped.prep_max_mins, 0, 240);
+    if (mMin === null && mMax === null) return row;
+    const effMin = mMin !== null ? mMin : Math.min(180, mMax);
+    const effMax = mMax !== null ? Math.max(effMin, mMax) : effMin;
+    return {
+      ...row,
+      prep_min_mins: effMin,
+      prep_max_mins: effMax,
+      prepMinMins: effMin,
+      prepMaxMins: effMax
+    };
+  });
+}
+
+export function computeBagPrepTimeRange(items = [], dishes = [], corners = [], settings = null, activeCornerId = '') {
+  const mainDefaultRange = normalizeKitchenPrepRange(settings);
+  const cornerPrepMap = (settings && typeof settings === 'object' && settings.cornerPrepTimes && typeof settings.cornerPrepTimes === 'object')
+    ? settings.cornerPrepTimes
+    : {};
+
+  const dishById = new Map();
+  const dishByName = new Map();
+  const dishIterable = dishes instanceof Map ? Array.from(dishes.values()) : (Array.isArray(dishes) ? dishes : []);
+  for (const d of dishIterable) {
+    if (!d || typeof d !== 'object') continue;
+    if (d.id !== undefined && d.id !== null) dishById.set(String(d.id), d);
+    const nm = String(d.name || '').trim().toLowerCase();
+    if (nm && !dishByName.has(nm)) dishByName.set(nm, d);
+  }
+
+  const cornerById = new Map();
+  if (corners instanceof Map) {
+    for (const [k, v] of corners.entries()) {
+      const ck = String(k || v?.id || '').trim().toLowerCase();
+      if (ck && v) cornerById.set(ck, v);
+    }
+  } else if (Array.isArray(corners)) {
+    for (const c of corners) {
+      const ck = String(c?.id || c?.corner_id || c?.cornerId || '').trim().toLowerCase();
+      if (ck) cornerById.set(ck, c);
+    }
+  } else if (corners && typeof corners === 'object') {
+    for (const [k, v] of Object.entries(corners)) {
+      const ck = String(k || v?.id || '').trim().toLowerCase();
+      if (ck && v) cornerById.set(ck, v);
+    }
+  }
+
+  const resolveCornerEntryRange = (cid) => {
+    const cornerObj = cornerById.get(cid) || null;
+    const direct = resolveCornerPrepTimeRange(cornerObj, null);
+    if (direct) return direct;
+    const settingsMapped = cornerPrepMap[cid] ? resolveCornerPrepTimeRange(cornerPrepMap[cid], null) : null;
+    return settingsMapped;
+  };
+
+  const validItems = Array.isArray(items)
+    ? items.filter(it => it && typeof it === 'object' && Number(it.quantity ?? it.qty ?? 1) > 0)
+    : [];
+
+  if (validItems.length === 0) {
+    const cleanActiveCid = String(activeCornerId || '').trim().toLowerCase();
+    if (cleanActiveCid) {
+      const activeRange = resolveCornerEntryRange(cleanActiveCid);
+      if (activeRange) {
+        return {
+          ...activeRange,
+          isBagComputed: false,
+          source: 'corner',
+          cornerIds: [cleanActiveCid]
+        };
+      }
+    }
+    return {
+      ...mainDefaultRange,
+      isBagComputed: false,
+      source: 'main_hours',
+      cornerIds: []
+    };
+  }
+
+  let maxMin = -1;
+  let maxMax = -1;
+  let usedCorner = false;
+  let usedDish = false;
+  let usedMainHours = false;
+  const usedCornerIds = new Set();
+
+  for (const item of validItems) {
+    const itemId = String(item.id ?? item.dishId ?? item.dish_id ?? '').trim();
+    const itemName = String(item.name ?? item.dishName ?? '').trim().toLowerCase();
+    const dish = (itemId && dishById.get(itemId)) || (itemName && dishByName.get(itemName)) || null;
+    const cid = String(dish?.cornerId ?? dish?.corner_id ?? item.cornerId ?? item.corner_id ?? '').trim().toLowerCase();
+
+    let itemRange = null;
+    if (cid) {
+      usedCornerIds.add(cid);
+      const cRange = resolveCornerEntryRange(cid);
+      if (cRange) {
+        itemRange = cRange;
+        usedCorner = true;
+      } else {
+        itemRange = mainDefaultRange;
+        usedMainHours = true;
+      }
+    } else {
+      const rawDishTime = dish
+        ? (dish.time !== undefined && dish.time !== null && String(dish.time).trim() !== '' ? dish.time : null)
+        : item.time;
+      const dRange = parseDishPrepTimeRange(rawDishTime, null);
+      if (dRange) {
+        itemRange = dRange;
+        usedDish = true;
+      } else {
+        itemRange = mainDefaultRange;
+        usedMainHours = true;
+      }
+    }
+
+    if (itemRange.minMins > maxMin) maxMin = itemRange.minMins;
+    if (itemRange.maxMins > maxMax) maxMax = itemRange.maxMins;
+  }
+
+  if (maxMin < 0) maxMin = mainDefaultRange.minMins;
+  if (maxMax < maxMin) maxMax = Math.max(maxMin, mainDefaultRange.maxMins);
+
+  const source = (usedCorner && usedDish)
+    ? 'mixed_max'
+    : (usedCorner ? (validItems.length > 1 ? 'corner_max' : 'corner') : (usedDish ? 'dish_max' : (usedMainHours ? 'main_hours' : 'main_hours')));
+
+  return {
+    ...formatPrepTimeLabels(maxMin, Math.max(maxMin, maxMax), 240),
+    isBagComputed: true,
+    source,
+    cornerIds: Array.from(usedCornerIds)
   };
 }

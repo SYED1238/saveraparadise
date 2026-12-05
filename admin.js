@@ -6,9 +6,10 @@
 
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, normalizeComboItems, parseComboItemsFromText } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, moveIdInOrderedList, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta } from './dataService.js';
 import { computeRoadDistanceKm } from './api/_corners.js';
 import { cloudflareR2Service } from './cloudflareR2Service.js';
+import { inspectImagePixels, stripCircularBlackBorder, computeTrimmedSquareRect } from './imagePixelUtils.js';
 import {
   playNotificationSound,
   sendSystemNotification,
@@ -156,8 +157,11 @@ const initAdminApp = () => {
       const refreshIcon = document.getElementById('admin-menu-refresh-icon');
       if (refreshIcon) refreshIcon.classList.add('fa-spin');
       try {
-        await dataService.syncOrdersFromSupabase(true).catch(() => {});
-        await dataService.syncRidersFromSupabase(true).catch(() => {});
+        await Promise.allSettled([
+          dataService.syncOrdersFromSupabase(true),
+          dataService.syncRidersFromSupabase(true),
+          dataService.syncCodBlocksFromSupabase ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([])
+        ]);
         renderOrders();
         renderAdminRidersFleet();
         updateOrderBadges();
@@ -243,11 +247,21 @@ const initAdminApp = () => {
         updateOrderBadges();
       }).catch(() => {});
       dataService.syncRidersFromSupabase().catch(() => {});
-      dataService.listCorners().then(() => {
-        if (typeof renderCorners === 'function') renderCorners();
-      }).catch(() => {});
+      if (dataService.syncCodBlocksFromSupabase) {
+        dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
+      }
+      syncAdminCorners();
     }
   });
+
+  function syncAdminCorners() {
+    if (typeof dataService.listCorners !== 'function') return;
+    dataService.listCorners().then(() => {
+      if (typeof renderCorners === 'function') renderCorners();
+      if (typeof populateCornerSelects === 'function') populateCornerSelects();
+      updateOrderBadges();
+    }).catch(() => {});
+  }
 
   async function checkAdminSession() {
     // In Android APK, recover session from localStorage across WebView reloads
@@ -297,6 +311,10 @@ const initAdminApp = () => {
         updateOrderBadges();
       }).catch(() => {});
       dataService.syncRidersFromSupabase().catch(() => {});
+      if (dataService.syncCodBlocksFromSupabase) {
+        dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
+      }
+      syncAdminCorners();
     } else {
       clearStaffSession('admin');
       clearStaffSession('owner');
@@ -605,10 +623,651 @@ const initAdminApp = () => {
   const globalResultsHint = document.getElementById('global-results-hint');
   const categoriesGridTitleBar = document.getElementById('categories-grid-title-bar');
   const categoriesAdminGrid = document.getElementById('categories-admin-grid');
+  const btnReorderCategoriesToggle = document.getElementById('btn-reorder-categories-toggle');
+  const btnReorderCatDishesToggle = document.getElementById('btn-reorder-cat-dishes-toggle');
+  const btnReorderGlobalDishesToggle = document.getElementById('btn-reorder-global-dishes-toggle');
+  const modalQuickPlaceBackdrop = document.getElementById('modal-quick-place-backdrop');
+  const modalQuickPlaceClose = document.getElementById('modal-quick-place-close');
+  const btnQuickPlaceCancel = document.getElementById('btn-quick-place-cancel');
+  const formQuickPlace = document.getElementById('form-quick-place');
+  const quickPlaceTitle = document.getElementById('quick-place-title');
+  const quickPlaceSub = document.getElementById('quick-place-sub');
+  const quickPlaceGrid = document.getElementById('quick-place-grid');
+  const quickPlaceInput = document.getElementById('quick-place-input');
   let globalDishSearchQuery = '';
   let showingAllItemsOrder = false;
   let showingOutOfStockOnly = false;
+  let currentOpenedCornerMenuId = null;
+  let currentCornerCatFilter = 'all';
+  let cornerDishSearchQuery = '';
   const expandedOrderIds = new Set();
+
+  // ========================================================
+  // MOBILE & DESKTOP GRAB-AND-PLACE REORDER ENGINE
+  // ========================================================
+  let activeReorderDrag = null;
+  let suppressReorderClickUntil = 0;
+  let pendingDeferredMenuRender = false;
+  let quickPlaceContext = null;
+  const reorderModeState = {
+    categories: false,
+    categoryDishes: false,
+    globalDishes: false,
+    cornerDishes: false
+  };
+
+  function syncReorderToggleUI(modeKey, toggleBtn, gridEl, canReorder) {
+    if (!canReorder && reorderModeState[modeKey]) {
+      reorderModeState[modeKey] = false;
+    }
+    const isOn = Boolean(canReorder && reorderModeState[modeKey]);
+    if (gridEl) {
+      gridEl.classList.toggle('is-reorder-mode', isOn);
+    }
+    if (toggleBtn) {
+      toggleBtn.style.display = canReorder ? 'inline-flex' : 'none';
+      toggleBtn.classList.toggle('active', isOn);
+      toggleBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+      const labelSpan = toggleBtn.querySelector('span');
+      if (labelSpan) {
+        labelSpan.textContent = isOn ? 'Done' : 'Reorder';
+      }
+    }
+  }
+
+  function exitAllReorderModes() {
+    let changed = false;
+    for (const k of Object.keys(reorderModeState)) {
+      if (reorderModeState[k]) {
+        reorderModeState[k] = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      syncReorderToggleUI('categories', btnReorderCategoriesToggle, categoriesGrid, true);
+      syncReorderToggleUI('categoryDishes', btnReorderCatDishesToggle, categoryDishesGrid, false);
+      syncReorderToggleUI('globalDishes', btnReorderGlobalDishesToggle, globalDishesResultsGrid, false);
+      const cornerToggle = document.getElementById('btn-reorder-corner-dishes-toggle');
+      const cornerGrid = document.getElementById('corner-dishes-grid');
+      syncReorderToggleUI('cornerDishes', cornerToggle, cornerGrid, false);
+    }
+  }
+
+  function closeQuickPlaceModal() {
+    quickPlaceContext = null;
+    if (modalQuickPlaceBackdrop) modalQuickPlaceBackdrop.classList.remove('open');
+    backNav.removeStep('modal-quick-place');
+  }
+
+  function openQuickPlaceModal({ itemId, itemName, orderedIds, currentPos, totalCount, onPlaceAt }) {
+    if (!modalQuickPlaceBackdrop || !quickPlaceGrid) return;
+    const total = Math.max(1, Number(totalCount) || (Array.isArray(orderedIds) ? orderedIds.length : 1));
+    const cur = Math.max(1, Math.min(total, Number(currentPos) || 1));
+    quickPlaceContext = { itemId, itemName, orderedIds, currentPos: cur, totalCount: total, onPlaceAt };
+
+    if (quickPlaceTitle) {
+      quickPlaceTitle.textContent = `Place "${itemName || 'Item'}" at #`;
+    }
+    if (quickPlaceSub) {
+      quickPlaceSub.textContent = `Currently #${cur} of ${total}. Pick any number — items from that slot onward shift one number higher.`;
+    }
+    if (quickPlaceInput) {
+      quickPlaceInput.value = String(cur);
+      quickPlaceInput.max = String(total);
+    }
+
+    const maxButtons = Math.min(total, 80);
+    let btnsHtml = '';
+    for (let pos = 1; pos <= maxButtons; pos++) {
+      const isCur = pos === cur;
+      const isFirst = pos === 1;
+      btnsHtml += `
+        <button type="button"
+                class="btn-quick-place-num ${isCur ? 'is-current' : ''} ${isFirst ? 'is-top' : ''}"
+                data-pos="${pos}">
+          <span class="qp-num">#${pos}</span>
+          ${isCur ? '<span class="qp-tag">Now</span>' : (isFirst ? '<span class="qp-tag">First</span>' : '')}
+        </button>
+      `;
+    }
+    quickPlaceGrid.innerHTML = btnsHtml;
+
+    quickPlaceGrid.querySelectorAll('.btn-quick-place-num').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const targetPos = parseInt(btn.getAttribute('data-pos') || '1', 10);
+        const ctx = quickPlaceContext;
+        closeQuickPlaceModal();
+        if (ctx && typeof ctx.onPlaceAt === 'function') {
+          await ctx.onPlaceAt(targetPos);
+        }
+      });
+    });
+
+    modalQuickPlaceBackdrop.classList.add('open');
+    backNav.pushStep('modal-quick-place', () => closeQuickPlaceModal());
+  }
+
+  if (modalQuickPlaceClose) modalQuickPlaceClose.addEventListener('click', closeQuickPlaceModal);
+  if (btnQuickPlaceCancel) btnQuickPlaceCancel.addEventListener('click', closeQuickPlaceModal);
+  if (modalQuickPlaceBackdrop) {
+    modalQuickPlaceBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalQuickPlaceBackdrop) closeQuickPlaceModal();
+    });
+  }
+  if (formQuickPlace) {
+    formQuickPlace.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!quickPlaceContext) return;
+      const total = quickPlaceContext.totalCount || 1;
+      const parsed = parseInt(quickPlaceInput ? quickPlaceInput.value.trim() : '', 10);
+      if (!Number.isFinite(parsed) || parsed < 1) {
+        showToast(`Please enter a valid number between 1 and ${total}.`, 'warning');
+        if (quickPlaceInput) quickPlaceInput.focus();
+        return;
+      }
+      const targetPos = Math.max(1, Math.min(total, parsed));
+      const ctx = quickPlaceContext;
+      closeQuickPlaceModal();
+      if (typeof ctx.onPlaceAt === 'function') {
+        await ctx.onPlaceAt(targetPos);
+      }
+    });
+  }
+
+  function refreshLiveReorderBadges(gridEl) {
+    if (!gridEl) return;
+    const cards = Array.from(gridEl.querySelectorAll('.is-reorderable-card'));
+    cards.forEach((card, idx) => {
+      const pos = idx + 1;
+      card.setAttribute('data-reorder-pos', String(pos));
+      const handle = card.querySelector('.drag-reorder-handle');
+      if (handle) {
+        handle.setAttribute('data-pos', String(pos));
+        handle.classList.toggle('is-top-rank', pos <= 3);
+      }
+      const catPill = card.querySelector('.cat-order-pill');
+      if (catPill) catPill.textContent = `#${pos}`;
+      const dishPill = card.querySelector('.dish-pos-pill');
+      if (dishPill) dishPill.textContent = `#${pos}`;
+    });
+  }
+
+  function findDropTargetIndex(gridEl, cards, clientX, clientY) {
+    if (!gridEl || !Array.isArray(cards) || cards.length === 0) return -1;
+    const gridRect = gridEl.getBoundingClientRect();
+    const pad = 48;
+    if (
+      clientX < gridRect.left - pad ||
+      clientX > gridRect.right + pad ||
+      clientY < gridRect.top - pad ||
+      clientY > gridRect.bottom + pad
+    ) {
+      return -1;
+    }
+
+    const relX = clientX - gridRect.left;
+    const relY = clientY - gridRect.top;
+
+    // 1. Direct hit against transform-free layout slot boxes
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const left = card.offsetLeft;
+      const top = card.offsetTop;
+      const right = left + card.offsetWidth;
+      const bottom = top + card.offsetHeight;
+      if (relX >= left && relX <= right && relY >= top && relY <= bottom) {
+        return i;
+      }
+    }
+
+    // 2. Fallback to nearest slot center (e.g. pointer inside grid gap or slightly above/below)
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const cx = card.offsetLeft + card.offsetWidth / 2;
+      const cy = card.offsetTop + card.offsetHeight / 2;
+      const dist = Math.hypot(relX - cx, relY - cy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  function attachGridDragReorder(gridEl, options = {}) {
+    if (!gridEl) return;
+    gridEl._reorderOptions = options;
+    if (gridEl._reorderBound) return;
+    gridEl._reorderBound = true;
+
+    gridEl.addEventListener('click', (e) => {
+      const handle = e.target.closest('.drag-reorder-handle');
+      if (handle && gridEl.contains(handle)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() < suppressReorderClickUntil) return;
+        const opts = gridEl._reorderOptions || {};
+        if (!opts.enabled) return;
+        const card = handle.closest('.is-reorderable-card');
+        const id = card?.getAttribute('data-reorder-id') || handle.getAttribute('data-id');
+        const name = card?.getAttribute('data-reorder-name') || 'Item';
+        const cards = Array.from(gridEl.querySelectorAll('.is-reorderable-card'));
+        const orderedIds = cards.map(c => c.getAttribute('data-reorder-id')).filter(Boolean);
+        const currentPos = Math.max(1, orderedIds.indexOf(id) + 1);
+        if (!id || orderedIds.length < 2) return;
+        openQuickPlaceModal({
+          itemId: id,
+          itemName: name,
+          orderedIds,
+          currentPos,
+          totalCount: orderedIds.length,
+          onPlaceAt: async (targetPos) => {
+            if (targetPos === currentPos) return;
+            const nextIds = moveIdInOrderedList(orderedIds, id, targetPos);
+            if (typeof opts.onCommitOrder === 'function') {
+              await opts.onCommitOrder(nextIds, {
+                movedId: id,
+                movedName: name,
+                fromPos: currentPos,
+                toPos: targetPos
+              });
+            }
+          }
+        });
+        return;
+      }
+
+      if (Date.now() < suppressReorderClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    gridEl.addEventListener('pointerdown', (e) => {
+      const opts = gridEl._reorderOptions || {};
+      if (!opts.enabled || activeReorderDrag) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const handle = e.target.closest('.drag-reorder-handle');
+      const isActionControl = e.target.closest('button:not(.drag-reorder-handle), a, input, select, textarea, label, .btn-stock-toggle, .edit-cat-btn, .delete-cat-btn, .btn-dish-card-action');
+      if (isActionControl) return;
+
+      const card = e.target.closest('.is-reorderable-card');
+      if (!card || !gridEl.contains(card)) return;
+
+      const cardsAtStart = Array.from(gridEl.querySelectorAll('.is-reorderable-card'));
+      if (cardsAtStart.length < 2) return;
+
+      const startedOnHandle = Boolean(handle && gridEl.contains(handle));
+      const inReorderMode = Boolean(opts.modeKey && reorderModeState[opts.modeKey]);
+      const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
+
+      if (startedOnHandle) {
+        e.preventDefault();
+      }
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let lastX = startX;
+      let lastY = startY;
+      let dragSession = null;
+      let longPressTimer = null;
+      let cleanedUp = false;
+
+      const clearPendingListeners = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        if (longPressTimer) {
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('touchmove', onTouchMoveGuard);
+        window.removeEventListener('keydown', onKeyDown);
+      };
+
+      const startDragging = () => {
+        if (dragSession || cleanedUp) return;
+        const cards = Array.from(gridEl.querySelectorAll('.is-reorderable-card'));
+        const originIndex = cards.indexOf(card);
+        if (originIndex === -1 || cards.length < 2) {
+          clearPendingListeners();
+          return;
+        }
+        const movedId = card.getAttribute('data-reorder-id') || '';
+        const movedName = card.getAttribute('data-reorder-name') || 'Item';
+        const sourceRect = card.getBoundingClientRect();
+        const pointerOffsetX = lastX - sourceRect.left;
+        const pointerOffsetY = lastY - sourceRect.top;
+
+        const ghost = card.cloneNode(true);
+        ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+        ghost.classList.remove('is-just-settled', 'is-drag-placeholder');
+        ghost.classList.add('reorder-drag-ghost');
+        ghost.style.width = `${sourceRect.width}px`;
+        ghost.style.height = `${sourceRect.height}px`;
+        ghost.style.left = `${sourceRect.left}px`;
+        ghost.style.top = `${sourceRect.top}px`;
+
+        const ghostBadge = document.createElement('div');
+        ghostBadge.className = 'drag-ghost-pos-pill';
+        ghostBadge.textContent = `Moving → #${originIndex + 1}`;
+        ghost.appendChild(ghostBadge);
+        document.body.appendChild(ghost);
+
+        const placeholderOverlay = document.createElement('div');
+        placeholderOverlay.className = 'drag-placeholder-overlay';
+        placeholderOverlay.innerHTML = `<span>Settle at #${originIndex + 1}</span>`;
+        card.classList.add('is-drag-placeholder');
+        card.appendChild(placeholderOverlay);
+
+        document.body.classList.add('is-grid-reordering');
+        suppressReorderClickUntil = Date.now() + 600;
+        try { if (navigator.vibrate) navigator.vibrate(16); } catch {}
+
+        dragSession = {
+          gridEl,
+          card,
+          movedId,
+          movedName,
+          originIndex,
+          sourceRect,
+          pointerOffsetX,
+          pointerOffsetY,
+          ghost,
+          ghostBadge,
+          placeholderOverlay,
+          scrollRaf: 0
+        };
+        activeReorderDrag = dragSession;
+
+        const updateGhostAndSlot = (cx, cy) => {
+          if (!dragSession) return;
+          const dx = cx - dragSession.pointerOffsetX - dragSession.sourceRect.left;
+          const dy = cy - dragSession.pointerOffsetY - dragSession.sourceRect.top;
+          dragSession.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.04)`;
+
+          const curCards = Array.from(gridEl.querySelectorAll('.is-reorderable-card'));
+          const currentIdx = curCards.indexOf(card);
+          const targetIdx = findDropTargetIndex(gridEl, curCards, cx, cy);
+
+          if (targetIdx !== -1 && targetIdx !== currentIdx) {
+            const oldRects = new Map();
+            curCards.forEach(c => {
+              if (c !== card) oldRects.set(c, c.getBoundingClientRect());
+            });
+
+            if (targetIdx > currentIdx) {
+              gridEl.insertBefore(card, curCards[targetIdx].nextSibling);
+            } else {
+              gridEl.insertBefore(card, curCards[targetIdx]);
+            }
+
+            refreshLiveReorderBadges(gridEl);
+            const newPos = targetIdx + 1;
+            dragSession.ghostBadge.textContent = `Moving → #${newPos}`;
+            const spanEl = dragSession.placeholderOverlay.querySelector('span');
+            if (spanEl) spanEl.textContent = `Settle at #${newPos}`;
+
+            const animatedCards = [];
+            curCards.forEach(c => {
+              if (c === card) return;
+              const oldR = oldRects.get(c);
+              const newR = c.getBoundingClientRect();
+              if (!oldR) return;
+              const shiftX = oldR.left - newR.left;
+              const shiftY = oldR.top - newR.top;
+              if (Math.abs(shiftX) > 0.5 || Math.abs(shiftY) > 0.5) {
+                c.style.transition = 'none';
+                c.style.transform = `translate3d(${shiftX}px, ${shiftY}px, 0)`;
+                animatedCards.push(c);
+              }
+            });
+
+            if (animatedCards.length > 0) {
+              void gridEl.offsetHeight;
+              requestAnimationFrame(() => {
+                animatedCards.forEach(c => {
+                  c.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+                  c.style.transform = 'translate3d(0, 0, 0)';
+                });
+                setTimeout(() => {
+                  animatedCards.forEach(c => {
+                    if (!c.classList.contains('is-drag-placeholder')) {
+                      c.style.transition = '';
+                      c.style.transform = '';
+                    }
+                  });
+                }, 240);
+              });
+            }
+
+            try { if (navigator.vibrate) navigator.vibrate(10); } catch {}
+          }
+        };
+
+        const runAutoScroll = () => {
+          if (!dragSession) return;
+          const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+          const edgeZone = 84;
+          let delta = 0;
+          if (lastY < edgeZone) {
+            delta = -Math.ceil(((edgeZone - lastY) / edgeZone) * 14);
+          } else if (lastY > vh - edgeZone) {
+            delta = Math.ceil(((lastY - (vh - edgeZone)) / edgeZone) * 14);
+          }
+          if (delta !== 0) {
+            window.scrollBy(0, delta);
+            updateGhostAndSlot(lastX, lastY);
+          }
+          dragSession.scrollRaf = requestAnimationFrame(runAutoScroll);
+        };
+
+        dragSession.updateGhostAndSlot = updateGhostAndSlot;
+        dragSession.scrollRaf = requestAnimationFrame(runAutoScroll);
+        updateGhostAndSlot(lastX, lastY);
+      };
+
+      const finishDrag = async (commit) => {
+        const session = dragSession;
+        dragSession = null;
+        clearPendingListeners();
+
+        if (!session) return;
+        if (session.scrollRaf) cancelAnimationFrame(session.scrollRaf);
+        document.body.classList.remove('is-grid-reordering');
+        suppressReorderClickUntil = Date.now() + 450;
+
+        if (session.ghost && session.ghost.parentNode) {
+          session.ghost.parentNode.removeChild(session.ghost);
+        }
+        if (session.placeholderOverlay && session.placeholderOverlay.parentNode) {
+          session.placeholderOverlay.parentNode.removeChild(session.placeholderOverlay);
+        }
+        session.card.classList.remove('is-drag-placeholder');
+
+        if (!commit) {
+          // Restore original DOM slot
+          const curCards = Array.from(gridEl.querySelectorAll('.is-reorderable-card')).filter(c => c !== session.card);
+          const refNode = curCards[session.originIndex] || null;
+          gridEl.insertBefore(session.card, refNode);
+          refreshLiveReorderBadges(gridEl);
+          activeReorderDrag = null;
+          if (pendingDeferredMenuRender) {
+            pendingDeferredMenuRender = false;
+            renderCategories();
+            renderDishes();
+          }
+          return;
+        }
+
+        const finalCards = Array.from(gridEl.querySelectorAll('.is-reorderable-card'));
+        const orderedIds = finalCards.map(c => c.getAttribute('data-reorder-id')).filter(Boolean);
+        const finalIndex = orderedIds.indexOf(session.movedId);
+
+        session.card.classList.add('is-just-settled');
+        setTimeout(() => session.card.classList.remove('is-just-settled'), 380);
+        activeReorderDrag = null;
+
+        if (finalIndex !== -1 && finalIndex !== session.originIndex && typeof opts.onCommitOrder === 'function') {
+          try {
+            await opts.onCommitOrder(orderedIds, {
+              movedId: session.movedId,
+              movedName: session.movedName,
+              fromPos: session.originIndex + 1,
+              toPos: finalIndex + 1
+            });
+          } catch {}
+        } else if (pendingDeferredMenuRender) {
+          pendingDeferredMenuRender = false;
+          renderCategories();
+          renderDishes();
+        }
+      };
+
+      const onPointerMove = (ev) => {
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        const dist = Math.hypot(lastX - startX, lastY - startY);
+        if (!dragSession) {
+          if (startedOnHandle || inReorderMode || !isTouch) {
+            const threshold = startedOnHandle || inReorderMode ? 5 : 9;
+            if (dist > threshold) {
+              startDragging();
+            }
+          } else if (dist > 8) {
+            // Touch user is scrolling the page: cancel long-press immediately
+            clearPendingListeners();
+          }
+          return;
+        }
+        dragSession.updateGhostAndSlot(lastX, lastY);
+      };
+
+      const onTouchMoveGuard = (ev) => {
+        if (dragSession) {
+          ev.preventDefault();
+        } else if (ev.touches && ev.touches[0]) {
+          const dist = Math.hypot(ev.touches[0].clientX - startX, ev.touches[0].clientY - startY);
+          if (!startedOnHandle && !inReorderMode && dist > 8) {
+            clearPendingListeners();
+          } else if (startedOnHandle || inReorderMode) {
+            ev.preventDefault();
+          }
+        }
+      };
+
+      const onPointerUp = () => {
+        if (dragSession) {
+          finishDrag(true);
+        } else {
+          clearPendingListeners();
+        }
+      };
+
+      const onPointerCancel = () => {
+        if (dragSession) {
+          finishDrag(false);
+        } else {
+          clearPendingListeners();
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.key === 'Escape' && dragSession) {
+          ev.preventDefault();
+          finishDrag(false);
+        }
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('keydown', onKeyDown);
+      if (isTouch) {
+        window.addEventListener('touchmove', onTouchMoveGuard, { passive: false });
+      }
+
+      if (startedOnHandle || inReorderMode || isTouch) {
+        const delayMs = (startedOnHandle || inReorderMode) ? 210 : 270;
+        longPressTimer = setTimeout(() => {
+          startDragging();
+        }, delayMs);
+      }
+    });
+  }
+
+  async function commitCategoryReorder(orderedIds, meta) {
+    try {
+      await dataService.reorderCategories(orderedIds);
+      renderCategories();
+      renderDishes();
+      if (typeof renderCorners === 'function') renderCorners();
+      if (meta && meta.fromPos !== meta.toPos) {
+        const msg = meta.toPos < meta.fromPos
+          ? `✅ "${meta.movedName}" placed at #${meta.toPos} (pushed #${meta.toPos}–#${meta.fromPos - 1} one # higher)`
+          : `✅ "${meta.movedName}" settled at #${meta.toPos}`;
+        showToast(msg, 'success');
+      }
+    } catch (err) {
+      renderCategories();
+      showToast(`⚠️ Could not save category order: ${err?.message || err}`, 'error');
+    }
+  }
+
+  async function commitDishReorder(orderedIds, meta) {
+    try {
+      await dataService.reorderDishes(orderedIds);
+      renderDishes();
+      renderCategories();
+      if (meta && meta.fromPos !== meta.toPos) {
+        const msg = meta.toPos < meta.fromPos
+          ? `✅ "${meta.movedName}" placed at #${meta.toPos} (shifted others one # higher)`
+          : `✅ "${meta.movedName}" settled at #${meta.toPos}`;
+        showToast(msg, 'success');
+      }
+    } catch (err) {
+      renderDishes();
+      showToast(`⚠️ Could not save dish order: ${err?.message || err}`, 'error');
+    }
+  }
+
+  if (btnReorderCategoriesToggle) {
+    btnReorderCategoriesToggle.addEventListener('click', () => {
+      reorderModeState.categories = !reorderModeState.categories;
+      syncReorderToggleUI('categories', btnReorderCategoriesToggle, categoriesGrid, true);
+      if (reorderModeState.categories) {
+        showToast('↕️ Drag any category card and drop it at the # you want. Tap Done when finished.', 'info');
+      }
+    });
+  }
+  if (btnReorderCatDishesToggle) {
+    btnReorderCatDishesToggle.addEventListener('click', () => {
+      reorderModeState.categoryDishes = !reorderModeState.categoryDishes;
+      syncReorderToggleUI('categoryDishes', btnReorderCatDishesToggle, categoryDishesGrid, !catDishSearchQuery);
+      if (reorderModeState.categoryDishes) {
+        showToast('↕️ Drag any dish card and drop it at the # you want. Tap Done when finished.', 'info');
+      }
+    });
+  }
+  if (btnReorderGlobalDishesToggle) {
+    btnReorderGlobalDishesToggle.addEventListener('click', () => {
+      reorderModeState.globalDishes = !reorderModeState.globalDishes;
+      syncReorderToggleUI(
+        'globalDishes',
+        btnReorderGlobalDishesToggle,
+        globalDishesResultsGrid,
+        Boolean(showingAllItemsOrder && !globalDishSearchQuery && !showingOutOfStockOnly)
+      );
+      if (reorderModeState.globalDishes) {
+        showToast('↕️ Drag any dish card and drop it at the # you want. Tap Done when finished.', 'info');
+      }
+    });
+  }
 
   function syncSpeakOrderButtons() {
     if (!ordersContainer) return;
@@ -707,6 +1366,10 @@ const initAdminApp = () => {
   const dishTwoPriceRow = document.getElementById('dish-two-price-row');
   const dishCornerPriceInput = document.getElementById('dish-corner-price-input');
   const dishOwnerMarkupInput = document.getElementById('dish-owner-markup-input');
+  const dishSummaryCustomerPrice = document.getElementById('dish-summary-customer-price');
+  const dishSummaryCornerPrice = document.getElementById('dish-summary-corner-price');
+  const dishSummaryCommission = document.getElementById('dish-summary-commission');
+  const dishPriceLabelText = document.getElementById('dish-price-label-text');
   const dishPriceHint = document.getElementById('dish-price-hint');
   const dishPriceInput = document.getElementById('dish-price-input');
   const catCornerSelect = document.getElementById('cat-corner-select');
@@ -714,6 +1377,8 @@ const initAdminApp = () => {
   const dishSortOrderInput = document.getElementById('dish-sort-order-input');
   const dishBadgeInput = document.getElementById('dish-badge-input');
   const dishBadgeCustomInput = document.getElementById('dish-badge-custom-input');
+  const dishTimeGroup = document.getElementById('dish-time-group');
+  const dishCornerPrepNote = document.getElementById('dish-corner-prep-note');
   const dishTimeInput = document.getElementById('dish-time-input');
   const dishCaloriesInput = document.getElementById('dish-calories-input');
   const dishDietInput = document.getElementById('dish-diet-input');
@@ -794,6 +1459,9 @@ const initAdminApp = () => {
   function switchView(targetView, recordStep = true) {
     const previousView = activeView;
     activeView = targetView;
+    if (previousView !== targetView) {
+      exitAllReorderModes();
+    }
 
     // Remove active state from all views and buttons
     [viewMenu, viewOrders, viewHours, viewOffers, viewDelivery, viewCorners].forEach(v => v && v.classList.remove('active'));
@@ -840,9 +1508,11 @@ const initAdminApp = () => {
       if (viewCorners) viewCorners.classList.add('active');
       if (capsuleBtnCorners) capsuleBtnCorners.classList.add('active');
       if (typeof renderCorners === 'function') renderCorners();
+      if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
       if (typeof dataService.listCorners === 'function') {
         dataService.listCorners().then(() => {
           if (typeof renderCorners === 'function') renderCorners();
+          if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
         }).catch(() => {});
       }
     }
@@ -853,6 +1523,9 @@ const initAdminApp = () => {
       });
       if (targetView !== 'view-menu') {
         backNav.removeStepDirect('category-detail');
+      }
+      if (targetView !== 'view-corners') {
+        backNav.removeStepDirect('corner-menu-detail');
       }
       if (recordStep) {
         backNav.pushStep('admin-view-' + targetView, () => switchView('view-orders', false));
@@ -912,6 +1585,10 @@ const initAdminApp = () => {
   // 2. CATEGORY MANAGEMENT
   // ========================================================
   function renderCategories() {
+    if (activeReorderDrag && activeReorderDrag.gridEl === categoriesGrid) {
+      pendingDeferredMenuRender = true;
+      return;
+    }
     const categories = dataService.getCategories();
     const dishes = dataService.getDishes();
     syncOutOfStockBadgeCount(dishes);
@@ -920,7 +1597,7 @@ const initAdminApp = () => {
       categoriesCountBadge.textContent = `${categories.length} Categories`;
     }
 
-    // Render category cards (touch to open category)
+    // Render category cards (touch to open category, drag ⋮⋮ or long-press to reorder)
     if (categoriesGrid) {
       const hasComboCategory = categories.some(c => isComboCategory(c));
       const starterComboCardHtml = !hasComboCategory ? `
@@ -943,10 +1620,20 @@ const initAdminApp = () => {
         </div>
       ` : '';
 
-      const regularCardsHtml = categories.map(cat => {
+      const canReorderCats = categories.length > 1;
+      const regularCardsHtml = categories.map((cat, idx) => {
+        const catPos = idx + 1;
         const dishCount = dishes.filter(d => d.category === cat.slug || d.category === cat.id).length;
         const isComboCat = isComboCategory(cat);
-        const catOrderNum = normalizeSortOrder(cat.sortOrder ?? cat.sort_order);
+        const showFirstInMenuPill = isComboCat && catPos === 1;
+        const catFirstBadgeHtml = showFirstInMenuPill
+          ? '<span class="cat-first-pill">FIRST IN MENU</span>'
+          : (isComboCat ? '<span class="cat-first-pill is-combo-tag">COMBO</span>' : '');
+        const catCornerId = (cat.cornerId || cat.corner_id) ? String(cat.cornerId || cat.corner_id).trim().toLowerCase() : '';
+        const catCornerObj = catCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(catCornerId) : null;
+        const catCornerBadgeHtml = catCornerObj
+          ? `<span class="cat-corner-badge ${catCornerObj.cornerType === 'personal' ? 'is-personal' : 'is-outside'}">${catCornerObj.cornerType === 'personal' ? '❄️' : '🏪'} ${escapeHtml(catCornerObj.name)}</span>`
+          : '';
         const safeName = escapeHtml(cat.name);
         const safeEmoji = escapeHtml(cat.emoji || '🍽️');
         const safeId = escapeHtml(cat.id);
@@ -966,7 +1653,7 @@ const initAdminApp = () => {
           : `<div class="cat-emoji-badge">${safeEmoji}</div>`;
 
         return `
-          <div class="category-admin-card ${isComboCat ? 'is-combo-cat' : ''}" data-id="${safeId}" data-slug="${safeSlug}" title="Touch or click to open ${safeName}">
+          <div class="category-admin-card is-reorderable-card ${isComboCat ? 'is-combo-cat' : ''}" data-id="${safeId}" data-slug="${safeSlug}" data-reorder-id="${safeId}" data-reorder-pos="${catPos}" data-reorder-name="${safeName}" title="Touch or click to open ${safeName} • Drag ⋮⋮ to place at any #">
             <div class="cat-card-top">
               ${thumbHtml}
               <div class="cat-action-btns">
@@ -986,8 +1673,20 @@ const initAdminApp = () => {
                 </button>
               </div>
             </div>
+            <div class="cat-reorder-row">
+              <button type="button"
+                      class="drag-reorder-handle cat-drag-handle ${catPos <= 3 ? 'is-top-rank' : ''}"
+                      data-id="${safeId}"
+                      data-pos="${catPos}"
+                      title="Grab &amp; drag to reorder, or tap to place at #"
+                      aria-label="Reorder ${safeName}, position #${catPos}">
+                <span class="drag-grip-dots" aria-hidden="true">⋮⋮</span>
+                <span class="cat-order-pill">#${catPos}</span>
+                <span class="drag-handle-hint">${canReorderCats ? 'Drag' : ''}</span>
+              </button>
+            </div>
             <div class="cat-card-info">
-              <h3 class="cat-info-title">${catOrderNum ? `<span class="cat-order-pill">#${catOrderNum}</span>` : ''}${safeName}${isComboCat ? '<span class="cat-first-pill">FIRST IN MENU</span>' : ''}</h3>
+              <h3 class="cat-info-title">${safeName}${catFirstBadgeHtml}${catCornerBadgeHtml}</h3>
               <span class="cat-info-count">${dishCount} dish${dishCount === 1 ? '' : 'es'}</span>
             </div>
             <div class="cat-card-touch-indicator">
@@ -1040,11 +1739,19 @@ const initAdminApp = () => {
       categoriesGrid.querySelectorAll('.category-admin-card').forEach(card => {
         if (card.id === 'btn-quick-create-combo-card') return;
         card.addEventListener('click', () => {
+          if (Date.now() < suppressReorderClickUntil || reorderModeState.categories) return;
           const slug = card.getAttribute('data-slug');
           if (slug) {
             openCategoryDetail(slug);
           }
         });
+      });
+
+      syncReorderToggleUI('categories', btnReorderCategoriesToggle, categoriesGrid, canReorderCats);
+      attachGridDragReorder(categoriesGrid, {
+        enabled: canReorderCats,
+        modeKey: 'categories',
+        onCommitOrder: commitCategoryReorder
       });
     }
 
@@ -1070,14 +1777,44 @@ const initAdminApp = () => {
     }
   }
 
+  function updateDishTwoPriceSummary(mainPrice, commission) {
+    const safeMain = Math.max(0, Math.round(Number(mainPrice) || 0));
+    const safeComm = Math.max(0, Math.round(Number(commission) || 0));
+    const custTotal = safeMain + safeComm;
+    if (dishSummaryCustomerPrice) dishSummaryCustomerPrice.textContent = `₹${custTotal}`;
+    if (dishSummaryCornerPrice) dishSummaryCornerPrice.textContent = `₹${safeMain}`;
+    if (dishSummaryCommission) dishSummaryCommission.textContent = `₹${safeComm}`;
+  }
+
   function syncDishTwoPriceMode(cornerIdOverride = null) {
+    const cid = String(cornerIdOverride !== null ? cornerIdOverride : (dishCornerSelect?.value || '')).trim().toLowerCase();
+    if (dishTimeGroup) {
+      dishTimeGroup.style.display = cid ? 'none' : 'block';
+    }
+    if (dishCornerPrepNote) {
+      dishCornerPrepNote.style.display = cid ? 'block' : 'none';
+    }
     if (!dishCornerSelect || !dishTwoPriceRow) return;
-    const cid = String(cornerIdOverride !== null ? cornerIdOverride : (dishCornerSelect.value || '')).trim().toLowerCase();
     const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
     const isOutside = Boolean(corner && corner.cornerType === 'outside');
-    dishTwoPriceRow.style.display = isOutside ? 'grid' : 'none';
+    dishTwoPriceRow.style.display = isOutside ? 'block' : 'none';
+    if (dishPriceLabelText) {
+      dishPriceLabelText.textContent = isOutside ? 'Customer Price (Main + Commission) (₹) *' : 'Price (₹) *';
+    }
     if (dishPriceHint) {
-      dishPriceHint.textContent = isOutside ? '(Auto-summed: Corner Price + Owner Cut)' : '';
+      dishPriceHint.textContent = isOutside ? '(Auto: Main + Commission)' : '';
+    }
+    if (dishPriceInput) {
+      dishPriceInput.readOnly = isOutside;
+      dishPriceInput.style.background = isOutside ? '#F9FAFB' : '';
+    }
+    if (isOutside && dishCornerPriceInput && dishOwnerMarkupInput) {
+      const base = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
+      const cut = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
+      if (dishPriceInput && (base > 0 || cut > 0)) {
+        dishPriceInput.value = base + cut;
+      }
+      updateDishTwoPriceSummary(base, cut);
     }
   }
 
@@ -1092,7 +1829,12 @@ const initAdminApp = () => {
         if (!dishOwnerMarkupInput.value) {
           dishOwnerMarkupInput.value = '0';
         }
-        dishPriceInput.value = Math.max(0, (parseInt(dishCornerPriceInput.value, 10) || 0) + (parseInt(dishOwnerMarkupInput.value, 10) || 0));
+        const base = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
+        const cut = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
+        dishPriceInput.value = base + cut;
+      } else if (dishPriceInput && dishCornerPriceInput && dishCornerPriceInput.value) {
+        const prevBase = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
+        if (prevBase > 0) dishPriceInput.value = prevBase;
       }
       syncDishTwoPriceMode(cid);
     });
@@ -1106,6 +1848,7 @@ const initAdminApp = () => {
       const base = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
       const cut = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
       dishPriceInput.value = base + cut;
+      updateDishTwoPriceSummary(base, cut);
     }
   };
   if (dishCornerPriceInput) dishCornerPriceInput.addEventListener('input', recalcCustomerDishPrice);
@@ -1115,9 +1858,12 @@ const initAdminApp = () => {
     if (dishCategorySelect) {
       const hasComboCat = Array.isArray(categories) && categories.some(c => isComboCategory(c));
       const comboOpt = hasComboCat ? '' : '<option value="combos">🍱 Combos</option>';
-      dishCategorySelect.innerHTML = comboOpt + categories.map(c => `
-        <option value="${escapeHtml(c.slug)}">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>
-      `).join('');
+      dishCategorySelect.innerHTML = comboOpt + categories.map(c => {
+        const cid = (c.cornerId || c.corner_id) ? String(c.cornerId || c.corner_id).trim().toLowerCase() : '';
+        const cornerObj = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+        const cornerSuffix = cornerObj ? ` [${cornerObj.name}]` : '';
+        return `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}${escapeHtml(cornerSuffix)}</option>`;
+      }).join('');
     }
     populateCornerSelects();
   }
@@ -1151,11 +1897,12 @@ const initAdminApp = () => {
     });
   }
 
-  function openAddCategoryModal() {
+  function openAddCategoryModal(defaultCornerId = '') {
     populateCornerSelects();
+    const preselectedCornerId = (typeof defaultCornerId === 'string') ? defaultCornerId.trim().toLowerCase() : '';
     catNameInput.disabled = false;
     if (catCornerSelect) catCornerSelect.disabled = false;
-    if (catCornerSelect) catCornerSelect.value = '';
+    if (catCornerSelect) catCornerSelect.value = preselectedCornerId;
     if (catSortOrderGroup) catSortOrderGroup.style.display = '';
     if (catSortOrderInput) catSortOrderInput.value = '';
     syncOrderPresetActiveState('.btn-cat-order-preset', '');
@@ -1388,12 +2135,16 @@ const initAdminApp = () => {
         if (!dataUrl || !modalCategoryBackdrop?.classList.contains('open')) {
           return;
         }
+        dataUrl = await cleanCategoryIconDataUrl(dataUrl, 640, 0.72);
+        if (!dataUrl || !modalCategoryBackdrop?.classList.contains('open')) {
+          return;
+        }
 
         // Set visual preview immediately
         updateCatModalImagePreview(dataUrl);
         if (catImageInput) catImageInput.value = dataUrl;
 
-        // Upload directly to Cloudflare R2 (use compressed JPEG dataUrl so >10MB & HEIC/AVIF mobile photos succeed)
+        // Upload directly to Cloudflare R2 (preserves PNG/WebP alpha transparency or compressed JPEG)
         try {
           if (typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && cloudflareR2Service.uploadImage) {
             if (catUploadStatus) {
@@ -1493,6 +2244,7 @@ const initAdminApp = () => {
 
       const sortOrder = catSortOrderInput ? normalizeSortOrder(catSortOrderInput.value.trim()) : null;
       const catCornerId = catCornerSelect ? (String(catCornerSelect.value || '').trim().toLowerCase() || null) : null;
+      const prevOrderedCatIds = dataService.getCategories().map(c => c.id);
 
       if (editId === 'all' || editId === 'cat-all') {
         const saveRes = (typeof dataService.setAllCategoryImage === 'function')
@@ -1514,9 +2266,15 @@ const initAdminApp = () => {
         } else {
           await dataService.updateCategory(editId, { name, emoji, image });
         }
+        if (sortOrder !== null && sortOrder !== prevSortOrder && typeof dataService.placeCategoryAtPosition === 'function') {
+          await dataService.placeCategoryAtPosition(editId, sortOrder, prevOrderedCatIds);
+        }
         showToast(`Category updated to "${name}"!`, 'success');
       } else {
-        await dataService.addCategory({ name, emoji, image, sortOrder, cornerId: catCornerId });
+        const createdCat = await dataService.addCategory({ name, emoji, image, sortOrder, cornerId: catCornerId });
+        if (sortOrder !== null && createdCat?.id && typeof dataService.placeCategoryAtPosition === 'function') {
+          await dataService.placeCategoryAtPosition(createdCat.id, sortOrder, [...prevOrderedCatIds, createdCat.id]);
+        }
         showToast(`Category "${name}" created!`, 'success');
       }
 
@@ -1525,6 +2283,8 @@ const initAdminApp = () => {
       closeCategoryModal();
       renderCategories();
       renderDishes();
+      if (typeof renderCorners === 'function') renderCorners();
+      if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
 
       // Clean up old R2 image if replaced and not shared or canonical
       if (previousImageUrl && previousImageUrl !== image && previousImageUrl.includes('key=')) {
@@ -1569,6 +2329,8 @@ const initAdminApp = () => {
   function closeCategoryDetailInternal() {
     currentOpenedCategorySlug = null;
     catDishSearchQuery = '';
+    reorderModeState.categoryDishes = false;
+    syncReorderToggleUI('categoryDishes', btnReorderCatDishesToggle, categoryDishesGrid, false);
     if (categoryDetailPanel) categoryDetailPanel.style.display = 'none';
     if (categoriesOverviewPanel) categoriesOverviewPanel.style.display = 'block';
     renderCategories();
@@ -1580,25 +2342,50 @@ const initAdminApp = () => {
   }
 
   function buildAdminDishCardHtml(dish, options = {}) {
-    const { showCategoryChip = false, posNumber = 0 } = options;
+    const { showCategoryChip = false, posNumber = 0, reorderPos = 0, reorderEnabled = false } = options;
     const isStock = dish.inStock !== false;
     const safeId = escapeHtml(dish.id);
     const safeName = escapeHtml(dish.name);
     const safeImage = sanitizeUrl(dish.image, '/images/crispy-chicken.jpg');
     const safeBadge = dish.badge ? escapeHtml(dish.badge) : '';
     const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
+    const effectiveReorderPos = reorderEnabled && reorderPos > 0 ? reorderPos : 0;
     const comboItemsArr = normalizeComboItems(dish.comboItems ?? dish.combo_items);
     const safeCategory = escapeHtml(dish.categoryName || dish.category || 'Menu');
     const safePrice = Math.round(parseFloat(dish.price) || 0);
     const safeOrigPrice = (dish.originalPrice && parseFloat(dish.originalPrice) > safePrice) ? Math.round(parseFloat(dish.originalPrice)) : 0;
     const dishCornerId = (dish.cornerId || dish.corner_id) ? String(dish.cornerId || dish.corner_id).trim().toLowerCase() : null;
     const dishCorner = dishCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(dishCornerId) : null;
+    const isOutsideCorner = Boolean(dishCorner && dishCorner.cornerType === 'outside');
+    let cornerPriceBreakdownHtml = '';
+    if (isOutsideCorner) {
+      const pricingRows = typeof dataService.getCornerPricing === 'function' ? dataService.getCornerPricing() : [];
+      const pRow = pricingRows.find(p => String(p?.dish_id || p?.dishId || '') === String(dish.id));
+      const baseRate = pRow
+        ? Math.max(0, Math.round(Number(pRow.corner_price ?? pRow.cornerPrice ?? 0) || 0))
+        : (dish.cornerPrice !== undefined ? Math.max(0, Math.round(Number(dish.cornerPrice) || 0)) : safePrice);
+      const commRate = pRow
+        ? Math.max(0, Math.round(Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0) || 0))
+        : (dish.ownerMarkup !== undefined ? Math.max(0, Math.round(Number(dish.ownerMarkup) || 0)) : Math.max(0, safePrice - baseRate));
+      cornerPriceBreakdownHtml = `<div class="dish-price-breakdown-chip">Main ₹${baseRate} + Comm ₹${commRate}</div>`;
+    }
     const cornerChipHtml = dishCorner
       ? `<div class="dish-category-badge-chip" style="background:${dishCorner.cornerType === 'personal' ? 'rgba(14,165,233,0.85)' : 'rgba(234,88,12,0.88)'}; color:#FFFFFF; font-weight:700; margin-bottom:4px;">${dishCorner.cornerType === 'personal' ? '❄️ Inside' : '🏪 Corner'}: ${escapeHtml(dishCorner.name)}</div>`
       : '';
+    const dragHandleHtml = effectiveReorderPos > 0
+      ? `<button type="button"
+                 class="drag-reorder-handle dish-drag-handle ${effectiveReorderPos <= 3 ? 'is-top-rank' : ''}"
+                 data-id="${safeId}"
+                 data-pos="${effectiveReorderPos}"
+                 title="Grab &amp; drag to place at any #, or tap to pick #"
+                 aria-label="Reorder ${safeName}, position #${effectiveReorderPos}">
+           <span class="drag-grip-dots" aria-hidden="true">⋮⋮</span>
+           <span class="dish-pos-pill">#${effectiveReorderPos}</span>
+         </button>`
+      : '';
 
     return `
-      <article class="dish-admin-card app-style-card ${!isStock ? 'sold-out' : ''}" data-id="${safeId}">
+      <article class="dish-admin-card app-style-card ${effectiveReorderPos > 0 ? 'is-reorderable-card' : ''} ${!isStock ? 'sold-out' : ''}" data-id="${safeId}" ${effectiveReorderPos > 0 ? `data-reorder-id="${safeId}" data-reorder-pos="${effectiveReorderPos}" data-reorder-name="${safeName}"` : ''}>
         <div class="dish-card-inner">
           <img src="${safeImage}" alt="${safeName}" class="dish-card-img img-is-ready" loading="lazy" onload="this.classList.add('img-is-ready')" onerror="this.src='/images/crispy-chicken.jpg'; this.classList.add('img-is-ready');">
           <div class="dish-overlay"></div>
@@ -1631,9 +2418,11 @@ const initAdminApp = () => {
             </div>
           </div>
 
+          ${dragHandleHtml}
+
           <!-- Bottom Content Info -->
           <div class="dish-bottom-info">
-            ${dishOrderNum ? `<div class="dish-top-order-chip">📌 #${dishOrderNum} Top</div>` : (posNumber ? `<div class="dish-category-badge-chip" style="background: rgba(15, 23, 42, 0.72); color: #FDE68A; font-weight: 700; margin-bottom: 4px;">Pos #${posNumber}</div>` : '')}
+            ${(!effectiveReorderPos && dishOrderNum) ? `<div class="dish-top-order-chip">📌 #${dishOrderNum} Top</div>` : ((!effectiveReorderPos && posNumber) ? `<div class="dish-category-badge-chip" style="background: rgba(15, 23, 42, 0.72); color: #FDE68A; font-weight: 700; margin-bottom: 4px;">Pos #${posNumber}</div>` : '')}
             ${cornerChipHtml}
             ${showCategoryChip ? `<div class="dish-category-badge-chip" style="background: rgba(0,0,0,0.55); backdrop-filter: blur(4px); color: #FFFFFF; font-weight: 600; margin-bottom: 4px;">📂 ${safeCategory}</div>` : ''}
             ${safeBadge ? `<div class="dish-category-badge-chip">${safeBadge}</div>` : ''}
@@ -1645,17 +2434,19 @@ const initAdminApp = () => {
               <span class="meta-price">₹${safePrice}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
               ${!isStock ? '<span class="meta-dot">•</span><span class="meta-sold-tag">Sold Out</span>' : ''}
             </div>
+            ${cornerPriceBreakdownHtml}
           </div>
         </div>
       </article>
     `;
   }
 
-  function bindAdminDishGridEvents(gridEl, { verboseStockToast = false } = {}) {
+  function bindAdminDishGridEvents(gridEl, { verboseStockToast = false, modeKey = '' } = {}) {
     if (!gridEl) return;
 
     gridEl.querySelectorAll('.dish-admin-card').forEach(card => {
       card.addEventListener('click', () => {
+        if (Date.now() < suppressReorderClickUntil || (modeKey && reorderModeState[modeKey])) return;
         const id = card.getAttribute('data-id');
         if (id) openEditDishModal(id);
       });
@@ -1683,6 +2474,7 @@ const initAdminApp = () => {
             }
             if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
             if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
+            if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
             renderCategories();
           }
         } catch (err) {
@@ -1712,6 +2504,10 @@ const initAdminApp = () => {
 
   function renderCategoryDishes() {
     if (!currentOpenedCategorySlug) return;
+    if (activeReorderDrag && activeReorderDrag.gridEl === categoryDishesGrid) {
+      pendingDeferredMenuRender = true;
+      return;
+    }
     const categories = dataService.getCategories();
     const cat = categories.find(c => c.slug === currentOpenedCategorySlug || c.id === currentOpenedCategorySlug);
     if (!cat) {
@@ -1753,6 +2549,8 @@ const initAdminApp = () => {
 
     if (filteredDishes.length === 0) {
       categoryDishesGrid.innerHTML = '';
+      syncReorderToggleUI('categoryDishes', btnReorderCatDishesToggle, categoryDishesGrid, false);
+      attachGridDragReorder(categoryDishesGrid, { enabled: false, modeKey: 'categoryDishes' });
       if (catDishesEmptyState) {
         catDishesEmptyState.style.display = 'block';
         if (catEmptyTitle) {
@@ -1766,8 +2564,18 @@ const initAdminApp = () => {
 
     if (catDishesEmptyState) catDishesEmptyState.style.display = 'none';
 
-    categoryDishesGrid.innerHTML = filteredDishes.map(dish => buildAdminDishCardHtml(dish)).join('');
-    bindAdminDishGridEvents(categoryDishesGrid, { verboseStockToast: true });
+    const showHandles = !catDishSearchQuery;
+    const canReorderCatDishes = showHandles && filteredDishes.length > 1;
+    categoryDishesGrid.innerHTML = filteredDishes
+      .map((dish, idx) => buildAdminDishCardHtml(dish, { reorderPos: showHandles ? (idx + 1) : 0, reorderEnabled: showHandles }))
+      .join('');
+    bindAdminDishGridEvents(categoryDishesGrid, { verboseStockToast: true, modeKey: 'categoryDishes' });
+    syncReorderToggleUI('categoryDishes', btnReorderCatDishesToggle, categoryDishesGrid, canReorderCatDishes);
+    attachGridDragReorder(categoryDishesGrid, {
+      enabled: canReorderCatDishes,
+      modeKey: 'categoryDishes',
+      onCommitOrder: commitDishReorder
+    });
   }
 
   // Safe wrapper for global render calls
@@ -1778,6 +2586,10 @@ const initAdminApp = () => {
     }
     if ((globalDishSearchQuery || showingAllItemsOrder || showingOutOfStockOnly) && typeof renderGlobalDishes === 'function') {
       renderGlobalDishes();
+    }
+    if (typeof renderCorners === 'function') renderCorners();
+    if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) {
+      renderCornerMenuPanel();
     }
   }
 
@@ -2270,6 +3082,12 @@ const initAdminApp = () => {
     
     if (defaultCategorySlug) {
       dishCategorySelect.value = defaultCategorySlug;
+    } else if (opts && typeof opts.cornerId === 'string' && opts.cornerId.trim()) {
+      const targetCid = opts.cornerId.trim().toLowerCase();
+      const cornerCat = dataService.getCategories().find(c => String(c.cornerId || c.corner_id || '').trim().toLowerCase() === targetCid);
+      if (cornerCat && dishCategorySelect) {
+        dishCategorySelect.value = cornerCat.slug || cornerCat.id;
+      }
     } else if (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all') {
       dishCategorySelect.value = currentOpenedCategorySlug;
     }
@@ -2277,7 +3095,9 @@ const initAdminApp = () => {
     populateCornerSelects();
     const activeCatSlug = dishCategorySelect?.value || '';
     const activeCatObj = dataService.getCategories().find(c => c.slug === activeCatSlug || c.id === activeCatSlug);
-    const defaultCornerId = activeCatObj?.cornerId || activeCatObj?.corner_id || '';
+    const defaultCornerId = (opts && typeof opts.cornerId === 'string')
+      ? opts.cornerId.trim().toLowerCase()
+      : (activeCatObj?.cornerId || activeCatObj?.corner_id || '');
     if (dishCornerSelect) dishCornerSelect.value = defaultCornerId;
 
     dishPriceInput.value = isComboMode ? '249' : '199';
@@ -2327,12 +3147,16 @@ const initAdminApp = () => {
     dishNameInput.focus();
   }
 
-  function openAddComboModal() {
+  function openAddComboModal(opts = {}) {
     const categories = dataService.getCategories();
     updateCategoryDropdowns(categories);
     const comboCat = categories.find(c => isComboCategory(c));
     const targetSlug = comboCat ? (comboCat.slug || comboCat.id) : 'combos';
-    openAddDishModal(targetSlug, { isCombo: true });
+    const explicitCornerId = (opts && typeof opts.cornerId === 'string') ? opts.cornerId : undefined;
+    openAddDishModal(targetSlug, {
+      isCombo: true,
+      ...(explicitCornerId !== undefined ? { cornerId: explicitCornerId } : {})
+    });
   }
 
   function openEditDishModal(id) {
@@ -2363,12 +3187,12 @@ const initAdminApp = () => {
     const pricingList = typeof dataService.getCornerPricing === 'function' ? dataService.getCornerPricing() : [];
     const pRow = pricingList.find(p => (p.dish_id || p.dishId) === dish.id);
     const resolvedBasePrice = pRow ? Number(pRow.corner_price ?? pRow.cornerPrice ?? dish.price) : (dish.cornerPrice !== undefined ? Number(dish.cornerPrice) : Number(dish.price || 0));
-    const resolvedMarkup = pRow ? Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0) : (dish.ownerMarkup !== undefined ? Number(dish.ownerMarkup) : 0);
+    const resolvedMarkup = pRow ? Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0) : (dish.ownerMarkup !== undefined ? Number(dish.ownerMarkup) : Math.max(0, Number(dish.price || 0) - resolvedBasePrice));
     if (dishCornerPriceInput) dishCornerPriceInput.value = Math.max(0, Math.round(resolvedBasePrice || 0));
     if (dishOwnerMarkupInput) dishOwnerMarkupInput.value = Math.max(0, Math.round(resolvedMarkup || 0));
-    syncDishTwoPriceMode(currentDishCornerId);
 
     dishPriceInput.value = dish.price;
+    syncDishTwoPriceMode(currentDishCornerId);
     if (dishOriginalPriceInput) {
       dishOriginalPriceInput.value = (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) ? dish.originalPrice : '';
     }
@@ -2540,11 +3364,16 @@ const initAdminApp = () => {
   // Global Menu Search, Out-of-Stock & All Items Display Order Controller
   function renderGlobalDishes() {
     if (!globalDishesResultsGrid || !globalDishSearchResultsPanel) return;
+    if (activeReorderDrag && activeReorderDrag.gridEl === globalDishesResultsGrid) {
+      pendingDeferredMenuRender = true;
+      return;
+    }
     const allDishes = dataService.getDishes() || [];
     syncOutOfStockBadgeCount(allDishes);
 
     if (!globalDishSearchQuery && !showingAllItemsOrder && !showingOutOfStockOnly) {
       globalDishSearchResultsPanel.style.display = 'none';
+      syncReorderToggleUI('globalDishes', btnReorderGlobalDishesToggle, globalDishesResultsGrid, false);
       if (categoriesGridTitleBar) categoriesGridTitleBar.style.display = 'flex';
       if (categoriesAdminGrid) categoriesAdminGrid.style.display = 'grid';
       return;
@@ -2568,6 +3397,9 @@ const initAdminApp = () => {
     if (categoriesAdminGrid) categoriesAdminGrid.style.display = 'none';
     globalDishSearchResultsPanel.style.display = 'block';
 
+    const isPureAllOrderMode = Boolean(showingAllItemsOrder && !globalDishSearchQuery && !showingOutOfStockOnly);
+    const canReorderGlobal = Boolean(isPureAllOrderMode && matched.length > 1);
+
     if (globalResultsIcon) {
       globalResultsIcon.textContent = showingOutOfStockOnly ? '🚫' : (tokens.length > 0 ? '🔍' : '📌');
     }
@@ -2584,7 +3416,7 @@ const initAdminApp = () => {
       } else {
         globalResultsHint.textContent = tokens.length > 0
           ? 'Instant 1-tap in-stock toggle or edit dish'
-          : 'Shown in exact storefront "All" order — tap any item to set Position #';
+          : 'Grab ⋮⋮ (or hold any card) and place at any # — others shift automatically';
       }
     }
 
@@ -2593,6 +3425,8 @@ const initAdminApp = () => {
     }
 
     if (matched.length === 0) {
+      syncReorderToggleUI('globalDishes', btnReorderGlobalDishesToggle, globalDishesResultsGrid, false);
+      attachGridDragReorder(globalDishesResultsGrid, { enabled: false, modeKey: 'globalDishes' });
       const emptyIcon = showingOutOfStockOnly ? '🎉' : '🔍';
       const emptyHeading = showingOutOfStockOnly
         ? (tokens.length > 0 ? `No out-of-stock dishes match "${escapeHtml(globalDishSearchQuery)}"` : 'All dishes are currently In Stock!')
@@ -2612,11 +3446,23 @@ const initAdminApp = () => {
 
     globalDishesResultsGrid.innerHTML = matched.map((dish, idx) => {
       const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
-      const posNumber = (!dishOrderNum && showingAllItemsOrder) ? (allPosMap.get(dish.id) ?? (idx + 1)) : 0;
-      return buildAdminDishCardHtml(dish, { showCategoryChip: true, posNumber });
+      const mappedAllPos = allPosMap.get(dish.id) ?? (idx + 1);
+      const posNumber = (!dishOrderNum && showingAllItemsOrder) ? mappedAllPos : 0;
+      return buildAdminDishCardHtml(dish, {
+        showCategoryChip: true,
+        posNumber,
+        reorderPos: isPureAllOrderMode ? mappedAllPos : 0,
+        reorderEnabled: isPureAllOrderMode
+      });
     }).join('');
 
-    bindAdminDishGridEvents(globalDishesResultsGrid);
+    bindAdminDishGridEvents(globalDishesResultsGrid, { modeKey: 'globalDishes' });
+    syncReorderToggleUI('globalDishes', btnReorderGlobalDishesToggle, globalDishesResultsGrid, canReorderGlobal);
+    attachGridDragReorder(globalDishesResultsGrid, {
+      enabled: canReorderGlobal,
+      modeKey: 'globalDishes',
+      onCommitOrder: commitDishReorder
+    });
   }
 
   if (globalDishSearchInput) {
@@ -2674,30 +3520,138 @@ const initAdminApp = () => {
     }
   });
 
-  // Compress image file to lightweight, high-quality JPEG data URL (640px max width, quality 0.72 for crisp ~35KB payload)
-  function compressImageFile(file, maxWidth = 640, quality = 0.72) {
+  // Compress image file: preserve alpha transparency (PNG/WebP) with empty margin trim so transparent category/corner icons never turn black, strip accidental black corners on circular icons, while compressing opaque photos to lightweight JPEG
+  function compressImageFile(file, maxWidth = 640, quality = 0.72, options = {}) {
     return new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          let { width, height } = img;
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', quality));
-        };
-        img.onerror = () => resolve(e.target.result);
-        img.src = e.target.result;
+        const rawResult = e?.target?.result || '';
+        const isGif = file && (file.type === 'image/gif' || /\.gif$/i.test(file.name || ''));
+        if (isGif && file.size <= 2 * 1024 * 1024 && rawResult) {
+          resolve(rawResult);
+          return;
+        }
+        compressImageDataUrl(rawResult, file, maxWidth, quality, options).then(resolve);
       };
       reader.onerror = () => resolve('');
       reader.readAsDataURL(file);
+    });
+  }
+
+  // Strip accidental solid black outer borders from category icon uploads while leaving clean transparent cutouts and normal photos untouched
+  function cleanCategoryIconDataUrl(dataUrl, maxWidth = 640, quality = 0.72) {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/') || dataUrl.startsWith('data:image/gif')) {
+      return Promise.resolve(dataUrl);
+    }
+    return compressImageDataUrl(dataUrl, null, maxWidth, quality, {
+      circularIcon: true,
+      onlyOnBlackBorderStrip: true
+    });
+  }
+
+  function compressImageDataUrl(rawResult, fileMeta = null, maxWidth = 640, quality = 0.72, options = {}) {
+    const circularIcon = options?.circularIcon === true;
+    const onlyOnBlackBorderStrip = options?.onlyOnBlackBorderStrip === true;
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (!width || !height) {
+          resolve(rawResult);
+          return;
+        }
+        const maxDim = Math.max(width, height);
+        if (maxDim > maxWidth) {
+          const scale = maxWidth / maxDim;
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let hasAlpha = false;
+        let stripModified = false;
+        let minX = width;
+        let minY = height;
+        let maxX = -1;
+        let maxY = -1;
+        try {
+          const pixels = ctx.getImageData(0, 0, width, height).data;
+          const info = inspectImagePixels(pixels, width, height, { circularIcon });
+          hasAlpha = info.hasAlpha;
+          minX = info.minX;
+          minY = info.minY;
+          maxX = info.maxX;
+          maxY = info.maxY;
+
+          if (circularIcon) {
+            const stripRegion = (hasAlpha && maxX >= minX && maxY >= minY)
+              ? { minX, minY, maxX, maxY }
+              : null;
+            const stripRes = stripCircularBlackBorder(pixels, width, height, stripRegion);
+            if (stripRes.modified) {
+              const patchedData = ctx.createImageData(width, height);
+              patchedData.data.set(pixels);
+              ctx.putImageData(patchedData, 0, 0);
+              hasAlpha = true;
+              stripModified = true;
+              minX = stripRes.minX;
+              minY = stripRes.minY;
+              maxX = stripRes.maxX;
+              maxY = stripRes.maxY;
+            }
+          }
+        } catch {
+          const nameOrType = `${fileMeta?.type || ''} ${fileMeta?.name || ''}`.toLowerCase();
+          hasAlpha = nameOrType.includes('png') || nameOrType.includes('webp');
+        }
+
+        if (onlyOnBlackBorderStrip && !stripModified) {
+          resolve(rawResult);
+          return;
+        }
+
+        if (hasAlpha) {
+          let exportCanvas = canvas;
+          if (maxX >= minX && maxY >= minY) {
+            const { trimW, trimH, outSize, drawW, drawH, dx, dy } = computeTrimmedSquareRect(
+              { minX, minY, maxX, maxY },
+              maxWidth,
+              circularIcon
+            );
+            const outCanvas = document.createElement('canvas');
+            outCanvas.width = outSize;
+            outCanvas.height = outSize;
+            const outCtx = outCanvas.getContext('2d');
+            outCtx.clearRect(0, 0, outSize, outSize);
+            outCtx.drawImage(canvas, minX, minY, trimW, trimH, dx, dy, drawW, drawH);
+            exportCanvas = outCanvas;
+          }
+          let pngDataUrl = exportCanvas.toDataURL('image/png');
+          if (pngDataUrl.length > 2000000) {
+            const webpDataUrl = exportCanvas.toDataURL('image/webp', Math.max(quality, 0.85));
+            if (webpDataUrl && webpDataUrl.startsWith('data:image/webp')) {
+              pngDataUrl = webpDataUrl;
+            }
+          }
+          resolve(pngDataUrl);
+          return;
+        }
+
+        // Composite opaque fallback over crisp white so any edge alpha never turns black in JPEG
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve(rawResult);
+      img.src = rawResult;
     });
   }
 
@@ -2845,6 +3799,14 @@ const initAdminApp = () => {
         if (dishModalTitle) dishModalTitle.textContent = dishEditId?.value ? 'Edit Combo Meal' : 'Add New Combo Meal';
         if (dishModalIcon) dishModalIcon.textContent = '🍱';
       }
+      if (!dishEditId?.value && dishCornerSelect) {
+        const selCat = dataService.getCategories().find(c => c.slug === dishCategorySelect.value || c.id === dishCategorySelect.value);
+        const catCid = selCat ? String(selCat.cornerId || selCat.corner_id || '').trim().toLowerCase() : '';
+        if (catCid && !dishCornerSelect.value) {
+          dishCornerSelect.value = catCid;
+          dishCornerSelect.dispatchEvent(new Event('change'));
+        }
+      }
       syncDishEditorComboFieldMode();
     });
   }
@@ -2868,10 +3830,19 @@ const initAdminApp = () => {
     const dishCornerId = dishCornerSelect ? (String(dishCornerSelect.value || '').trim().toLowerCase() || null) : null;
     const selectedCornerObj = dishCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(dishCornerId) : null;
     const isOutsideCornerDish = Boolean(selectedCornerObj && selectedCornerObj.cornerType === 'outside');
-    const parsedCornerBase = isOutsideCornerDish && dishCornerPriceInput ? Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0)) : null;
-    const parsedOwnerMarkup = isOutsideCornerDish && dishOwnerMarkupInput ? Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0)) : null;
-    if (isOutsideCornerDish && dishPriceInput && (parsedCornerBase + parsedOwnerMarkup) > 0) {
-      dishPriceInput.value = parsedCornerBase + parsedOwnerMarkup;
+    const parsedCornerBase = isOutsideCornerDish && dishCornerPriceInput ? Math.round(Number(dishCornerPriceInput.value)) : null;
+    const parsedOwnerMarkup = isOutsideCornerDish && dishOwnerMarkupInput
+      ? Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0))
+      : null;
+    if (isOutsideCornerDish) {
+      if (isNaN(parsedCornerBase) || parsedCornerBase <= 0) {
+        showToast('Please enter a valid Main Price (₹) for this corner dish.', 'warning');
+        if (dishCornerPriceInput) dishCornerPriceInput.focus();
+        return;
+      }
+      if (dishPriceInput) {
+        dishPriceInput.value = parsedCornerBase + parsedOwnerMarkup;
+      }
     }
     const parsedPrice = parseFloat(dishPriceInput.value);
     if (isNaN(parsedPrice) || parsedPrice <= 0) {
@@ -2905,7 +3876,7 @@ const initAdminApp = () => {
     } else if (!isCombo && badge === '🔥 Value Combo') {
       badge = '';
     }
-    const time = dishTimeInput.value.trim();
+    const time = dishCornerId ? '' : dishTimeInput.value.trim();
     const calories = dishCaloriesInput.value.trim();
     const diet = dishDietInput.value.trim();
     const comboItems = isComboEditorMode ? normalizeComboItems(currentComboItems) : [];
@@ -2966,8 +3937,10 @@ const initAdminApp = () => {
     }
 
     try {
+      const prevOrderedDishIds = dataService.getDishes().map(d => d.id);
       if (editId) {
         const prevDish = dataService.getDishes().find(d => d.id === editId);
+        const prevSortOrder = prevDish ? normalizeSortOrder(prevDish.sortOrder ?? prevDish.sort_order) : null;
         const prevImg = prevDish?.image || '';
         const prevR2Key = prevDish?.r2Key || prevDish?.gdriveFileId || (prevImg.includes('key=') ? decodeURIComponent(prevImg.split('key=')[1].split('&')[0]) : '');
         await dataService.updateDish(editId, {
@@ -2995,6 +3968,9 @@ const initAdminApp = () => {
           r2Key: currentDishGdriveFileId,
           gdriveFileId
         });
+        if (sortOrder !== null && sortOrder !== prevSortOrder && typeof dataService.placeDishAtPosition === 'function') {
+          await dataService.placeDishAtPosition(editId, sortOrder, prevOrderedDishIds);
+        }
         if (prevR2Key && prevImg !== image) {
           const remaining = dataService.getDishes();
           const isShared = remaining.some(d => d.id !== editId && (d.r2Key === prevR2Key || d.image === prevImg));
@@ -3004,7 +3980,7 @@ const initAdminApp = () => {
         }
         showToast(`${isCombo ? 'Combo' : 'Dish'} "${name}" updated successfully!`, 'success');
       } else {
-        await dataService.addDish({
+        const createdDish = await dataService.addDish({
           name,
           category,
           categoryName,
@@ -3029,6 +4005,9 @@ const initAdminApp = () => {
           r2Key: currentDishGdriveFileId,
           gdriveFileId
         });
+        if (sortOrder !== null && createdDish?.id && typeof dataService.placeDishAtPosition === 'function') {
+          await dataService.placeDishAtPosition(createdDish.id, sortOrder, [...prevOrderedDishIds, createdDish.id]);
+        }
         showToast(`New ${isCombo ? 'combo' : 'dish'} "${name}" added to menu!`, 'success');
       }
 
@@ -3102,7 +4081,8 @@ const initAdminApp = () => {
     if (kpiUndeliveredOrders) kpiUndeliveredOrders.textContent = undelivered;
     if (kpiCancelledOrders) kpiCancelledOrders.textContent = cancelled;
     if (kpiTotalRevenue) kpiTotalRevenue.textContent = `₹${Math.round(todayRevenue)}`;
-    if (kpiAlltimeRevenue) kpiAlltimeRevenue.textContent = `(All-time: ₹${Math.round(totalRevenue)})`;
+    const revScopeLabel = dataService._hasLoadedFullOrderHistory ? 'Recent History' : 'Last 2 days';
+    if (kpiAlltimeRevenue) kpiAlltimeRevenue.textContent = `(${revScopeLabel}: ₹${Math.round(totalRevenue)})`;
 
     updateOrderBadges();
   }
@@ -3522,6 +4502,24 @@ const initAdminApp = () => {
 
       const isTerminalOrder = order.status === 'delivered' || order.status === 'cancelled' || order.status === 'undelivered';
       const isCardExpanded = expandedOrderIds.has(String(order.id || ''));
+      const codBlockTarget = resolveOrderCustomerBlockTarget(order, dialerPhone);
+      const codBlockedBadgeHtml = codBlockTarget.existingBlock
+        ? `<span class="cod-blocked-cust-pill" title="COD Blocked: ${escapeHtml(codBlockTarget.existingBlock.reason || 'Blocked')}"><i class="fa-solid fa-ban"></i> COD Blocked</span>`
+        : '';
+      const codBlockBtnHtml = renderCodBlockButtonHtml(codBlockTarget, safeOrderId, false);
+      const codBlockCompactBtnHtml = renderCodBlockButtonHtml(codBlockTarget, safeOrderId, true);
+      const returnKitchenBtnHtml = order.status === 'on_the_way'
+        ? `<button type="button" class="btn-return-kitchen" data-id="${safeOrderId}" title="Rider called? Mark order as Returned to Kitchen with reason"><i class="fa-solid fa-rotate-left"></i> Return to Kitchen</button>`
+        : '';
+      const returnKitchenCompactBtnHtml = order.status === 'on_the_way'
+        ? `<button type="button" class="btn-return-kitchen is-compact" data-id="${safeOrderId}" title="Rider called? Mark order as Returned to Kitchen with reason"><i class="fa-solid fa-rotate-left"></i> Return to Kitchen</button>`
+        : '';
+      const compactCodUtilityRowHtml = (codBlockCompactBtnHtml || returnKitchenCompactBtnHtml) ? `
+        <div class="compact-cod-utility-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${codBlockCompactBtnHtml}</div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${returnKitchenCompactBtnHtml}</div>
+        </div>
+      ` : '';
 
       let riderTagHtml = '';
       if (order.assignedRiderName) {
@@ -3775,6 +4773,7 @@ const initAdminApp = () => {
               <div class="compact-summary-left">
                 <span class="terminal-customer-name">${safeCustomerName}</span>
                 <span class="compact-meta-pill ${compactPayClass}">${compactPayLabel}</span>
+                ${codBlockedBadgeHtml}
                 ${compactTerminalRiderPillHtml}
               </div>
               <span class="terminal-total-amount">${safeTotal}</span>
@@ -3783,6 +4782,7 @@ const initAdminApp = () => {
             ${compactActiveRiderRowHtml}
             ${doorstepWaitingBadgeHtml}
             ${undeliveredReasonHtml}
+            ${compactCodUtilityRowHtml}
 
             <div class="order-items-scroll-box compact-items-scroll-box">
               ${itemsHtml}
@@ -3837,7 +4837,7 @@ const initAdminApp = () => {
 
           <div class="order-customer-box">
             <div class="order-customer-header">
-              <span class="customer-name"><i class="fa-regular fa-user"></i> ${safeCustomerName}</span>
+              <span class="customer-name"><i class="fa-regular fa-user"></i> ${safeCustomerName} ${codBlockedBadgeHtml}</span>
               ${hasRealPhone ? `
                 <div class="admin-customer-contact-actions">
                   <a href="tel:${dialerPhone}" class="btn-admin-call" title="Call Customer (${displayPhone})" onclick="event.stopPropagation();">
@@ -3846,8 +4846,9 @@ const initAdminApp = () => {
                   <a href="${whatsappUrl}" target="_blank" rel="noopener noreferrer" class="btn-admin-wa" title="WhatsApp Customer (${displayPhone})" onclick="event.stopPropagation();">
                     <i class="fa-brands fa-whatsapp"></i> Chat
                   </a>
+                  ${codBlockBtnHtml}
                 </div>
-              ` : `<span class="no-phone-tag">No phone</span>`}
+              ` : `<div class="admin-customer-contact-actions">${codBlockBtnHtml}<span class="no-phone-tag">No phone</span></div>`}
             </div>
             ${hasRealPhone ? `<div class="customer-phone-line"><i class="fa-solid fa-phone"></i> ${escapeHtml(displayPhone)}</div>` : ''}
             <span>📍 ${safeAddress}${distanceBadgeHtml}</span>
@@ -3887,6 +4888,7 @@ const initAdminApp = () => {
               </button>
             </div>
             <div class="order-actions-primary-row">
+              ${returnKitchenBtnHtml}
               ${nextActionBtn}
             </div>
           </div>
@@ -3978,6 +4980,23 @@ const initAdminApp = () => {
           showToast(`⚠️ Error releasing rider: ${err?.message || err}`, 'error');
         }
         renderOrders();
+      });
+    });
+
+    // 1D. COD Block / Unblock Toggle Button (Live, Delivered, Undelivered & Cancelled Cards)
+    ordersContainer.querySelectorAll('.btn-admin-cod-block').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleAdminCodBlockToggleButton(btn);
+      });
+    });
+
+    // 1E. Return to Kitchen Button (Dispatched 'on_the_way' Orders when Rider Calls)
+    ordersContainer.querySelectorAll('.btn-return-kitchen').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (id) openReturnKitchenModal(id);
       });
     });
 
@@ -4117,6 +5136,7 @@ const initAdminApp = () => {
     } else if (modalPhoneActions) {
       modalPhoneActions.style.display = 'none';
     }
+    updateModalCodActionsUI(order, phone);
     if (orderDetailEta) orderDetailEta.textContent = order.eta || (order.status === 'delivered' ? 'Delivered' : '30 - 40 Minutes');
     if (orderDetailAddress) orderDetailAddress.textContent = cleanDeliveryAddress(order.deliveryAddress || 'Express Street Food Delivery');
 
@@ -4362,12 +5382,16 @@ const initAdminApp = () => {
           ? (isRefundCompleted ? '❌ Cancelled (Refund Credited)' : (isOnline ? '❌ Cancelled (Refund Initiated)' : '❌ Order Cancelled'))
           : '⚠️ Undelivered (Returned)';
         if (btnModalRejectOrder) btnModalRejectOrder.style.display = 'none';
+        if (btnModalReturnKitchen) btnModalReturnKitchen.style.display = 'none';
       } else {
         btnModalAdvanceStatus.style.background = '';
         btnModalAdvanceStatus.style.color = '';
         btnModalAdvanceStatus.style.border = '';
         if (btnModalRejectOrder) {
           btnModalRejectOrder.style.display = (status === 'accepted' || status === 'pending' || status === 'ready_for_pickup') ? 'inline-flex' : 'none';
+        }
+        if (btnModalReturnKitchen) {
+          btnModalReturnKitchen.style.display = status === 'on_the_way' ? 'inline-flex' : 'none';
         }
 
         if (status === 'pending') {
@@ -4846,6 +5870,387 @@ const initAdminApp = () => {
     });
   }
 
+  // ========================================================
+  // COD BLOCKING & RETURN TO KITCHEN CONTROLLERS (ADMIN)
+  // ========================================================
+  const btnModalReturnKitchen = document.getElementById('btn-modal-return-kitchen');
+  const btnModalToggleCodBlock = document.getElementById('btn-modal-toggle-cod-block');
+  const orderDetailCodActions = document.getElementById('order-detail-cod-actions');
+
+  const modalReturnKitchenBackdrop = document.getElementById('modal-return-kitchen-backdrop');
+  const modalReturnKitchenClose = document.getElementById('modal-return-kitchen-close');
+  const btnDismissReturnKitchen = document.getElementById('btn-dismiss-return-kitchen');
+  const btnConfirmReturnKitchen = document.getElementById('btn-confirm-return-kitchen');
+  const returnKitchenOrderIdLabel = document.getElementById('return-kitchen-order-id-label');
+  const returnKitchenCustomerSub = document.getElementById('return-kitchen-customer-sub');
+  const returnKitchenNote = document.getElementById('return-kitchen-note');
+  const returnKitchenBlockCodWrap = document.getElementById('return-kitchen-block-cod-wrap');
+  const returnKitchenBlockCodCheckbox = document.getElementById('return-kitchen-block-cod');
+  const returnReasonPills = document.querySelectorAll('.return-reason-pill');
+  let selectedReturnReason = 'Rider called: Customer did not answer calls';
+  let activeReturnKitchenOrderId = null;
+  let isSubmittingReturnKitchen = false;
+
+  const modalCodBlockBackdrop = document.getElementById('modal-cod-block-backdrop');
+  const modalCodBlockClose = document.getElementById('modal-cod-block-close');
+  const btnDismissCodBlock = document.getElementById('btn-dismiss-cod-block');
+  const btnConfirmCodBlock = document.getElementById('btn-confirm-cod-block');
+  const codBlockCustomerSummary = document.getElementById('cod-block-customer-summary');
+  const codBlockNote = document.getElementById('cod-block-note');
+  const codBlockReasonPills = document.querySelectorAll('.cod-block-reason-pill');
+  let selectedCodBlockReason = 'Customer refused COD order at doorstep';
+  let activeCodBlockTarget = null;
+  let isSubmittingCodBlock = false;
+
+  function resolveOrderCustomerBlockTarget(order, preExtractedPhone = '') {
+    const rawAddrs = dataService.getAllAddressesRaw ? dataService.getAllAddressesRaw() : [];
+    const rawPhone = preExtractedPhone || extractPhoneFromOrder(order, rawAddrs) || order?.customerPhone || order?.phone || '';
+    const phone = dataService._normalizeCodPhone ? dataService._normalizeCodPhone(rawPhone) : String(rawPhone || '').replace(/\D/g, '').slice(-10);
+    const userId = String(order?.userId || order?.user_id || order?.addressDetails?.userId || '').trim();
+    const customerName = String(order?.customerName || 'Customer').trim() || 'Customer';
+    const existingBlock = (dataService.isCustomerCodBlocked && (phone || userId))
+      ? dataService.isCustomerCodBlocked({ phone, userId })
+      : null;
+    return {
+      orderId: order?.id || '',
+      phone,
+      userId,
+      customerName,
+      canBlock: Boolean(phone || userId),
+      existingBlock
+    };
+  }
+
+  function renderCodBlockButtonHtml(target, safeOrderId, isCompact = false) {
+    if (!target || !target.canBlock) return '';
+    const compactCls = isCompact ? ' is-compact' : '';
+    if (target.existingBlock) {
+      return `
+        <button type="button" class="btn-admin-cod-block is-blocked${compactCls}"
+          data-action="unblock"
+          data-id="${safeOrderId}"
+          data-phone="${escapeHtml(target.phone)}"
+          data-user-id="${escapeHtml(target.userId)}"
+          data-customer-name="${escapeHtml(target.customerName)}"
+          data-block-key="${escapeHtml(target.existingBlock.blockKey || '')}"
+          title="Unblock Cash on Delivery for ${escapeHtml(target.customerName)}">
+          <i class="fa-solid fa-unlock"></i> Unblock COD
+        </button>
+      `;
+    }
+    return `
+      <button type="button" class="btn-admin-cod-block${compactCls}"
+        data-action="block"
+        data-id="${safeOrderId}"
+        data-phone="${escapeHtml(target.phone)}"
+        data-user-id="${escapeHtml(target.userId)}"
+        data-customer-name="${escapeHtml(target.customerName)}"
+        title="Block Cash on Delivery for ${escapeHtml(target.customerName)} (Online payment remains enabled)">
+        <i class="fa-solid fa-ban"></i> Block COD
+      </button>
+    `;
+  }
+
+  function updateModalCodActionsUI(order, preExtractedPhone = '') {
+    if (!orderDetailCodActions || !btnModalToggleCodBlock) return;
+    if (!order) {
+      orderDetailCodActions.style.display = 'none';
+      return;
+    }
+    const target = resolveOrderCustomerBlockTarget(order, preExtractedPhone);
+    if (!target.canBlock) {
+      orderDetailCodActions.style.display = 'none';
+      return;
+    }
+    orderDetailCodActions.style.display = 'flex';
+    btnModalToggleCodBlock.setAttribute('data-id', target.orderId);
+    btnModalToggleCodBlock.setAttribute('data-phone', target.phone);
+    btnModalToggleCodBlock.setAttribute('data-user-id', target.userId);
+    btnModalToggleCodBlock.setAttribute('data-customer-name', target.customerName);
+    if (target.existingBlock) {
+      btnModalToggleCodBlock.setAttribute('data-action', 'unblock');
+      btnModalToggleCodBlock.setAttribute('data-block-key', target.existingBlock.blockKey || '');
+      btnModalToggleCodBlock.classList.add('is-blocked');
+      btnModalToggleCodBlock.innerHTML = '<i class="fa-solid fa-unlock"></i> Unblock COD for Customer';
+    } else {
+      btnModalToggleCodBlock.setAttribute('data-action', 'block');
+      btnModalToggleCodBlock.removeAttribute('data-block-key');
+      btnModalToggleCodBlock.classList.remove('is-blocked');
+      btnModalToggleCodBlock.innerHTML = '<i class="fa-solid fa-ban"></i> Block COD for Customer';
+    }
+  }
+
+  async function handleAdminCodBlockToggleButton(btn) {
+    if (!btn) return;
+    const action = btn.getAttribute('data-action') || 'block';
+    const orderId = btn.getAttribute('data-id') || '';
+    const phone = btn.getAttribute('data-phone') || '';
+    const userId = btn.getAttribute('data-user-id') || '';
+    const customerName = btn.getAttribute('data-customer-name') || 'Customer';
+    const blockKey = btn.getAttribute('data-block-key') || '';
+
+    if (action === 'unblock') {
+      const displayTarget = phone ? `+91 ${phone}` : customerName;
+      if (!confirm(`Unblock Cash on Delivery (COD) for ${displayTarget}? They will be able to pay by Cash on Delivery again.`)) {
+        return;
+      }
+      const prevHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Unblocking...';
+      try {
+        await dataService.unblockCustomerCod({ blockKey, phone, userId });
+        showToast(`✅ COD unblocked for ${displayTarget}.`, 'success');
+        renderOrders();
+        const openOrderId = orderEditId ? orderEditId.value : null;
+        if (modalOrderBackdrop && modalOrderBackdrop.classList.contains('open') && openOrderId) {
+          const openOrder = (dataService.getOrderById ? dataService.getOrderById(openOrderId) : null)
+            || dataService.getOrders().find(o => o && String(o.id || '').replace(/^#/, '') === String(openOrderId).replace(/^#/, ''));
+          if (openOrder) updateModalCodActionsUI(openOrder);
+        }
+      } catch (err) {
+        showToast(`⚠️ Could not unblock COD: ${err?.message || 'Error'}`, 'error');
+        btn.innerHTML = prevHtml;
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    openCodBlockModal({ orderId, phone, userId, customerName });
+  }
+
+  returnReasonPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      returnReasonPills.forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      selectedReturnReason = pill.getAttribute('data-reason') || 'Rider called: Customer did not answer calls';
+    });
+  });
+
+  codBlockReasonPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      codBlockReasonPills.forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      selectedCodBlockReason = pill.getAttribute('data-reason') || 'Customer refused COD order at doorstep';
+    });
+  });
+
+  function openReturnKitchenModal(orderId) {
+    if (!modalReturnKitchenBackdrop) return;
+    const norm = (v) => String(v || '').trim().replace(/^#/, '');
+    const order = (dataService.getOrderById ? dataService.getOrderById(orderId) : null)
+      || dataService.getOrders().find(o => o && norm(o.id) === norm(orderId));
+    if (!order || order.status !== 'on_the_way') {
+      showToast('Only orders currently Out for Delivery can be returned to kitchen.', 'warning');
+      return;
+    }
+
+    activeReturnKitchenOrderId = order.id;
+    const bagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000');
+    if (returnKitchenOrderIdLabel) returnKitchenOrderIdLabel.textContent = formatDisplayOrderId(order.id, bagCode);
+    const target = resolveOrderCustomerBlockTarget(order);
+    if (returnKitchenCustomerSub) {
+      const phoneStr = target.phone ? ` (+91 ${target.phone})` : '';
+      const riderStr = order.assignedRiderName ? ` • Rider: ${order.assignedRiderName}` : '';
+      returnKitchenCustomerSub.textContent = `${target.customerName}${phoneStr}${riderStr}`;
+    }
+    if (returnKitchenNote) returnKitchenNote.value = '';
+    if (returnKitchenBlockCodCheckbox) returnKitchenBlockCodCheckbox.checked = false;
+    if (returnKitchenBlockCodWrap) {
+      returnKitchenBlockCodWrap.style.display = (target.canBlock && !target.existingBlock) ? 'block' : 'none';
+    }
+    returnReasonPills.forEach((p, idx) => {
+      if (idx === 0) {
+        p.classList.add('active');
+        selectedReturnReason = p.getAttribute('data-reason') || 'Rider called: Customer did not answer calls';
+      } else {
+        p.classList.remove('active');
+      }
+    });
+
+    modalReturnKitchenBackdrop.classList.add('open');
+    modalReturnKitchenBackdrop.style.display = 'flex';
+    backNav.pushStep('modal-return-kitchen', () => closeReturnKitchenModal());
+  }
+
+  function closeReturnKitchenModal() {
+    if (modalReturnKitchenBackdrop) {
+      modalReturnKitchenBackdrop.classList.remove('open');
+      modalReturnKitchenBackdrop.style.display = 'none';
+    }
+    activeReturnKitchenOrderId = null;
+    if (typeof backNav.removeStep === 'function') {
+      backNav.removeStep('modal-return-kitchen');
+    } else if (typeof backNav.removeStepDirect === 'function') {
+      backNav.removeStepDirect('modal-return-kitchen');
+    }
+  }
+
+  function openCodBlockModal(target = {}) {
+    if (!modalCodBlockBackdrop) return;
+    if (!target.phone && !target.userId) {
+      showToast('No customer phone number or account ID found on this order.', 'warning');
+      return;
+    }
+    activeCodBlockTarget = target;
+    if (codBlockCustomerSummary) {
+      const phoneStr = target.phone ? `+91 ${target.phone}` : 'Guest Account';
+      const orderStr = target.orderId ? ` • Order ${target.orderId}` : '';
+      codBlockCustomerSummary.textContent = `Customer: ${target.customerName || 'Customer'} (${phoneStr})${orderStr}. Future orders must be Paid Online.`;
+    }
+    if (codBlockNote) codBlockNote.value = '';
+    codBlockReasonPills.forEach((p, idx) => {
+      if (idx === 0) {
+        p.classList.add('active');
+        selectedCodBlockReason = p.getAttribute('data-reason') || 'Customer refused COD order at doorstep';
+      } else {
+        p.classList.remove('active');
+      }
+    });
+
+    modalCodBlockBackdrop.classList.add('open');
+    modalCodBlockBackdrop.style.display = 'flex';
+    backNav.pushStep('modal-cod-block', () => closeCodBlockModal());
+  }
+
+  function closeCodBlockModal() {
+    if (modalCodBlockBackdrop) {
+      modalCodBlockBackdrop.classList.remove('open');
+      modalCodBlockBackdrop.style.display = 'none';
+    }
+    activeCodBlockTarget = null;
+    if (typeof backNav.removeStep === 'function') {
+      backNav.removeStep('modal-cod-block');
+    } else if (typeof backNav.removeStepDirect === 'function') {
+      backNav.removeStepDirect('modal-cod-block');
+    }
+  }
+
+  if (btnModalReturnKitchen) {
+    btnModalReturnKitchen.addEventListener('click', () => {
+      const orderId = orderEditId ? orderEditId.value : null;
+      if (orderId) openReturnKitchenModal(orderId);
+    });
+  }
+
+  if (btnModalToggleCodBlock) {
+    btnModalToggleCodBlock.addEventListener('click', () => {
+      handleAdminCodBlockToggleButton(btnModalToggleCodBlock);
+    });
+  }
+
+  if (modalReturnKitchenClose) modalReturnKitchenClose.addEventListener('click', closeReturnKitchenModal);
+  if (btnDismissReturnKitchen) btnDismissReturnKitchen.addEventListener('click', closeReturnKitchenModal);
+  if (modalReturnKitchenBackdrop) {
+    modalReturnKitchenBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalReturnKitchenBackdrop) closeReturnKitchenModal();
+    });
+  }
+
+  if (modalCodBlockClose) modalCodBlockClose.addEventListener('click', closeCodBlockModal);
+  if (btnDismissCodBlock) btnDismissCodBlock.addEventListener('click', closeCodBlockModal);
+  if (modalCodBlockBackdrop) {
+    modalCodBlockBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalCodBlockBackdrop) closeCodBlockModal();
+    });
+  }
+
+  if (btnConfirmReturnKitchen) {
+    btnConfirmReturnKitchen.addEventListener('click', async () => {
+      if (isSubmittingReturnKitchen) return;
+      const orderId = activeReturnKitchenOrderId || (orderEditId ? orderEditId.value : null);
+      if (!orderId) return;
+
+      const norm = (v) => String(v || '').trim().replace(/^#/, '');
+      const order = (dataService.getOrderById ? dataService.getOrderById(orderId) : null)
+        || dataService.getOrders().find(o => o && norm(o.id) === norm(orderId));
+      const target = resolveOrderCustomerBlockTarget(order);
+
+      const note = returnKitchenNote ? returnKitchenNote.value.trim() : '';
+      const fullReason = note ? `${selectedReturnReason}: ${note}` : selectedReturnReason;
+      const shouldBlockCod = Boolean(returnKitchenBlockCodCheckbox && returnKitchenBlockCodCheckbox.checked && target.canBlock);
+
+      isSubmittingReturnKitchen = true;
+      const origHtml = btnConfirmReturnKitchen.innerHTML;
+      btnConfirmReturnKitchen.disabled = true;
+      btnConfirmReturnKitchen.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Returning...';
+
+      try {
+        const res = await dataService.staffReturnOrderToKitchen(orderId, {
+          reason: fullReason,
+          blockCod: shouldBlockCod,
+          blockCodReason: fullReason,
+          customerPhone: target.phone,
+          userId: target.userId,
+          customerName: target.customerName
+        });
+
+        if (isKitchenAlarmRinging) {
+          stopKitchenAlarm(true, { orderId });
+        }
+
+        closeReturnKitchenModal();
+        closeOrderManageModal();
+        renderOrders();
+        updateOrderBadges();
+
+        if (res.codBlocked) {
+          showToast(`↩️ Order ${orderId} marked Undelivered (₹0 cash) & COD blocked for customer.`, 'success');
+        } else if (res.codBlockError) {
+          showToast(`↩️ Order ${orderId} marked Undelivered, but COD block failed: ${res.codBlockError}`, 'warning');
+        } else {
+          showToast(`↩️ Order ${orderId} returned to kitchen & marked Undelivered.`, 'info');
+        }
+      } catch (err) {
+        showToast(`⚠️ Could not return order to kitchen: ${err?.message || 'Error'}`, 'error');
+      } finally {
+        isSubmittingReturnKitchen = false;
+        btnConfirmReturnKitchen.disabled = false;
+        btnConfirmReturnKitchen.innerHTML = origHtml;
+      }
+    });
+  }
+
+  if (btnConfirmCodBlock) {
+    btnConfirmCodBlock.addEventListener('click', async () => {
+      if (isSubmittingCodBlock || !activeCodBlockTarget) return;
+      const note = codBlockNote ? codBlockNote.value.trim() : '';
+      const fullReason = note ? `${selectedCodBlockReason}: ${note}` : selectedCodBlockReason;
+
+      isSubmittingCodBlock = true;
+      const origHtml = btnConfirmCodBlock.innerHTML;
+      btnConfirmCodBlock.disabled = true;
+      btnConfirmCodBlock.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Blocking...';
+
+      try {
+        await dataService.blockCustomerCod({
+          phone: activeCodBlockTarget.phone,
+          userId: activeCodBlockTarget.userId,
+          customerName: activeCodBlockTarget.customerName,
+          orderId: activeCodBlockTarget.orderId,
+          reason: fullReason
+        });
+
+        const label = activeCodBlockTarget.phone ? `+91 ${activeCodBlockTarget.phone}` : activeCodBlockTarget.customerName;
+        closeCodBlockModal();
+        renderOrders();
+        const openOrderId = orderEditId ? orderEditId.value : null;
+        if (modalOrderBackdrop && modalOrderBackdrop.classList.contains('open') && openOrderId) {
+          const openOrder = (dataService.getOrderById ? dataService.getOrderById(openOrderId) : null)
+            || dataService.getOrders().find(o => o && String(o.id || '').replace(/^#/, '') === String(openOrderId).replace(/^#/, ''));
+          if (openOrder) updateModalCodActionsUI(openOrder);
+        }
+        showToast(`🚫 Cash on Delivery blocked for ${label}.`, 'success');
+      } catch (err) {
+        showToast(`⚠️ Could not block COD: ${err?.message || 'Error'}`, 'error');
+      } finally {
+        isSubmittingCodBlock = false;
+        btnConfirmCodBlock.disabled = false;
+        btnConfirmCodBlock.innerHTML = origHtml;
+      }
+    });
+  }
+
   function parseTimestampMs(val) {
     if (!val) return Date.now();
     if (typeof val === 'number') return isNaN(val) ? Date.now() : val;
@@ -4954,16 +6359,46 @@ const initAdminApp = () => {
   const refreshOrderButtons = document.querySelectorAll('#btn-refresh-orders, #btn-refresh-orders-pill, .btn-refresh-orders');
   if (refreshOrderButtons.length > 0) {
     refreshOrderButtons.forEach(btn => {
+      if (btn.id === 'btn-load-older-orders') return;
       btn.addEventListener('click', async () => {
-        refreshOrderButtons.forEach(b => b.classList.add('rotating'));
+        refreshOrderButtons.forEach(b => {
+          if (b.id !== 'btn-load-older-orders') b.classList.add('rotating');
+        });
         try {
-          await dataService.syncOrdersFromSupabase(true);
+          const orderSyncPromise = (dataService._hasLoadedFullOrderHistory && typeof dataService.loadOrderHistory === 'function')
+            ? dataService.loadOrderHistory(true)
+            : dataService.syncOrdersFromSupabase(true);
+          await Promise.allSettled([
+            orderSyncPromise,
+            dataService.syncCodBlocksFromSupabase ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([])
+          ]);
         } catch {}
         renderOrders();
         updateOrderBadges();
         refreshOrderButtons.forEach(b => b.classList.remove('rotating'));
         showToast('🔄 Orders updated!', 'info');
       });
+    });
+  }
+
+  const btnLoadOlderOrders = document.getElementById('btn-load-older-orders');
+  if (btnLoadOlderOrders) {
+    btnLoadOlderOrders.addEventListener('click', async () => {
+      if (typeof dataService.loadOrderHistory !== 'function') return;
+      btnLoadOlderOrders.disabled = true;
+      const origHtml = btnLoadOlderOrders.innerHTML;
+      btnLoadOlderOrders.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading...';
+      try {
+        await dataService.loadOrderHistory(true);
+        renderOrders();
+        updateOrderBadges();
+        btnLoadOlderOrders.innerHTML = '<i class="fa-solid fa-check"></i> History Loaded';
+        showToast(`📜 Loaded ${dataService.getOrders().length} orders (including older history)`, 'success');
+      } catch {
+        btnLoadOlderOrders.disabled = false;
+        btnLoadOlderOrders.innerHTML = origHtml;
+        showToast('Could not load older history right now.', 'error');
+      }
     });
   }
 
@@ -6319,10 +7754,18 @@ const initAdminApp = () => {
       updateOrderBadges();
     }
     if (e.key === 'quickbite_categories') {
-      renderCategories();
+      if (activeReorderDrag) {
+        pendingDeferredMenuRender = true;
+      } else {
+        renderCategories();
+      }
     }
     if (e.key === 'quickbite_dishes') {
-      renderDishes();
+      if (activeReorderDrag) {
+        pendingDeferredMenuRender = true;
+      } else {
+        renderDishes();
+      }
     }
     if (e.key === 'quickbite_settings' || e.key === 'quickbite_settings_sync') {
       renderHoursAndRush();
@@ -6372,11 +7815,33 @@ const initAdminApp = () => {
       renderOrders();
       renderAdminRidersFleet();
     }
-    if (e.detail?.type === 'categories') renderCategories();
-    if (e.detail?.type === 'dishes') renderDishes();
+    if (e.detail?.type === 'categories') {
+      if (activeReorderDrag) {
+        pendingDeferredMenuRender = true;
+      } else {
+        renderCategories();
+      }
+    }
+    if (e.detail?.type === 'dishes') {
+      if (activeReorderDrag) {
+        pendingDeferredMenuRender = true;
+      } else {
+        renderDishes();
+      }
+    }
     if (e.detail?.type === 'corners' || e.detail?.type === 'corner_pricing') {
       if (typeof populateCornerSelects === 'function') populateCornerSelects();
       if (typeof renderCorners === 'function') renderCorners();
+    }
+    if (e.detail?.type === 'cod_blocks') {
+      renderOrders();
+      const openOrderId = orderEditId ? orderEditId.value : null;
+      if (modalOrderBackdrop && modalOrderBackdrop.classList.contains('open') && openOrderId) {
+        const norm = (v) => String(v || '').trim().replace(/^#/, '');
+        const openOrder = (dataService.getOrderById ? dataService.getOrderById(openOrderId) : null)
+          || dataService.getOrders().find(o => o && norm(o.id) === norm(openOrderId));
+        if (openOrder) updateModalCodActionsUI(openOrder);
+      }
     }
     if (e.detail?.type === 'settings') {
       renderHoursAndRush();
@@ -6494,6 +7959,11 @@ const initAdminApp = () => {
 
   // Operating Hours Form
   const formStoreHours = document.getElementById('form-store-hours');
+  const formKitchenPrep = document.getElementById('form-kitchen-prep');
+  const inputPrepMinMins = document.getElementById('input-prep-min-mins');
+  const inputPrepMaxMins = document.getElementById('input-prep-max-mins');
+  const kitchenPrepLivePreview = document.getElementById('kitchen-prep-live-preview');
+  const prepTimePresets = document.querySelectorAll('.btn-prep-preset');
   const inputOpenTime = document.getElementById('input-open-time');
   const inputCloseTime = document.getElementById('input-close-time');
   const inputRestaurantPhone = document.getElementById('input-restaurant-phone');
@@ -6567,6 +8037,114 @@ const initAdminApp = () => {
   if (inputStoreOpen) {
     inputStoreOpen.addEventListener('change', () => {
       updateStoreOpenToggleUI(inputStoreOpen.checked);
+    });
+  }
+
+  function syncKitchenPrepPreview(settingsOverride = null) {
+    const rawSettings = settingsOverride || dataService.getSettings();
+    const minRaw = inputPrepMinMins && inputPrepMinMins.value !== '' ? Number(inputPrepMinMins.value) : rawSettings.kitchenPrepMinMins;
+    const maxRaw = inputPrepMaxMins && inputPrepMaxMins.value !== '' ? Number(inputPrepMaxMins.value) : rawSettings.kitchenPrepMaxMins;
+    const prep = getKitchenPrepTimeRange({ kitchenPrepMinMins: minRaw, kitchenPrepMaxMins: maxRaw });
+
+    prepTimePresets.forEach(btn => {
+      const pMin = Number(btn.getAttribute('data-min'));
+      const pMax = Number(btn.getAttribute('data-max'));
+      btn.classList.toggle('active', pMin === prep.minMins && pMax === prep.maxMins);
+    });
+
+    if (kitchenPrepLivePreview) {
+      const sampleEta = computeEstimatedDeliveryEta({ durationMins: 6 }, {
+        kitchenPrepMinMins: prep.minMins,
+        kitchenPrepMaxMins: prep.maxMins
+      });
+      kitchenPrepLivePreview.textContent = `${prep.shortLabel} prep + ~6 mins ride = ${sampleEta.shortLabel} total ETA`;
+    }
+
+    const summaryPrepRange = document.getElementById('summary-prep-range');
+    const summaryPrepEta = document.getElementById('summary-prep-eta');
+    const prepTimeBadge = document.getElementById('prep-time-status-badge');
+    const capLabel = (prep.minMins === 0 && prep.maxMins === 0)
+      ? '⚡ Instant'
+      : (prep.minMins === prep.maxMins ? `${prep.minMins} Mins` : `${prep.minMins}–${prep.maxMins} Mins`);
+    if (summaryPrepRange) summaryPrepRange.textContent = capLabel;
+    if (summaryPrepEta) summaryPrepEta.textContent = `${capLabel} + Rider Travel`;
+    if (prepTimeBadge) prepTimeBadge.textContent = capLabel;
+    return prep;
+  }
+
+  prepTimePresets.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pMin = Number(btn.getAttribute('data-min'));
+      const pMax = Number(btn.getAttribute('data-max'));
+      if (inputPrepMinMins && Number.isFinite(pMin) && pMin >= 0) inputPrepMinMins.value = String(pMin);
+      if (inputPrepMaxMins && Number.isFinite(pMax) && pMax >= 0) inputPrepMaxMins.value = String(Math.max(pMin, pMax));
+      syncKitchenPrepPreview();
+      if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+    });
+  });
+
+  [inputPrepMinMins, inputPrepMaxMins].forEach(el => {
+    el?.addEventListener('input', () => {
+      syncKitchenPrepPreview();
+      if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+    });
+  });
+
+  if (formKitchenPrep) {
+    formKitchenPrep.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = document.getElementById('btn-save-kitchen-prep');
+      if (saveBtn?.disabled) return;
+
+      const rawMinStr = inputPrepMinMins?.value;
+      const rawMaxStr = inputPrepMaxMins?.value;
+      const parsedMin = (rawMinStr !== undefined && rawMinStr !== null && String(rawMinStr).trim() !== '') ? Number(rawMinStr) : NaN;
+      const parsedMax = (rawMaxStr !== undefined && rawMaxStr !== null && String(rawMaxStr).trim() !== '') ? Number(rawMaxStr) : NaN;
+      const minMins = (Number.isFinite(parsedMin) && parsedMin >= 0) ? Math.min(180, Math.round(parsedMin)) : 15;
+      const maxMins = (Number.isFinite(parsedMax) && parsedMax >= 0) ? Math.min(240, Math.max(minMins, Math.round(parsedMax))) : (minMins === 0 ? 0 : Math.max(minMins, 20));
+      if (inputPrepMinMins) inputPrepMinMins.value = String(minMins);
+      if (inputPrepMaxMins) inputPrepMaxMins.value = String(maxMins);
+
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      const updated = {
+        ...prevSettings,
+        kitchenPrepMinMins: minMins,
+        kitchenPrepMaxMins: maxMins
+      };
+
+      const originalBtnHtml = saveBtn ? saveBtn.innerHTML : '';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      try {
+        const res = await dataService.saveSettings(updated);
+        assertCloudSettingsSynced(res);
+        syncKitchenPrepPreview(updated);
+        if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+        document.querySelector('.btn-close-hours-panel[data-target="hours-card-prep"]')?.click();
+        const toastLabel = (minMins === 0 && maxMins === 0) ? '⚡ Instant (0 mins)' : (minMins === maxMins ? `${minMins} mins` : `${minMins}–${maxMins} mins`);
+        showToast(`⏱️ Kitchen preparing time set to ${toastLabel}!`, 'success');
+        if (saveBtn) {
+          saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> Saved!';
+          setTimeout(() => {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = originalBtnHtml;
+          }, 1500);
+        }
+      } catch (err) {
+        console.warn('[Admin] Failed to save kitchen prep time:', err);
+        dataService.settingsCache = prevSettings;
+        try { localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings)); } catch (_) {}
+        syncKitchenPrepPreview(prevSettings);
+        if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+        showToast(`⚠️ Failed to save preparing time: ${err?.message || 'Check connection'}`, 'error');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = originalBtnHtml;
+        }
+      }
     });
   }
 
@@ -7072,6 +8650,16 @@ const initAdminApp = () => {
     startRushTicker();
     updateDirectDispatchUI();
     if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
+    const prepRange = getKitchenPrepTimeRange(settings);
+    if (inputPrepMinMins && document.activeElement !== inputPrepMinMins) {
+      inputPrepMinMins.value = String(prepRange.minMins);
+    }
+    if (inputPrepMaxMins && document.activeElement !== inputPrepMaxMins) {
+      inputPrepMaxMins.value = String(prepRange.maxMins);
+    }
+    if (typeof syncKitchenPrepPreview === 'function') {
+      syncKitchenPrepPreview(settings);
+    }
     if (typeof syncHoursSummaryChips === 'function') {
       syncHoursSummaryChips();
     }
@@ -7884,6 +9472,11 @@ const initAdminApp = () => {
     if (typeof updateDirectDispatchUI === 'function') {
       updateDirectDispatchUI();
     }
+
+    // 4. Kitchen Preparing Time chips
+    if (typeof syncKitchenPrepPreview === 'function') {
+      syncKitchenPrepPreview(settings);
+    }
   }
 
   function syncDeliverySummaryChips() {
@@ -7962,40 +9555,56 @@ const initAdminApp = () => {
   // 5D. COLLAPSIBLE ACCORDION FOR STORE HOURS & RUSH
   // ========================================================
   function initHoursAccordion() {
-    const rushCard = document.getElementById('hours-card-rush');
-    const scheduleCard = document.getElementById('hours-card-schedule');
-    const dispatchCard = document.getElementById('hours-card-dispatch');
-    const btnRush = document.getElementById('btn-toggle-rush');
-    const btnSchedule = document.getElementById('btn-toggle-schedule');
-    const btnDispatch = document.getElementById('btn-toggle-dispatch');
-    const bodyRush = document.getElementById('hours-body-rush');
-    const bodySchedule = document.getElementById('hours-body-schedule');
-    const bodyDispatch = document.getElementById('hours-body-dispatch');
-    const headerRush = document.getElementById('hours-header-rush');
-    const headerSchedule = document.getElementById('hours-header-schedule');
-    const headerDispatch = document.getElementById('hours-header-dispatch');
+    const hoursCards = [
+      {
+        id: 'hours-card-rush',
+        card: document.getElementById('hours-card-rush'),
+        btn: document.getElementById('btn-toggle-rush'),
+        body: document.getElementById('hours-body-rush'),
+        header: document.getElementById('hours-header-rush')
+      },
+      {
+        id: 'hours-card-schedule',
+        card: document.getElementById('hours-card-schedule'),
+        btn: document.getElementById('btn-toggle-schedule'),
+        body: document.getElementById('hours-body-schedule'),
+        header: document.getElementById('hours-header-schedule')
+      },
+      {
+        id: 'hours-card-dispatch',
+        card: document.getElementById('hours-card-dispatch'),
+        btn: document.getElementById('btn-toggle-dispatch'),
+        body: document.getElementById('hours-body-dispatch'),
+        header: document.getElementById('hours-header-dispatch')
+      },
+      {
+        id: 'hours-card-prep',
+        card: document.getElementById('hours-card-prep'),
+        btn: document.getElementById('btn-toggle-prep'),
+        body: document.getElementById('hours-body-prep'),
+        header: document.getElementById('hours-header-prep')
+      }
+    ];
 
-    function toggleHoursCard(card, body, btn, forceOpen = null) {
+    function toggleHoursCard(card, body, btn, forceOpen = null, header = null) {
       if (!card || !body || !btn) return;
       const isOpen = card.classList.contains('is-open');
       const shouldOpen = forceOpen !== null ? forceOpen : !isOpen;
 
       if (shouldOpen) {
         // When opening one card, collapse the other cards to save viewport space
-        if (card === rushCard) {
-          toggleHoursCard(scheduleCard, bodySchedule, btnSchedule, false);
-          toggleHoursCard(dispatchCard, bodyDispatch, btnDispatch, false);
-        } else if (card === scheduleCard) {
-          toggleHoursCard(rushCard, bodyRush, btnRush, false);
-          toggleHoursCard(dispatchCard, bodyDispatch, btnDispatch, false);
-        } else if (card === dispatchCard) {
-          toggleHoursCard(rushCard, bodyRush, btnRush, false);
-          toggleHoursCard(scheduleCard, bodySchedule, btnSchedule, false);
-        }
+        hoursCards.forEach(item => {
+          if (item.card && item.card !== card) {
+            toggleHoursCard(item.card, item.body, item.btn, false, item.header);
+          }
+        });
       }
 
       card.classList.toggle('is-open', shouldOpen);
       btn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      if (header) {
+        header.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      }
       const textSpan = btn.querySelector('.toggle-btn-text');
       if (textSpan) {
         textSpan.textContent = shouldOpen ? 'Close Settings' : 'Edit Settings';
@@ -8003,85 +9612,44 @@ const initAdminApp = () => {
       body.style.display = shouldOpen ? 'block' : 'none';
     }
 
-    if (btnRush) {
-      btnRush.addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleHoursCard(rushCard, bodyRush, btnRush);
-      });
-    }
-    if (headerRush) {
-      headerRush.addEventListener('click', (e) => {
-        if (e.target.closest('button, input, select, a, label')) return;
-        toggleHoursCard(rushCard, bodyRush, btnRush);
-      });
-      headerRush.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
+    hoursCards.forEach(item => {
+      if (item.btn) {
+        item.btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleHoursCard(item.card, item.body, item.btn, null, item.header);
+        });
+      }
+      if (item.header) {
+        item.header.addEventListener('click', (e) => {
           if (e.target.closest('button, input, select, a, label')) return;
-          e.preventDefault();
-          toggleHoursCard(rushCard, bodyRush, btnRush);
-        }
-      });
-    }
-
-    if (btnSchedule) {
-      btnSchedule.addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleHoursCard(scheduleCard, bodySchedule, btnSchedule);
-      });
-    }
-    if (headerSchedule) {
-      headerSchedule.addEventListener('click', (e) => {
-        if (e.target.closest('button, input, select, a, label')) return;
-        toggleHoursCard(scheduleCard, bodySchedule, btnSchedule);
-      });
-      headerSchedule.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          if (e.target.closest('button, input, select, a, label')) return;
-          e.preventDefault();
-          toggleHoursCard(scheduleCard, bodySchedule, btnSchedule);
-        }
-      });
-    }
-
-    if (btnDispatch) {
-      btnDispatch.addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleHoursCard(dispatchCard, bodyDispatch, btnDispatch);
-      });
-    }
-    if (headerDispatch) {
-      headerDispatch.addEventListener('click', (e) => {
-        if (e.target.closest('button, input, select, a, label')) return;
-        toggleHoursCard(dispatchCard, bodyDispatch, btnDispatch);
-      });
-      headerDispatch.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          if (e.target.closest('button, input, select, a, label')) return;
-          e.preventDefault();
-          toggleHoursCard(dispatchCard, bodyDispatch, btnDispatch);
-        }
-      });
-    }
+          toggleHoursCard(item.card, item.body, item.btn, null, item.header);
+        });
+        item.header.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            if (e.target.closest('button, input, select, a, label')) return;
+            e.preventDefault();
+            toggleHoursCard(item.card, item.body, item.btn, null, item.header);
+          }
+        });
+      }
+    });
 
     // Close buttons inside expanded panels
     document.querySelectorAll('.btn-close-hours-panel').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         const targetId = btn.getAttribute('data-target');
-        if (targetId === 'hours-card-rush') {
-          toggleHoursCard(rushCard, bodyRush, btnRush, false);
-        } else if (targetId === 'hours-card-schedule') {
-          toggleHoursCard(scheduleCard, bodySchedule, btnSchedule, false);
-        } else if (targetId === 'hours-card-dispatch') {
-          toggleHoursCard(dispatchCard, bodyDispatch, btnDispatch, false);
+        const target = hoursCards.find(item => item.id === targetId);
+        if (target) {
+          toggleHoursCard(target.card, target.body, target.btn, false, target.header);
         }
       });
     });
 
     // Initialize cards collapsed by default so view is compact and fits without scrolling
-    toggleHoursCard(rushCard, bodyRush, btnRush, false);
-    toggleHoursCard(scheduleCard, bodySchedule, btnSchedule, false);
-    toggleHoursCard(dispatchCard, bodyDispatch, btnDispatch, false);
+    hoursCards.forEach(item => {
+      toggleHoursCard(item.card, item.body, item.btn, false, item.header);
+    });
   }
 
   // ========================================================
@@ -8416,45 +9984,29 @@ const initAdminApp = () => {
   });
 
   // ========================================================
-  // INITIALIZATION & TAB RESTORATION
-  // ========================================================
-  renderCategories();
-  renderDishes();
-  renderOrders();
-  renderHoursAndRush();
-  renderOffers();
-  renderDeliveryOptions();
-  updateOrderBadges();
-  let overdueCheckInterval = null;
-  function startOverdueChecker() {
-    if (!overdueCheckInterval && !document.hidden) {
-      overdueCheckInterval = setInterval(checkOverduePendingOrders, 10000);
-    }
-  }
-  function stopOverdueChecker() {
-    if (overdueCheckInterval) {
-      clearInterval(overdueCheckInterval);
-      overdueCheckInterval = null;
-    }
-  }
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      stopOverdueChecker();
-    } else {
-      syncNativeAcknowledgedKitchenAlarms();
-      checkOverduePendingOrders();
-      startOverdueChecker();
-    }
-  });
-  window.addEventListener('focus', () => {
-    syncNativeAcknowledgedKitchenAlarms();
-  });
-  checkOverduePendingOrders();
-  startOverdueChecker();
-
-  // ========================================================
   // 7. FOOD CORNERS & INSIDE COUNTERS CONTROLLER + GPS MAP PICKER
   // ========================================================
+  const cornersOverviewPanel = document.getElementById('corners-overview-panel');
+  const cornerMenuPanel = document.getElementById('corner-menu-panel');
+  const btnBackToCorners = document.getElementById('btn-back-to-corners');
+  const cornerMenuAvatar = document.getElementById('corner-menu-avatar');
+  const cornerMenuTitle = document.getElementById('corner-menu-title');
+  const cornerMenuTypeBadge = document.getElementById('corner-menu-type-badge');
+  const cornerMenuDishCount = document.getElementById('corner-menu-dish-count');
+  const cornerMenuHint = document.getElementById('corner-menu-hint');
+  const btnCornerAddCat = document.getElementById('btn-corner-add-cat');
+  const btnCornerAddCombo = document.getElementById('btn-corner-add-combo');
+  const btnCornerAddDish = document.getElementById('btn-corner-add-dish');
+  const btnCornerEmptyAddDish = document.getElementById('btn-corner-empty-add-dish');
+  const cornerMenuCatCount = document.getElementById('corner-menu-cat-count');
+  const cornerMenuCategoriesList = document.getElementById('corner-menu-categories-list');
+  const cornerDishSearchInput = document.getElementById('corner-dish-search-input');
+  const btnClearCornerDishSearch = document.getElementById('btn-clear-corner-dish-search');
+  const btnReorderCornerDishesToggle = document.getElementById('btn-reorder-corner-dishes-toggle');
+  const cornerDishesGrid = document.getElementById('corner-dishes-grid');
+  const cornerDishesEmptyState = document.getElementById('corner-dishes-empty-state');
+  const cornerDishesEmptyTitle = document.getElementById('corner-dishes-empty-title');
+  const cornerDishesEmptyDesc = document.getElementById('corner-dishes-empty-desc');
   const adminCornersGrid = document.getElementById('admin-corners-grid');
   const cornersCountBadge = document.getElementById('corners-count-badge');
   const cornersEmptyState = document.getElementById('corners-empty-state');
@@ -8478,6 +10030,17 @@ const initAdminApp = () => {
   const cornerImageInput = document.getElementById('corner-image-input');
   const cornerSortOrderInput = document.getElementById('corner-sort-order-input');
   const cornerKitchenEnabledToggle = document.getElementById('corner-kitchen-enabled-toggle');
+  const cornerPrepMinInput = document.getElementById('corner-prep-min-input');
+  const cornerPrepMaxInput = document.getElementById('corner-prep-max-input');
+  const cornerPrepPresetBtns = document.querySelectorAll('.btn-corner-prep-preset');
+  cornerPrepPresetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pMin = btn.getAttribute('data-min') ?? '';
+      const pMax = btn.getAttribute('data-max') ?? '';
+      if (cornerPrepMinInput) cornerPrepMinInput.value = pMin;
+      if (cornerPrepMaxInput) cornerPrepMaxInput.value = pMax;
+    });
+  });
   const cornerPersonalSection = document.getElementById('corner-personal-section');
   const cornerOutsideSection = document.getElementById('corner-outside-section');
   const cornerPersonalOffersToggle = document.getElementById('corner-personal-offers-toggle');
@@ -8624,66 +10187,71 @@ const initAdminApp = () => {
     const initLng = Number.isFinite(Number(lng)) ? Number(lng) : RESTAURANT_COORDINATES.lng;
 
     if (!cornerLeafletMap) {
-      cornerLeafletMap = L.map(mapContainer, {
-        center: [initLat, initLng],
-        zoom: 18,
-        zoomControl: true,
-        attributionControl: false
-      });
+      try {
+        cornerLeafletMap = L.map(mapContainer, {
+          center: [initLat, initLng],
+          zoom: 18,
+          zoomControl: true,
+          attributionControl: false
+        });
 
-      // Exact Customer Portal Google Maps Street & Google Satellite Hybrid layers
-      cornerStreetLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=en&gl=IN', {
-        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
-        maxZoom: 20,
-        maxNativeZoom: 19,
-        keepBuffer: 4
-      });
-      cornerSatLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=en&gl=IN', {
-        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
-        maxZoom: 20,
-        maxNativeZoom: 19,
-        keepBuffer: 4
-      });
-      cornerStreetLayer.addTo(cornerLeafletMap);
+        // Exact Customer Portal Google Maps Street & Google Satellite Hybrid layers
+        cornerStreetLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+          subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+          maxZoom: 20,
+          maxNativeZoom: 19,
+          keepBuffer: 4
+        });
+        cornerSatLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+          subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+          maxZoom: 20,
+          maxNativeZoom: 19,
+          keepBuffer: 4
+        });
+        cornerStreetLayer.addTo(cornerLeafletMap);
 
-      const anchorIcon = L.divIcon({
-        className: 'custom-savera-anchor-pin',
-        html: '<div style="background:#191817;color:#FDE68A;padding:3px 7px;border-radius:9999px;font-size:11px;font-weight:800;border:2px solid #FFF;box-shadow:0 3px 10px rgba(0,0,0,0.35);white-space:nowrap;">Savera Main</div>',
-        iconSize: [86, 24],
-        iconAnchor: [43, 12]
-      });
-      saveraAnchorMarker = L.marker([RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng], {
-        icon: anchorIcon,
-        interactive: false
-      }).addTo(cornerLeafletMap);
+        const anchorIcon = L.divIcon({
+          className: 'custom-savera-anchor-pin',
+          html: '<div style="background:#191817;color:#FDE68A;padding:3px 7px;border-radius:9999px;font-size:11px;font-weight:800;border:2px solid #FFF;box-shadow:0 3px 10px rgba(0,0,0,0.35);white-space:nowrap;">Savera Main</div>',
+          iconSize: [86, 24],
+          iconAnchor: [43, 12]
+        });
+        saveraAnchorMarker = L.marker([RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng], {
+          icon: anchorIcon,
+          interactive: false
+        }).addTo(cornerLeafletMap);
 
-      const cornerPinIcon = L.divIcon({
-        className: 'custom-corner-drag-pin',
-        html: '<div style="position:relative;display:flex;flex-direction:column;align-items:center;"><div style="width:32px;height:32px;background:#FF5A26;border:3px solid #FFF;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 4px 12px rgba(255,90,38,0.45);display:flex;align-items:center;justify-content:center;"><div style="width:10px;height:10px;background:#FFF;border-radius:50%;transform:rotate(45deg);"></div></div></div>',
-        iconSize: [34, 40],
-        iconAnchor: [17, 36]
-      });
-      cornerLeafletMarker = L.marker([initLat, initLng], {
-        draggable: true,
-        icon: cornerPinIcon
-      }).addTo(cornerLeafletMap);
+        const cornerPinIcon = L.divIcon({
+          className: 'custom-corner-drag-pin',
+          html: '<div style="position:relative;display:flex;flex-direction:column;align-items:center;"><div style="width:32px;height:32px;background:#FF5A26;border:3px solid #FFF;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 4px 12px rgba(255,90,38,0.45);display:flex;align-items:center;justify-content:center;"><div style="width:10px;height:10px;background:#FFF;border-radius:50%;transform:rotate(45deg);"></div></div></div>',
+          iconSize: [34, 40],
+          iconAnchor: [17, 36]
+        });
+        cornerLeafletMarker = L.marker([initLat, initLng], {
+          draggable: true,
+          icon: cornerPinIcon
+        }).addTo(cornerLeafletMap);
 
-      cornerLeafletMarker.on('dragend', () => {
-        cornerUserEditedAddr = false;
-        const pos = cornerLeafletMarker.getLatLng();
-        setCornerPinCoords(pos.lat, pos.lng, false, true);
-      });
-      cornerLeafletMap.on('click', (ev) => {
-        cornerUserEditedAddr = false;
-        setCornerPinCoords(ev.latlng.lat, ev.latlng.lng, false, true);
-      });
-      cornerLeafletMap.on('dragend', () => {
-        if (cornerLeafletMap && cornerLeafletMarker) {
+        cornerLeafletMarker.on('dragend', () => {
           cornerUserEditedAddr = false;
-          const c = cornerLeafletMap.getCenter();
-          setCornerPinCoords(c.lat, c.lng, false, true);
-        }
-      });
+          const pos = cornerLeafletMarker.getLatLng();
+          setCornerPinCoords(pos.lat, pos.lng, false, true);
+        });
+        cornerLeafletMap.on('click', (ev) => {
+          cornerUserEditedAddr = false;
+          setCornerPinCoords(ev.latlng.lat, ev.latlng.lng, false, true);
+        });
+        cornerLeafletMap.on('dragend', () => {
+          if (cornerLeafletMap && cornerLeafletMarker) {
+            cornerUserEditedAddr = false;
+            const c = cornerLeafletMap.getCenter();
+            setCornerPinCoords(c.lat, c.lng, false, true);
+          }
+        });
+      } catch (err) {
+        console.warn('[CornerMap] Leaflet init warning:', err?.message || err);
+        cornerLeafletMap = null;
+      }
     }
 
     setTimeout(() => {
@@ -8767,7 +10335,7 @@ const initAdminApp = () => {
       }
       const prevPreviewVal = cornerImageInput ? cornerImageInput.value.trim() : '';
       try {
-        let dataUrl = await compressImageFile(file, 640, 0.72);
+        let dataUrl = await compressImageFile(file, 640, 0.72, { circularIcon: true });
         if (!dataUrl) dataUrl = await readFileAsDataUrl(file);
         if (!dataUrl || !modalCornerBackdrop?.classList.contains('open')) return;
         updateCornerModalImagePreview(dataUrl);
@@ -8819,7 +10387,7 @@ const initAdminApp = () => {
         mainCornerUploadStatus.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Uploading Savera Main image to R2...';
       }
       try {
-        let dataUrl = await compressImageFile(file, 640, 0.72);
+        let dataUrl = await compressImageFile(file, 640, 0.72, { circularIcon: true });
         if (!dataUrl) dataUrl = await readFileAsDataUrl(file);
         if (!dataUrl) return;
         const safeName = `main_corner_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
@@ -9043,6 +10611,8 @@ const initAdminApp = () => {
     if (cornerMapSearchInput) cornerMapSearchInput.value = '';
     if (cornerSortOrderInput) cornerSortOrderInput.value = String((dataService.getCorners()?.length || 0) + 1);
     if (cornerKitchenEnabledToggle) cornerKitchenEnabledToggle.checked = true;
+    if (cornerPrepMinInput) cornerPrepMinInput.value = '';
+    if (cornerPrepMaxInput) cornerPrepMaxInput.value = '';
     if (cornerPersonalOffersToggle) cornerPersonalOffersToggle.checked = true;
     if (cornerPinInput) cornerPinInput.value = '';
     if (cornerSoftwareFeeInput) cornerSoftwareFeeInput.value = '0';
@@ -9083,6 +10653,10 @@ const initAdminApp = () => {
     if (cornerMapSearchInput) cornerMapSearchInput.value = '';
     if (cornerSortOrderInput) cornerSortOrderInput.value = String(corner.sortOrder ?? 1);
     if (cornerKitchenEnabledToggle) cornerKitchenEnabledToggle.checked = corner.isEnabledByKitchen !== false;
+    const hasCornerPrepMin = corner.prepMinMins !== undefined && corner.prepMinMins !== null && corner.prepMinMins !== '';
+    const hasCornerPrepMax = corner.prepMaxMins !== undefined && corner.prepMaxMins !== null && corner.prepMaxMins !== '';
+    if (cornerPrepMinInput) cornerPrepMinInput.value = hasCornerPrepMin ? String(corner.prepMinMins) : '';
+    if (cornerPrepMaxInput) cornerPrepMaxInput.value = hasCornerPrepMax ? String(corner.prepMaxMins) : '';
     if (cornerPersonalOffersToggle) cornerPersonalOffersToggle.checked = corner.offersEnabled !== false;
     if (cornerPinInput) cornerPinInput.value = '';
     if (cornerSoftwareFeeInput) cornerSoftwareFeeInput.value = String(corner.defaultSoftwareFee ?? 0);
@@ -9106,6 +10680,265 @@ const initAdminApp = () => {
     backNav.pushStep('modal-corner', closeCornerModal);
     syncCornerFormTypeUI();
     initCornerMapPicker(corner.lat ?? RESTAURANT_COORDINATES.lat, corner.lng ?? RESTAURANT_COORDINATES.lng);
+  }
+
+  function getCornerMenuCounts(cornerId) {
+    const cid = String(cornerId || '').trim().toLowerCase();
+    const categories = typeof dataService.getCategories === 'function' ? (dataService.getCategories() || []) : [];
+    const dishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+    const cornerCats = categories.filter(c => String(c?.cornerId || c?.corner_id || '').trim().toLowerCase() === cid);
+    const cornerCatKeys = new Set();
+    cornerCats.forEach(c => {
+      if (c?.id) cornerCatKeys.add(String(c.id).trim().toLowerCase());
+      if (c?.slug) cornerCatKeys.add(String(c.slug).trim().toLowerCase());
+    });
+    const cornerDishes = dishes.filter(d => {
+      if (!d) return false;
+      const dCid = String(d.cornerId || d.corner_id || '').trim().toLowerCase();
+      if (dCid) return dCid === cid;
+      const dCat = String(d.category || '').trim().toLowerCase();
+      return Boolean(dCat && cornerCatKeys.has(dCat));
+    });
+    return { categories: cornerCats, dishes: cornerDishes };
+  }
+
+  function closeCornerMenuDetailInternal() {
+    currentOpenedCornerMenuId = null;
+    currentCornerCatFilter = 'all';
+    cornerDishSearchQuery = '';
+    reorderModeState.cornerDishes = false;
+    syncReorderToggleUI('cornerDishes', btnReorderCornerDishesToggle, cornerDishesGrid, false);
+    if (cornerDishSearchInput) cornerDishSearchInput.value = '';
+    if (btnClearCornerDishSearch) btnClearCornerDishSearch.style.display = 'none';
+    if (cornerMenuPanel) cornerMenuPanel.style.display = 'none';
+    if (cornersOverviewPanel) cornersOverviewPanel.style.display = 'block';
+    renderCorners();
+  }
+
+  function closeCornerMenuDetail() {
+    closeCornerMenuDetailInternal();
+    backNav.removeStep('corner-menu-detail');
+  }
+
+  if (btnReorderCornerDishesToggle) {
+    btnReorderCornerDishesToggle.addEventListener('click', () => {
+      reorderModeState.cornerDishes = !reorderModeState.cornerDishes;
+      syncReorderToggleUI('cornerDishes', btnReorderCornerDishesToggle, cornerDishesGrid, !cornerDishSearchQuery);
+      if (reorderModeState.cornerDishes) {
+        showToast('↕️ Drag any corner dish card and drop it at the # you want. Tap Done when finished.', 'info');
+      }
+    });
+  }
+
+  function renderCornerMenuPanel() {
+    if (!currentOpenedCornerMenuId) return;
+    if (activeReorderDrag && activeReorderDrag.gridEl === cornerDishesGrid) {
+      pendingDeferredMenuRender = true;
+      return;
+    }
+    const corner = typeof dataService.getCornerById === 'function'
+      ? dataService.getCornerById(currentOpenedCornerMenuId)
+      : null;
+    if (!corner) {
+      closeCornerMenuDetail();
+      return;
+    }
+
+    const isPersonal = corner.cornerType === 'personal';
+    const cornerImg = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(corner.image || '', '/savera-logo.png')
+      : (corner.image || '/savera-logo.png');
+
+    if (cornerMenuAvatar) cornerMenuAvatar.src = cornerImg;
+    if (cornerMenuTitle) cornerMenuTitle.textContent = `${corner.name} — Menu`;
+    if (cornerMenuTypeBadge) {
+      cornerMenuTypeBadge.className = `corner-type-pill-badge ${isPersonal ? 'type-personal' : 'type-outside'}`;
+      cornerMenuTypeBadge.textContent = isPersonal ? '❄️ Personal / Inside Counter' : '🏪 Outside Corner Shop';
+    }
+    if (cornerMenuHint) {
+      cornerMenuHint.textContent = isPersonal
+        ? 'Inside Counter items go straight to Savera Main Kitchen queue with Main Menu pricing.'
+        : 'Outside Corner items use Main Price (shown to Corner & payout) + Commission (added for Customers).';
+    }
+
+    const { categories: cornerCats, dishes: cornerDishes } = getCornerMenuCounts(corner.id);
+    if (cornerMenuDishCount) {
+      cornerMenuDishCount.textContent = `${cornerDishes.length} Dish${cornerDishes.length === 1 ? '' : 'es'}`;
+    }
+    if (cornerMenuCatCount) {
+      cornerMenuCatCount.textContent = String(cornerCats.length);
+    }
+
+    if (
+      currentCornerCatFilter !== 'all' &&
+      !cornerCats.some(c => c.slug === currentCornerCatFilter || c.id === currentCornerCatFilter)
+    ) {
+      currentCornerCatFilter = 'all';
+    }
+
+    if (cornerMenuCategoriesList) {
+      const allPillHtml = `
+        <div class="corner-cat-pill-wrap ${currentCornerCatFilter === 'all' ? 'active' : ''}">
+          <button type="button" class="corner-cat-pill-btn js-corner-cat-filter" data-cat="all">
+            🍽️ All (${cornerDishes.length})
+          </button>
+        </div>`;
+      const catPillsHtml = cornerCats.map(cat => {
+        const slug = cat.slug || cat.id;
+        const count = cornerDishes.filter(d => d.category === slug || d.category === cat.id).length;
+        const isActive = currentCornerCatFilter === slug || currentCornerCatFilter === cat.id;
+        return `
+          <div class="corner-cat-pill-wrap ${isActive ? 'active' : ''}">
+            <button type="button" class="corner-cat-pill-btn js-corner-cat-filter" data-cat="${escapeHtml(slug)}">
+              ${escapeHtml(cat.emoji || '🍽️')} ${escapeHtml(cat.name)} (${count})
+            </button>
+            <button type="button" class="corner-cat-pill-icon js-corner-edit-cat" data-id="${escapeHtml(cat.id)}" title="Edit category">
+              <i class="fa-solid fa-pen"></i>
+            </button>
+            <button type="button" class="corner-cat-pill-icon is-danger js-corner-delete-cat" data-id="${escapeHtml(cat.id)}" title="Delete category">
+              <i class="fa-solid fa-trash"></i>
+            </button>
+          </div>`;
+      }).join('');
+      cornerMenuCategoriesList.innerHTML = allPillHtml + catPillsHtml;
+
+      cornerMenuCategoriesList.querySelectorAll('.js-corner-cat-filter').forEach(btn => {
+        btn.addEventListener('click', () => {
+          currentCornerCatFilter = btn.getAttribute('data-cat') || 'all';
+          renderCornerMenuPanel();
+        });
+      });
+      cornerMenuCategoriesList.querySelectorAll('.js-corner-edit-cat').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openEditCategoryModal(btn.getAttribute('data-id'));
+        });
+      });
+      cornerMenuCategoriesList.querySelectorAll('.js-corner-delete-cat').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await deleteCategoryPrompt(btn.getAttribute('data-id'));
+          renderCornerMenuPanel();
+        });
+      });
+    }
+
+    let filteredDishes = cornerDishes;
+    if (currentCornerCatFilter !== 'all') {
+      const catObj = cornerCats.find(c => c.slug === currentCornerCatFilter || c.id === currentCornerCatFilter);
+      filteredDishes = filteredDishes.filter(d =>
+        d.category === currentCornerCatFilter || (catObj && (d.category === catObj.slug || d.category === catObj.id))
+      );
+    }
+    if (cornerDishSearchQuery) {
+      const tokens = cornerDishSearchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+      filteredDishes = filteredDishes.filter(d => {
+        const comboStr = Array.isArray(d.comboItems) ? d.comboItems.join(' ') : '';
+        const fullText = `${d.name || ''} ${d.desc || ''} ${comboStr} ${d.badge || ''} ${d.diet || ''}`.toLowerCase();
+        return tokens.every(token => fullText.includes(token));
+      });
+    }
+
+    if (!cornerDishesGrid) return;
+    if (filteredDishes.length === 0) {
+      cornerDishesGrid.innerHTML = '';
+      syncReorderToggleUI('cornerDishes', btnReorderCornerDishesToggle, cornerDishesGrid, false);
+      attachGridDragReorder(cornerDishesGrid, { enabled: false, modeKey: 'cornerDishes' });
+      if (cornerDishesEmptyState) {
+        cornerDishesEmptyState.style.display = 'block';
+        if (cornerDishesEmptyTitle) {
+          cornerDishesEmptyTitle.textContent = cornerDishSearchQuery
+            ? `No dishes matching "${cornerDishSearchQuery}" in ${corner.name}`
+            : `No menu items added to "${corner.name}" yet`;
+        }
+        if (cornerDishesEmptyDesc) {
+          cornerDishesEmptyDesc.textContent = isPersonal
+            ? `Add dishes for ${corner.name} to make them available on your menu.`
+            : `Add your first dish for ${corner.name} with Main Price (shown to Corner) and Commission (added for Customers).`;
+        }
+      }
+      return;
+    }
+
+    if (cornerDishesEmptyState) cornerDishesEmptyState.style.display = 'none';
+    const showCornerHandles = !cornerDishSearchQuery;
+    const canReorderCorner = showCornerHandles && filteredDishes.length > 1;
+    cornerDishesGrid.innerHTML = filteredDishes
+      .map((dish, idx) => buildAdminDishCardHtml(dish, {
+        showCategoryChip: true,
+        reorderPos: showCornerHandles ? (idx + 1) : 0,
+        reorderEnabled: showCornerHandles
+      }))
+      .join('');
+    bindAdminDishGridEvents(cornerDishesGrid, { verboseStockToast: true, modeKey: 'cornerDishes' });
+    syncReorderToggleUI('cornerDishes', btnReorderCornerDishesToggle, cornerDishesGrid, canReorderCorner);
+    attachGridDragReorder(cornerDishesGrid, {
+      enabled: canReorderCorner,
+      modeKey: 'cornerDishes',
+      onCommitOrder: commitDishReorder
+    });
+  }
+
+  function openCornerMenuDetail(cornerId) {
+    const cid = String(cornerId || '').trim().toLowerCase();
+    const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+    if (!corner) return;
+    currentOpenedCornerMenuId = corner.id;
+    currentCornerCatFilter = 'all';
+    cornerDishSearchQuery = '';
+    if (cornerDishSearchInput) cornerDishSearchInput.value = '';
+    if (btnClearCornerDishSearch) btnClearCornerDishSearch.style.display = 'none';
+
+    if (cornersOverviewPanel) cornersOverviewPanel.style.display = 'none';
+    if (cornerMenuPanel) {
+      cornerMenuPanel.style.display = 'block';
+      cornerMenuPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    renderCornerMenuPanel();
+    backNav.pushStep('corner-menu-detail', () => closeCornerMenuDetailInternal());
+  }
+
+  if (btnBackToCorners) {
+    btnBackToCorners.addEventListener('click', closeCornerMenuDetail);
+  }
+  if (btnCornerAddCat) {
+    btnCornerAddCat.addEventListener('click', () => {
+      openAddCategoryModal(currentOpenedCornerMenuId || '');
+    });
+  }
+  if (btnCornerAddCombo) {
+    btnCornerAddCombo.addEventListener('click', () => {
+      openAddComboModal({ cornerId: currentOpenedCornerMenuId || '' });
+    });
+  }
+  if (btnCornerAddDish) {
+    btnCornerAddDish.addEventListener('click', () => {
+      const catFilter = currentCornerCatFilter !== 'all' ? currentCornerCatFilter : '';
+      openAddDishModal(catFilter, { cornerId: currentOpenedCornerMenuId || '' });
+    });
+  }
+  if (btnCornerEmptyAddDish) {
+    btnCornerEmptyAddDish.addEventListener('click', () => {
+      const catFilter = currentCornerCatFilter !== 'all' ? currentCornerCatFilter : '';
+      openAddDishModal(catFilter, { cornerId: currentOpenedCornerMenuId || '' });
+    });
+  }
+  if (cornerDishSearchInput) {
+    cornerDishSearchInput.addEventListener('input', (e) => {
+      cornerDishSearchQuery = e.target.value.toLowerCase().trim();
+      if (btnClearCornerDishSearch) {
+        btnClearCornerDishSearch.style.display = cornerDishSearchQuery.length > 0 ? 'block' : 'none';
+      }
+      renderCornerMenuPanel();
+    });
+  }
+  if (btnClearCornerDishSearch) {
+    btnClearCornerDishSearch.addEventListener('click', () => {
+      if (cornerDishSearchInput) cornerDishSearchInput.value = '';
+      cornerDishSearchQuery = '';
+      btnClearCornerDishSearch.style.display = 'none';
+      renderCornerMenuPanel();
+    });
   }
 
   function renderCorners() {
@@ -9133,6 +10966,16 @@ const initAdminApp = () => {
       const isPersonal = c.cornerType === 'personal';
       const isKitchenOn = c.isEnabledByKitchen !== false;
       const isShopOpen = c.isOpenByCorner !== false;
+      const menuCounts = getCornerMenuCounts(c.id);
+      const dishTotal = menuCounts.dishes.length;
+      const catTotal = menuCounts.categories.length;
+      const cPrep = typeof dataService.resolveCornerPrepTimeRange === 'function'
+        ? dataService.resolveCornerPrepTimeRange(c, null)
+        : null;
+      const prepChipHtml = cPrep
+        ? `<span class="corner-chip">${cPrep.minMins === 0 && cPrep.maxMins === 0 ? '⚡ Instant' : `⏱️ ${escapeHtml(cPrep.shortLabel)} prep`}</span>`
+        : `<span class="corner-chip" style="opacity:0.8;">⏱️ Main Hours Prep</span>`;
+      const menuCountChip = `<span class="corner-chip">🍽️ ${dishTotal} Dish${dishTotal === 1 ? '' : 'es'} &bull; ${catTotal} Cat${catTotal === 1 ? '' : 's'}</span>${prepChipHtml}`;
       const distKm = !isPersonal && c.lat !== null && c.lng !== null
         ? computeRoadDistanceKm(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, c.lat, c.lng)
         : null;
@@ -9174,6 +11017,7 @@ const initAdminApp = () => {
                 ${isShopOpen ? '🟢 Corner Shop Open' : '🟡 Self-Closed by Corner'}
               </span>
             ` : ''}
+            ${menuCountChip}
             ${distChip}
             ${delivChip}
             ${couponChip}
@@ -9190,9 +11034,12 @@ const initAdminApp = () => {
             </label>
           </div>
 
-          <div class="corner-card-actions">
-            <button type="button" class="btn btn-secondary btn-edit-corner" data-id="${escapeHtml(c.id)}" style="flex:1;">
-              <i class="fa-solid fa-pen-to-square"></i> Edit / Map / Offers
+          <div class="corner-card-actions" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-brand-primary btn-manage-corner-menu" data-id="${escapeHtml(c.id)}" style="flex:1; min-width:130px;">
+              <i class="fa-solid fa-utensils"></i> Menu (${dishTotal})
+            </button>
+            <button type="button" class="btn btn-secondary btn-edit-corner" data-id="${escapeHtml(c.id)}" style="flex:1; min-width:130px;">
+              <i class="fa-solid fa-pen-to-square"></i> Settings / Map
             </button>
             <button type="button" class="btn btn-modal-cancel btn-delete-corner" data-id="${escapeHtml(c.id)}" title="Delete Corner">
               <i class="fa-solid fa-trash"></i>
@@ -9202,6 +11049,9 @@ const initAdminApp = () => {
       `;
     }).join('');
 
+    adminCornersGrid.querySelectorAll('.btn-manage-corner-menu').forEach(btn => {
+      btn.addEventListener('click', () => openCornerMenuDetail(btn.getAttribute('data-id')));
+    });
     adminCornersGrid.querySelectorAll('.btn-edit-corner').forEach(btn => {
       btn.addEventListener('click', () => openEditCornerModal(btn.getAttribute('data-id')));
     });
@@ -9329,6 +11179,14 @@ const initAdminApp = () => {
         sort_order: cornerSortOrderInput ? (parseInt(cornerSortOrderInput.value, 10) || 1) : 1,
         corner_type: isPersonal ? 'personal' : 'outside',
         is_enabled_by_kitchen: cornerKitchenEnabledToggle ? cornerKitchenEnabledToggle.checked : true,
+        prep_min_mins: dataService.resolveCornerPrepTimeRange({
+          prepMinMins: cornerPrepMinInput?.value?.trim(),
+          prepMaxMins: cornerPrepMaxInput?.value?.trim()
+        }, null)?.minMins ?? null,
+        prep_max_mins: dataService.resolveCornerPrepTimeRange({
+          prepMinMins: cornerPrepMinInput?.value?.trim(),
+          prepMaxMins: cornerPrepMaxInput?.value?.trim()
+        }, null)?.maxMins ?? null,
         offers_enabled: isPersonal ? (cornerPersonalOffersToggle ? cornerPersonalOffersToggle.checked : true) : Boolean(cornerPromoAllowed?.checked || cornerDynamicEnabled?.checked),
         ...(!isPersonal ? {
           ...(rawPin ? { pin: rawPin } : {}),
@@ -9360,6 +11218,8 @@ const initAdminApp = () => {
         pendingCornerUploadedR2Key = '';
         closeCornerModal(true);
         renderCorners();
+        renderCategories();
+        if (currentOpenedCornerMenuId) renderCornerMenuPanel();
         showToast(`✅ Corner "${name}" saved successfully!`, 'success');
       } catch (err) {
         showToast(`⚠️ Error saving corner: ${err?.message || err}`, 'error');
@@ -9369,6 +11229,43 @@ const initAdminApp = () => {
       }
     });
   }
+
+  // ========================================================
+  // INITIALIZATION & TAB RESTORATION
+  // ========================================================
+  renderCategories();
+  renderDishes();
+  renderOrders();
+  renderHoursAndRush();
+  renderOffers();
+  renderDeliveryOptions();
+  updateOrderBadges();
+  let overdueCheckInterval = null;
+  function startOverdueChecker() {
+    if (!overdueCheckInterval && !document.hidden) {
+      overdueCheckInterval = setInterval(checkOverduePendingOrders, 10000);
+    }
+  }
+  function stopOverdueChecker() {
+    if (overdueCheckInterval) {
+      clearInterval(overdueCheckInterval);
+      overdueCheckInterval = null;
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopOverdueChecker();
+    } else {
+      syncNativeAcknowledgedKitchenAlarms();
+      checkOverduePendingOrders();
+      startOverdueChecker();
+    }
+  });
+  window.addEventListener('focus', () => {
+    syncNativeAcknowledgedKitchenAlarms();
+  });
+  checkOverduePendingOrders();
+  startOverdueChecker();
 
   const initialHash = window.location.hash.toLowerCase();
   if (initialHash === '#hours' || initialHash === '#rush') {
@@ -9422,6 +11319,14 @@ const initAdminApp = () => {
   backNav.registerFallbackChecker({
     isOpen: () => modalCategoryBackdrop && modalCategoryBackdrop.classList.contains('open'),
     close: () => closeCategoryModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalCodBlockBackdrop && modalCodBlockBackdrop.classList.contains('open'),
+    close: () => closeCodBlockModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalReturnKitchenBackdrop && modalReturnKitchenBackdrop.classList.contains('open'),
+    close: () => closeReturnKitchenModal()
   });
   backNav.registerFallbackChecker({
     isOpen: () => modalCancelOrderBackdrop && modalCancelOrderBackdrop.classList.contains('open'),

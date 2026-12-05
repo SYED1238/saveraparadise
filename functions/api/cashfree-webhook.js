@@ -109,7 +109,8 @@ export async function onRequest(context) {
           cfPaymentId,
           paymentAmount,
           cleanOrderId,
-          env
+          env,
+          context
         });
 
         if (recorded?.idempotent) {

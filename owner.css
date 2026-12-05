@@ -7960,4 +7960,168 @@ body.owner-body .owner-footer {
   font-weight: 700;
 }
 
+/* ================================================================
+   OWNER PORTAL: COD BLOCKING & RETURN TO KITCHEN CONTROLS
+================================================================ */
+.owner-cod-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: rgba(220, 38, 38, 0.12);
+  color: #B91C1C;
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  white-space: nowrap;
+}
+
+.btn-owner-cod-block {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid rgba(220, 38, 38, 0.3);
+  background: #FEF2F2;
+  color: #B91C1C;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  white-space: nowrap;
+}
+
+.btn-owner-cod-block:hover {
+  background: #FEE2E2;
+  border-color: rgba(220, 38, 38, 0.55);
+}
+
+.btn-owner-cod-block.is-blocked {
+  background: #ECFDF5;
+  border-color: rgba(5, 150, 105, 0.35);
+  color: #047857;
+}
+
+.btn-owner-cod-block.is-blocked:hover {
+  background: #D1FAE5;
+}
+
+.btn-owner-return-kitchen {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid rgba(217, 119, 6, 0.38);
+  background: linear-gradient(135deg, #FEF3C7 0%, #FDE68A 100%);
+  color: #92400E;
+  white-space: nowrap;
+}
+
+.btn-owner-return-kitchen:hover {
+  background: linear-gradient(135deg, #FDE68A 0%, #FCD34D 100%);
+}
+
+.owner-cod-blocked-panel {
+  background: #FFFFFF;
+  border: 1.5px solid #FECACA;
+  border-radius: 16px;
+  padding: 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 4px 14px rgba(185, 28, 28, 0.06);
+}
+
+.owner-cod-blocked-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.owner-cod-manual-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.owner-cod-manual-form input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid #CBD5E1;
+  font-size: 0.85rem;
+}
+
+.owner-cod-blocked-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.owner-cod-blocked-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+}
+
+.owner-return-reason-pills,
+.owner-cod-block-reason-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.owner-return-reason-pill,
+.owner-cod-block-reason-pill {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid #E2E8F0;
+  background: #F8FAFC;
+  color: #1E293B;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.owner-return-reason-pill.active {
+  background: #FEF3C7;
+  border-color: #D97706;
+  color: #92400E;
+}
+
+.owner-cod-block-reason-pill.active {
+  background: #FEE2E2;
+  border-color: #DC2626;
+  color: #991B1B;
+}
+
+.owner-return-block-cod-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  margin-top: 12px;
+  color: #7F1D1D;
+  font-size: 0.83rem;
+  cursor: pointer;
+}
+
+
 

@@ -326,7 +326,10 @@ function r2DevMiddlewarePlugin() {
           const searchParams = new URL(req.url, 'http://localhost').searchParams;
           const key = searchParams.get('key');
           const cleanKey = key ? key.replace(/^\/+/, '') : '';
-          if (!cleanKey || (!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/') && !cleanKey.startsWith('profile/') && !cleanKey.startsWith('homepage/')) || cleanKey.includes('..') || !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)) {
+          const ALLOWED_EXPLICIT_IMAGE_KEYS = new Set(['34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp']);
+          const isAllowedFolder = cleanKey.startsWith('dishes/') || cleanKey.startsWith('categories/') || cleanKey.startsWith('corners/') || cleanKey.startsWith('profile/') || cleanKey.startsWith('homepage/');
+          const isAllowedExplicit = ALLOWED_EXPLICIT_IMAGE_KEYS.has(cleanKey);
+          if (!cleanKey || (!isAllowedFolder && !isAllowedExplicit) || cleanKey.includes('..') || !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)) {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');
             return res.end(JSON.stringify({ error: 'Invalid or missing image key' }));
@@ -888,7 +891,8 @@ function r2DevMiddlewarePlugin() {
           '/api/cashfree-create-order': './api/cashfree-create-order.js',
           '/api/cashfree-payout': './api/cashfree-payout.js',
           '/api/admin-store': './api/admin-store.js',
-          '/api/order-action': './api/order-action.js'
+          '/api/order-action': './api/order-action.js',
+          '/api/customer-email': './api/customer-email.js'
         };
 
         if (devServerlessRoutes[url]) {

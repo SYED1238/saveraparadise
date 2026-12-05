@@ -4,7 +4,7 @@
 import './performanceGovernor.js';
 import './performanceTier.css';
 import confetti from 'canvas-confetti';
-import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText, computeEstimatedDeliveryEta, computeBagPrepTimeRange, resolveCornerPrepTimeRange } from './dataService.js';
 import { supabase } from './supabaseClient.js';
 import {
   playNotificationSound,
@@ -428,6 +428,47 @@ function initStorefrontApp() {
   const offersModalCodeBtn = document.getElementById('offers-modal-code-btn');
   const mobileNavOffers = document.getElementById('mobile-nav-offers');
 
+  // Storefront Corners Explorer Modal (Live Track Style Dialog)
+  const cornersModalBackdrop = document.getElementById('corners-modal-backdrop');
+  const cornersModalClose = document.getElementById('corners-modal-close');
+  const cornersModalScrollBody = document.getElementById('corners-modal-scroll-body');
+  const cornersModalDirectory = document.getElementById('corners-modal-directory');
+  const cornersModalList = document.getElementById('corners-modal-list');
+  const cornersModalEmpty = document.getElementById('corners-modal-empty');
+  const cornersModalDetail = document.getElementById('corners-modal-detail');
+  const cornersModalCartBar = document.getElementById('corners-modal-cart-bar');
+  const btnCornersViewCart = document.getElementById('btn-corners-view-cart');
+  const btnCornersBrowseMain = document.getElementById('btn-corners-browse-main');
+  let activeCornerModalId = null;
+  let activeCornerModalCategory = 'all';
+
+  // Dedicated Full-Screen Corner Storefront Page
+  const cornerPageView = document.getElementById('corner-page-view');
+  const cornerPageTopbarAvatar = document.getElementById('corner-page-topbar-avatar');
+  const cornerPageTopbarName = document.getElementById('corner-page-topbar-name');
+  const cornerPageTopbarSub = document.getElementById('corner-page-topbar-sub');
+  const btnCornerPageBack = document.getElementById('btn-corner-page-back');
+  const btnCornerPageSwitch = document.getElementById('btn-corner-page-switch');
+  const btnCornerPageCart = document.getElementById('btn-corner-page-cart');
+  const cornerPageTopbarCartCount = document.getElementById('corner-page-topbar-cart-count');
+  const cornerPageScroll = document.getElementById('corner-page-scroll');
+  const cornerPageHero = document.getElementById('corner-page-hero');
+  const cornerPageSearchInput = document.getElementById('corner-page-search-input');
+  const btnCornerPageClearSearch = document.getElementById('btn-corner-page-clear-search');
+  const cornerPageCats = document.getElementById('corner-page-cats');
+  const cornerPageGrid = document.getElementById('corner-page-grid');
+  const cornerPageEmpty = document.getElementById('corner-page-empty');
+  const cornerPageEmptyTitle = document.getElementById('corner-page-empty-title');
+  const cornerPageEmptySub = document.getElementById('corner-page-empty-sub');
+  const cornerPageCartBar = document.getElementById('corner-page-cart-bar');
+  const cornerPageCartCount = document.getElementById('corner-page-cart-count');
+  const cornerPageCartTotal = document.getElementById('corner-page-cart-total');
+  const btnCornerPageViewCart = document.getElementById('btn-corner-page-view-cart');
+  let activeCornerPageId = null;
+  let activeCornerPageCategory = 'all';
+  let activeCornerPageSearch = '';
+  let cornerPageOpenedFromDirectory = false;
+
   // ==========================================
   // HIGH-PERFORMANCE THROTTLED SCROLL & NAVBAR
   // ==========================================
@@ -789,6 +830,13 @@ function initStorefrontApp() {
           ? `₹${Math.round(Number(selectedCorner.cornerOnlyDeliveryFee) || 0)} Delivery`
           : 'Standard Delivery'))
       : 'Main Kitchen Menu';
+    const cornerPrep = resolveCornerPrepTimeRange(
+      selectedCorner,
+      typeof dataService.getKitchenPrepTimeRange === 'function' ? dataService.getKitchenPrepTimeRange() : null
+    );
+    const prepBadge = cornerPrep
+      ? `<span class="active-corner-meta-chip">${cornerPrep.minMins === 0 && cornerPrep.maxMins === 0 ? '⚡ Instant' : `⏱️ ${escapeHtml(cornerPrep.shortLabel)} prep`}</span>`
+      : '';
     const promoBadge = (selectedCorner.promoAllowed && selectedCorner.promoCode)
       ? `<span class="active-corner-meta-chip is-promo">Promo: ${escapeHtml(selectedCorner.promoCode)}</span>`
       : '';
@@ -805,6 +853,7 @@ function initStorefrontApp() {
           <div class="active-corner-meta-row">
             <span class="active-corner-meta-chip">${escapeHtml(distText)}</span>
             <span class="active-corner-meta-chip">${escapeHtml(delivText)}</span>
+            ${prepBadge}
             ${promoBadge}
           </div>
         </div>
@@ -820,6 +869,9 @@ function initStorefrontApp() {
         syncCornerNavigationVisibility();
         const resolvedCat = syncStorefrontCategories();
         filterDishes(resolvedCat || 'all');
+        if (typeof updateHeroDeliveryDistanceBadge === 'function') {
+          try { updateHeroDeliveryDistanceBadge(); } catch {}
+        }
       });
     }
   }
@@ -834,7 +886,7 @@ function initStorefrontApp() {
       : [];
 
     if (STOREFRONT_CORNERS_PARKED || !isAnyEnabled || enabledCorners.length === 0) {
-      if (capsuleBtn) capsuleBtn.style.display = 'none';
+      if (capsuleBtn) capsuleBtn.style.display = '';
       if (drawerBtn) drawerBtn.style.display = 'none';
       if (bar) {
         bar.style.display = 'none';
@@ -919,6 +971,9 @@ function initStorefrontApp() {
           syncCornerNavigationVisibility();
           const resolvedFilter = syncStorefrontCategories();
           filterDishes(resolvedFilter || 'all');
+          if (typeof updateHeroDeliveryDistanceBadge === 'function') {
+            try { updateHeroDeliveryDistanceBadge(); } catch {}
+          }
           try { btn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' }); } catch {}
         });
       });
@@ -1015,6 +1070,24 @@ function initStorefrontApp() {
     });
   }
 
+  function isRoundPhotoCategoryUrl(url) {
+    const raw = String(url || '').trim();
+    if (!raw) return false;
+    if (/^data:image\/(png|webp|gif|svg\+xml)/i.test(raw)) return false;
+    if (/^data:image\/jpe?g/i.test(raw)) return true;
+    let target = raw;
+    if (raw.includes('key=')) {
+      try {
+        target = decodeURIComponent(raw.split('key=')[1].split('&')[0]);
+      } catch {
+        target = raw;
+      }
+    } else {
+      target = raw.split('?')[0].split('#')[0];
+    }
+    return !/\.(png|webp|gif|svg)$/i.test(target.trim());
+  }
+
   function syncStorefrontCategories() {
     if (!pillsWrap) return;
     const categories = dataService.getCategories();
@@ -1026,11 +1099,12 @@ function initStorefrontApp() {
     const allImg = (typeof dataService.getAllCategoryImage === 'function')
       ? dataService.getAllCategoryImage()
       : '/api/r2-image?key=categories%2Fcategory_1792937665372_e003a872-4cf0-4cde-8519-8970b8b3f8dd-removebg-preview.png';
+    const allRoundClass = isRoundPhotoCategoryUrl(allImg) ? ' is-round-photo' : '';
 
     let html = `
       <button class="category-pill cuisine-circle-item ${activeFilter === 'all' ? 'active' : ''}" data-filter="all" title="View All Dishes">
         <div class="cuisine-circle-wrap">
-          <img src="${escapeHtml(allImg)}" alt="All" class="cuisine-circle-img cuisine-circle-all-img" loading="lazy" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+          <img src="${escapeHtml(allImg)}" alt="All" class="cuisine-circle-img cuisine-circle-all-img${allRoundClass}" loading="lazy" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
           <span class="cuisine-circle-fallback" style="display:none;">🍽️</span>
           <span class="cuisine-check-badge"><i class="fa-solid fa-check"></i></span>
         </div>
@@ -1081,12 +1155,13 @@ function initStorefrontApp() {
           : rawImg);
       const emoji = cat.emoji || '🍽️';
       const safeName = escapeHtml(cat.name);
+      const roundClass = isRoundPhotoCategoryUrl(imgUrl) ? ' is-round-photo' : '';
 
       html += `
         <button class="category-pill cuisine-circle-item ${isActive ? 'active' : ''}" data-filter="${escapeHtml(slug)}" title="${safeName}">
           <div class="cuisine-circle-wrap">
             ${imgUrl ? `
-              <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="cuisine-circle-img" loading="lazy" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+              <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="cuisine-circle-img${roundClass}" loading="lazy" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
               <span class="cuisine-circle-fallback" style="display:none;">${escapeHtml(emoji)}</span>
             ` : `
               <span class="cuisine-circle-fallback">${escapeHtml(emoji)}</span>
@@ -1254,21 +1329,56 @@ function initStorefrontApp() {
   syncCornerNavigationVisibility();
   syncStorefrontCategories();
   if (typeof dataService.on === 'function') {
-    dataService.on('categories', syncStorefrontCategories);
-    dataService.on('settings', syncCornerNavigationVisibility);
+    dataService.on('categories', () => {
+      syncStorefrontCategories();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
+    });
+    dataService.on('settings', () => {
+      syncCornerNavigationVisibility();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
+    });
     dataService.on('corners', () => {
       syncCornerNavigationVisibility();
       const resolvedCat = syncStorefrontCategories();
       syncStorefrontCardsWithDataService();
       filterDishes(resolvedCat || 'all');
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
     });
   }
-  if (!STOREFRONT_CORNERS_PARKED && typeof dataService.fetchPublicCorners === 'function') {
+  if (typeof dataService.fetchPublicCorners === 'function') {
     dataService.fetchPublicCorners().then(() => {
       syncCornerNavigationVisibility();
-      const resolvedCat = syncStorefrontCategories();
-      syncStorefrontCardsWithDataService();
-      filterDishes(resolvedCat || 'all');
+      if (!STOREFRONT_CORNERS_PARKED) {
+        const resolvedCat = syncStorefrontCategories();
+        syncStorefrontCardsWithDataService();
+        filterDishes(resolvedCat || 'all');
+      } else {
+        if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+          renderCornersModal();
+        }
+        if (cornerPageView && cornerPageView.classList.contains('open')) {
+          renderCornerPage();
+        }
+      }
+      const deepCornerId = typeof getCornerIdFromHash === 'function' ? getCornerIdFromHash() : '';
+      if (deepCornerId && !(cornerPageView && cornerPageView.classList.contains('open')) && typeof openCornerPage === 'function') {
+        openCornerPage(deepCornerId, { fromDirectory: false, skipHashUpdate: true });
+      }
     }).catch(() => {});
   }
   document.addEventListener('DOMContentLoaded', () => {
@@ -1327,6 +1437,7 @@ function initStorefrontApp() {
       const allImg = (typeof dataService.getAllCategoryImage === 'function')
         ? dataService.getAllCategoryImage()
         : '/api/r2-image?key=categories%2Fcategory_1792937665372_e003a872-4cf0-4cde-8519-8970b8b3f8dd-removebg-preview.png';
+      const allViewRoundClass = isRoundPhotoCategoryUrl(allImg) ? ' is-round-photo' : '';
 
       let itemsHtml = `
         <div class="cat-viewall-item ${currentFilter === 'all' ? 'active' : ''}" data-filter="all" role="button" tabindex="0">
@@ -1339,7 +1450,7 @@ function initStorefrontApp() {
           </div>
           <div class="cat-viewall-img-pod">
             <div class="cat-viewall-img-glow"></div>
-            <img src="${escapeHtml(allImg)}" alt="All Cuisines" class="cat-viewall-img" loading="eager" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+            <img src="${escapeHtml(allImg)}" alt="All Cuisines" class="cat-viewall-img${allViewRoundClass}" loading="eager" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
             <span class="cat-viewall-fallback" style="display:none;">🍽️</span>
           </div>
         </div>
@@ -1362,11 +1473,12 @@ function initStorefrontApp() {
         const rawImg = (cat.image || '').trim();
         const imgUrl = (typeof dataService.sanitizeCategoryImageUrl === 'function')
           ? dataService.sanitizeCategoryImageUrl(rawImg)
-          : ((rawImg.startsWith('categories/') || rawImg.startsWith('dishes/'))
+          : ((rawImg.startsWith('categories/') || rawImg.startsWith('dishes/') || rawImg.startsWith('corners/'))
             ? `/api/r2-image?key=${encodeURIComponent(rawImg)}`
             : rawImg);
         const emoji = cat.emoji || '🍽️';
         const safeName = escapeHtml(cat.name);
+        const viewRoundClass = isRoundPhotoCategoryUrl(imgUrl) ? ' is-round-photo' : '';
 
         itemsHtml += `
           <div class="cat-viewall-item ${isActive ? 'active' : ''}" data-filter="${escapeHtml(slug)}" role="button" tabindex="0">
@@ -1380,7 +1492,7 @@ function initStorefrontApp() {
             <div class="cat-viewall-img-pod">
               <div class="cat-viewall-img-glow"></div>
               ${imgUrl ? `
-                <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="cat-viewall-img" loading="eager" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+                <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="cat-viewall-img${viewRoundClass}" loading="eager" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
                 <span class="cat-viewall-fallback" style="display:none;">${escapeHtml(emoji)}</span>
               ` : `
                 <span class="cat-viewall-fallback">${escapeHtml(emoji)}</span>
@@ -1762,7 +1874,7 @@ function initStorefrontApp() {
     if (liveDish) {
       if (liveDish.inStock === false) {
         showToast(`Sorry, "${liveDish.name || item.name}" will be back soon! ⏳`, 'info');
-        return;
+        return false;
       }
       const sched = getDishScheduleStatus(liveDish, new Date());
       if (!sched.isAvailable) {
@@ -1775,7 +1887,7 @@ function initStorefrontApp() {
         } else {
           showToast(`Sorry, "${liveDish.name}" is not currently available.`, 'info');
         }
-        return;
+        return false;
       }
     }
 
@@ -1785,7 +1897,7 @@ function initStorefrontApp() {
       const isCornerClosed = corner && (corner.isOpenByCorner === false || corner.isOpen === false);
       if (corner && (corner.isEnabledByKitchen === false || (corner.cornerType !== 'personal' && isCornerClosed))) {
         showToast(`⏳ "${corner.name || 'Corner'}" is currently closed. Please try another outlet!`, 'info');
-        return;
+        return false;
       }
     }
 
@@ -1797,7 +1909,7 @@ function initStorefrontApp() {
     if (existing) {
       if (existing.quantity >= 50) {
         showToast(`Maximum limit of 50 units reached for "${item.name}"`, 'warning');
-        return;
+        return false;
       }
       existing.quantity = Math.min(50, existing.quantity + qty);
       if (resolvedCornerId) existing.cornerId = resolvedCornerId;
@@ -1826,6 +1938,7 @@ function initStorefrontApp() {
 
     showToast(`Added ${qty > 1 ? qty + 'x ' : ''}${item.name} to basket! 🛒`, 'success');
     if (typeof prewarmTurnstile === 'function') prewarmTurnstile();
+    return true;
   }
 
   function removeFromCart(id) {
@@ -1874,6 +1987,9 @@ function initStorefrontApp() {
     } catch (e) {
       console.warn('LocalStorage error', e);
     }
+    if (typeof updateHeroDeliveryDistanceBadge === 'function') {
+      try { updateHeroDeliveryDistanceBadge(); } catch {}
+    }
   }
 
   function updateMenuCardSteppers() {
@@ -1887,7 +2003,10 @@ function initStorefrontApp() {
       }
     }
 
-    const cards = document.querySelectorAll('.recipe-card, .recent-order-card');
+    const cards = [
+      ...document.querySelectorAll('.recipe-card, .recent-order-card'),
+      ...document.querySelectorAll('.corner-recipe-card')
+    ];
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
       const addBtn = card.querySelector('.btn-add-cart');
@@ -2104,6 +2223,9 @@ function initStorefrontApp() {
 
       if (needsReEvaluation) {
         syncStorefrontCardsWithDataService();
+        if (cornerPageView && cornerPageView.classList.contains('open') && typeof renderCornerPage === 'function') {
+          renderCornerPage();
+        }
         renderCart();
       }
     }, 1000);
@@ -2213,7 +2335,14 @@ function initStorefrontApp() {
     }
 
     const subtotal = cart.reduce((acc, i) => acc + (i.price * i.quantity), 0);
-    syncRecentlyOrderedDealUI(subtotal, dataService.getSettings());
+    const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, dataService.getSettings());
+    syncRecentlyOrderedDealUI(offerBreakdown.mainDealEligibleSubtotal, dataService.getSettings());
+    if (typeof syncCornersModalCartUI === 'function') {
+      syncCornersModalCartUI();
+    }
+    if (typeof syncCornerPageCartUI === 'function') {
+      syncCornerPageCartUI();
+    }
 
     // Empty state handling
     if (cart.length === 0) {
@@ -2270,7 +2399,7 @@ function initStorefrontApp() {
 
     // Calculations & Dynamic Offer Settings
     const settings = dataService.getSettings();
-    const dealsEval = evaluateUnlockedDeals(subtotal, settings);
+    const dealsEval = offerBreakdown.mainDealsEval;
     const isUnlockedDealsEnabled = Boolean(settings.unlockedDealsEnabled);
     const unlockedMinOrder = dealsEval.minSpend;
     const unlockedDiscountPct = dealsEval.discountPct;
@@ -2303,8 +2432,9 @@ function initStorefrontApp() {
       }
       const safePrice = Math.round((parseFloat(item.price) || 0) * (parseInt(item.quantity) || 1));
       let priceHTML = `₹${safePrice}`;
-      if (isDealsUnlocked && unlockedDiscountPct > 0) {
-        const dealPrice = Math.max(1, Math.round(safePrice * (1 - unlockedDiscountPct / 100)));
+      const itemDealState = getDishDealVisualState(item, offerBreakdown, settings);
+      if (itemDealState.showDeal && itemDealState.isUnlocked && itemDealState.discountPct > 0) {
+        const dealPrice = Math.max(1, Math.round(safePrice * (1 - itemDealState.discountPct / 100)));
         priceHTML = `<span class="cart-item-deal-price">₹${dealPrice}</span><span class="cart-item-strike-price">₹${safePrice}</span>`;
       }
 
@@ -2362,11 +2492,38 @@ function initStorefrontApp() {
       cartItemsList.appendChild(el);
     });
 
-    // Dynamic Offer Sync
+    // Dynamic Offer Sync (strictly separate Main Kitchen & Corner offer bases)
     const activeCode = (settings.offerCode || 'SAVERA20').trim().toUpperCase();
-    const promoResult = appliedPromo ? evaluatePromoCode(appliedPromo, subtotal, settings) : null;
-    const isPromoValid = Boolean(promoResult && promoResult.valid);
-    const promoUnlockedFreeDelivery = Boolean(isPromoValid && promoResult.freeDelivery);
+    const hasStorePromoEligible = !Array.isArray(cart) || cart.length === 0
+      || offerBreakdown.mainCouponEligibleSubtotal > 0
+      || offerBreakdown.outsideCornerIds.some((cid) => {
+        const c = offerBreakdown.cornersMap?.get(cid);
+        return Boolean(c && settings.cornersCouponsMasterEnabled !== false && c.promoAllowed && !c.promoCode);
+      });
+
+    const previewCustomerCoords = getSelectedCustomerCoords();
+    const cartWithCorners = cart.map(it => {
+      const dish = typeof dataService.getDishById === 'function' ? dataService.getDishById(it.id) : null;
+      return { ...it, cornerId: it.cornerId || dish?.cornerId || null };
+    });
+    const cartHasCornerItems = cartWithCorners.some(it => Boolean(it.cornerId));
+    const preview = (typeof dataService.calculateCartCheckoutPreview === 'function')
+      ? dataService.calculateCartCheckoutPreview({
+          items: cartWithCorners,
+          activePromo: appliedPromo,
+          customerCoords: previewCustomerCoords
+        })
+      : null;
+
+    const mainPromoEval = appliedPromo ? evaluatePromoCode(appliedPromo, offerBreakdown.mainCouponEligibleSubtotal, settings) : null;
+    const mainPromoValid = Boolean(mainPromoEval && mainPromoEval.valid && offerBreakdown.mainCouponEligibleSubtotal > 0);
+    const isPromoValid = Boolean(
+      offerBreakdown.appliedPromo && (
+        offerBreakdown.promoDiscount > 0 ||
+        (mainPromoValid && mainPromoEval.freeDelivery)
+      )
+    );
+    const promoUnlockedFreeDelivery = Boolean(mainPromoValid && mainPromoEval.freeDelivery);
 
     // Free delivery calculation
     const isFreeDeliveryEnabled = settings.freeDeliveryEnabled !== false;
@@ -2375,11 +2532,13 @@ function initStorefrontApp() {
 
     const thresholdUnlockedFreeDelivery = isFreeDeliveryEnabled && (freeDeliveryThreshold === 0 || (freeDeliveryThreshold > 0 && subtotal >= freeDeliveryThreshold));
     const freeDeliveryUnlocked = thresholdUnlockedFreeDelivery || promoUnlockedFreeDelivery;
-    let deliveryFee = freeDeliveryUnlocked ? 0 : Math.max(0, standardDeliveryFee);
+    let deliveryFee = preview && Number.isFinite(Number(preview.deliveryFee))
+      ? Math.max(0, Number(preview.deliveryFee))
+      : (freeDeliveryUnlocked ? 0 : Math.max(0, standardDeliveryFee));
 
     // Minimum Order & Free Delivery Meter
     const minOrderValue = Number(settings.minOrderValue !== undefined ? settings.minOrderValue : (settings.minOrder !== undefined ? settings.minOrder : 0));
-    const safeActiveCode = escapeHtml(promoResult ? promoResult.code : activeCode);
+    const safeActiveCode = escapeHtml(mainPromoEval ? mainPromoEval.code : activeCode);
 
     if (minOrderValue > 0 && subtotal < minOrderValue) {
       // Step 1: Customer needs to reach Minimum Order Value first
@@ -2391,13 +2550,23 @@ function initStorefrontApp() {
       if (btnCheckout) btnCheckout.classList.add('disabled-min-order');
       if (btnCheckoutLabel) btnCheckoutLabel.textContent = `Min Order ₹${minOrderValue} (Add ₹${neededForMin})`;
     } else {
-      // Step 2: Minimum order satisfied! Enable checkout and show Free Delivery progress
+      // Step 2: Minimum order satisfied! Enable checkout and show delivery progress
       if (btnCheckout) btnCheckout.classList.remove('disabled-min-order');
       if (btnCheckoutLabel && !btnCheckout.classList.contains('disabled-limit')) {
         btnCheckoutLabel.textContent = 'Proceed to Checkout';
       }
 
-      if (isFreeDeliveryEnabled && freeDeliveryThreshold === 0) {
+      if (offerBreakdown.orderScope === 'outside_only') {
+        if (deliveryFee <= 0) {
+          meterFill.style.width = '100%';
+          meterFill.style.background = '#10B981';
+          meterText.innerHTML = '🎉 <strong>FREE Partner Corner Delivery</strong> on this order!';
+        } else {
+          meterFill.style.width = '100%';
+          meterFill.style.background = 'var(--brand-primary)';
+          meterText.innerHTML = `Corner delivery fee: <strong>₹${Math.round(deliveryFee)}</strong>`;
+        }
+      } else if (isFreeDeliveryEnabled && freeDeliveryThreshold === 0) {
         meterFill.style.width = '100%';
         meterFill.style.background = '#10B981';
         meterText.innerHTML = '🎉 <strong>FREE Priority Delivery</strong> on ALL orders!';
@@ -2428,22 +2597,29 @@ function initStorefrontApp() {
       }
     }
 
-    // Unlocked Deals (Threshold Pricing) Calculation
-    let unlockedDealDiscount = 0;
-    if (isDealsUnlocked) {
-      unlockedDealDiscount = dealsEval.discount || Math.round((subtotal * unlockedDiscountPct) / 100);
-    }
-
-    let discount = 0;
-    let discountLabels = [];
-    if (unlockedDealDiscount > 0) {
-      discount += unlockedDealDiscount;
+    // Separate-base Deal & Promo Breakdown Calculation
+    const unlockedDealDiscount = offerBreakdown.dealDiscount;
+    let discount = offerBreakdown.discount;
+    const discountLabels = [];
+    if (offerBreakdown.mainDealDiscount > 0) {
       const dealTitle = (dealsEval.title || settings.unlockedDealsTitle || 'Wholesale Deal').trim();
       discountLabels.push(`${dealTitle} -${unlockedDiscountPct}%`);
     }
-    if (isPromoValid && promoResult && promoResult.discount > 0) {
-      discount += promoResult.discount;
-      discountLabels.push(`${promoResult.code} (${promoResult.discTag})`);
+    for (const cDeal of Object.values(offerBreakdown.cornerDeals || {})) {
+      if (cDeal && cDeal.discount > 0) {
+        discountLabels.push(cDeal.label);
+      }
+    }
+    if (offerBreakdown.promoDiscount > 0 && offerBreakdown.appliedPromo) {
+      if (offerBreakdown.mainPromoDiscount > 0 && offerBreakdown.cornerPromoDiscountTotal > 0) {
+        discountLabels.push(`${offerBreakdown.appliedPromo} (₹${offerBreakdown.mainPromoDiscount} Main + ₹${offerBreakdown.cornerPromoDiscountTotal} Corner)`);
+      } else if (offerBreakdown.cornerPromoDiscountTotal > 0 && offerBreakdown.mainPromoDiscount === 0) {
+        discountLabels.push(`${offerBreakdown.appliedPromo} (Corner)`);
+      } else if (mainPromoEval?.discTag) {
+        discountLabels.push(`${offerBreakdown.appliedPromo} (${mainPromoEval.discTag})`);
+      } else {
+        discountLabels.push(offerBreakdown.appliedPromo);
+      }
     }
 
     if (discount > 0) {
@@ -2452,20 +2628,26 @@ function initStorefrontApp() {
       summaryDiscount.textContent = `-₹${Math.round(discount)}`;
       const discountLabel = document.getElementById('summary-discount-label');
       if (discountLabel) {
-        discountLabel.textContent = `Discount (${discountLabels.join(' + ')})`;
+        discountLabel.textContent = discountLabels.length > 0
+          ? `Discount (${discountLabels.join(' + ')})`
+          : 'Discount';
       }
     } else {
       discountLine.style.display = 'none';
     }
 
-    // Auto-prefill active offer code in promo input so customer only needs to press Apply
+    // Auto-prefill active offer code only when the basket contains eligible Main/store-promo items
     if (cartPromoInput) {
-      const activeCode = (settings.offerCode || 'SAVERA20').trim().toUpperCase();
       const isOfferActive = settings.offerActive !== false;
-      if (isOfferActive && activeCode) {
-        if (!appliedPromo && (!cartPromoInput.value.trim() || cartPromoInput.value.trim().toUpperCase() === activeCode)) {
+      const curInputVal = cartPromoInput.value.trim().toUpperCase();
+      if (hasStorePromoEligible && isOfferActive && activeCode) {
+        if (!appliedPromo && (!curInputVal || curInputVal === (lastAutoPrefilledPromoCode || activeCode))) {
           cartPromoInput.value = activeCode;
+          lastAutoPrefilledPromoCode = activeCode;
         }
+      } else if (!hasStorePromoEligible && !appliedPromo && curInputVal === (lastAutoPrefilledPromoCode || activeCode)) {
+        cartPromoInput.value = '';
+        lastAutoPrefilledPromoCode = null;
       }
     }
 
@@ -2479,15 +2661,25 @@ function initStorefrontApp() {
       }
     }
 
-    // Dynamic warning or status in promo message area if coupon is entered
+    // Dynamic warning or status in promo message area separated by outlet offer base
     if (promoStatusMsg) {
-      if (promoResult && !promoResult.meetsMinOrder) {
-        const needed = Math.round(promoResult.minOrder - subtotal);
-        promoStatusMsg.style.color = '#DC2626';
-        promoStatusMsg.innerHTML = `⚠️ Coupon <strong>${escapeHtml(promoResult.code)}</strong> requires minimum order of ₹${Math.round(promoResult.minOrder)}. Add <strong>₹${needed}</strong> more to apply!`;
-      } else if (isPromoValid && promoResult) {
+      if (isPromoValid && offerBreakdown.appliedPromo) {
         promoStatusMsg.style.color = '#059669';
-        promoStatusMsg.innerHTML = `✓ Coupon <strong>${escapeHtml(promoResult.code)}</strong> applied: ${promoResult.discTag}${promoUnlockedFreeDelivery ? ' + Free Delivery!' : ''}`;
+        const discText = offerBreakdown.mainPromoDiscount > 0 && offerBreakdown.cornerPromoDiscountTotal > 0
+          ? `₹${offerBreakdown.promoDiscount} OFF (₹${offerBreakdown.mainPromoDiscount} Main + ₹${offerBreakdown.cornerPromoDiscountTotal} Corner)`
+          : (offerBreakdown.cornerPromoDiscountTotal > 0 && offerBreakdown.mainPromoDiscount === 0
+              ? `₹${offerBreakdown.promoDiscount} OFF on Corner items`
+              : `${mainPromoEval ? mainPromoEval.discTag : `₹${offerBreakdown.promoDiscount} OFF`}${promoUnlockedFreeDelivery ? ' + Free Delivery!' : ''}`);
+        promoStatusMsg.innerHTML = `✓ Coupon <strong>${escapeHtml(offerBreakdown.appliedPromo)}</strong> applied: ${discText}`;
+      } else if (appliedPromo && mainPromoEval && !mainPromoEval.meetsMinOrder && offerBreakdown.orderScope !== 'outside_only') {
+        const needed = Math.max(1, Math.round(mainPromoEval.minOrder - offerBreakdown.mainCouponEligibleSubtotal));
+        promoStatusMsg.style.color = '#DC2626';
+        promoStatusMsg.innerHTML = offerBreakdown.hasOutsideCorners
+          ? `⚠️ Coupon <strong>${escapeHtml(mainPromoEval.code)}</strong> requires ₹${Math.round(mainPromoEval.minOrder)} of Main Kitchen items (partner corners have separate offers). Add <strong>₹${needed}</strong> more from Main Kitchen!`
+          : `⚠️ Coupon <strong>${escapeHtml(mainPromoEval.code)}</strong> requires minimum order of ₹${Math.round(mainPromoEval.minOrder)}. Add <strong>₹${needed}</strong> more to apply!`;
+      } else if (appliedPromo && offerBreakdown.orderScope === 'outside_only') {
+        promoStatusMsg.style.color = '#B45309';
+        promoStatusMsg.textContent = 'ℹ️ Main store promo does not apply to these partner corner items (each corner uses separate offers).';
       } else if (!appliedPromo) {
         promoStatusMsg.textContent = '';
       }
@@ -2495,50 +2687,13 @@ function initStorefrontApp() {
 
     // Packaging / Platform Fee
     let platformFee = Number(settings.platformFee || 0);
-
-    const cartWithCorners = cart.map(it => {
-      const dish = typeof dataService.getDishById === 'function' ? dataService.getDishById(it.id) : null;
-      return { ...it, cornerId: it.cornerId || dish?.cornerId || null };
-    });
-    const cartHasCornerItems = cartWithCorners.some(it => Boolean(it.cornerId));
     let cornerPreviewTotal = null;
-    if (cartHasCornerItems && typeof dataService.calculateCartCheckoutPreview === 'function') {
-      const addrs = typeof getCurrentAddresses === 'function' ? (getCurrentAddresses() || []) : [];
-      const selAddr = (selectedAddressId ? addrs.find(a => a && a.id === selectedAddressId) : null)
-        || addrs.find(a => a && a.isDefault)
-        || addrs[0]
-        || null;
-      const preview = dataService.calculateCartCheckoutPreview({
-        items: cartWithCorners,
-        activePromo: appliedPromo,
-        customerCoords: selAddr && selAddr.lat && selAddr.lng && (Number(selAddr.lat) !== 0 || Number(selAddr.lng) !== 0)
-          ? { lat: Number(selAddr.lat), lng: Number(selAddr.lng) }
-          : null
-      });
-      if (preview && typeof preview === 'object') {
-        if (Number.isFinite(Number(preview.discount))) discount = Math.min(subtotal, Math.max(0, Number(preview.discount)));
-        if (Number.isFinite(Number(preview.deliveryFee))) deliveryFee = Math.max(0, Number(preview.deliveryFee));
-        if (Number.isFinite(Number(preview.platformFee))) platformFee = Math.max(0, Number(preview.platformFee));
-        const pTotal = Number.isFinite(Number(preview.grandTotal)) ? Number(preview.grandTotal) : Number(preview.total);
-        if (Number.isFinite(pTotal)) cornerPreviewTotal = pTotal;
-        if (discount > 0) {
-          discountLine.style.display = 'flex';
-          summaryDiscount.textContent = `-₹${Math.round(discount)}`;
-        } else {
-          discountLine.style.display = 'none';
-          if (appliedPromo && btnApplyPromo) {
-            btnApplyPromo.textContent = 'Apply';
-            btnApplyPromo.classList.remove('applied');
-          }
-          if (appliedPromo && promoStatusMsg) {
-            promoStatusMsg.style.color = '#B45309';
-            promoStatusMsg.textContent = 'ℹ️ Promo code does not apply to the current corner items.';
-          }
-        }
-        if (meterText && deliveryFee > 0) {
-          meterText.innerHTML = `Corner delivery fee: <strong>₹${Math.round(deliveryFee)}</strong>`;
-        }
-      }
+    if (cartHasCornerItems && preview && typeof preview === 'object') {
+      if (Number.isFinite(Number(preview.discount))) discount = Math.min(subtotal, Math.max(0, Number(preview.discount)));
+      if (Number.isFinite(Number(preview.deliveryFee))) deliveryFee = Math.max(0, Number(preview.deliveryFee));
+      if (Number.isFinite(Number(preview.platformFee))) platformFee = Math.max(0, Number(preview.platformFee));
+      const pTotal = Number.isFinite(Number(preview.grandTotal)) ? Number(preview.grandTotal) : Number(preview.total);
+      if (Number.isFinite(pTotal)) cornerPreviewTotal = pTotal;
     }
 
     const platformFeeRow = document.getElementById('summary-platform-fee-row');
@@ -2613,7 +2768,7 @@ function initStorefrontApp() {
     renderCartAddresses();
     renderCartOrderLimitUI();
     updateLiveOrderTrackPulse();
-    updateFloatingUnlockedDealsBar(subtotal, settings);
+    updateFloatingUnlockedDealsBar(subtotal, settings, offerBreakdown);
     updateStoreStatusUI();
   }
 
@@ -2718,9 +2873,22 @@ function initStorefrontApp() {
   let activeDetailItem = null;
   let activeDetailQty = 1;
 
+  function getDishClosedCornerInfo(dish) {
+    const cid = dish?.cornerId || dish?.corner_id || null;
+    if (!cid || typeof dataService === 'undefined' || typeof dataService.getCornerById !== 'function') return null;
+    const corner = dataService.getCornerById(cid);
+    if (!corner) return null;
+    const isCornerClosed = corner.isOpenByCorner === false || corner.isOpen === false;
+    if (corner.isEnabledByKitchen === false || (corner.cornerType !== 'personal' && isCornerClosed)) {
+      return corner;
+    }
+    return null;
+  }
+
   function updateModalSubmitPrice() {
     if (!activeDetailItem) return;
     const isOut = activeDetailItem.inStock === false;
+    const closedCorner = getDishClosedCornerInfo(activeDetailItem);
     const total = activeDetailItem.price * activeDetailQty;
     if (modalSubmitPrice) modalSubmitPrice.textContent = `₹${Math.round(total)}`;
     if (modalQtyText) modalQtyText.textContent = activeDetailQty;
@@ -2737,6 +2905,12 @@ function initStorefrontApp() {
         stateKey = 'out';
         targetDisabled = true;
         targetHtml = `<span>⏳ Back Soon</span>`;
+        targetOpacity = '0.65';
+        targetCursor = 'not-allowed';
+      } else if (closedCorner) {
+        stateKey = `corner_closed_${closedCorner.id}`;
+        targetDisabled = true;
+        targetHtml = `<span>⏳ ${escapeHtml(closedCorner.name || 'Corner')} Closed</span>`;
         targetOpacity = '0.65';
         targetCursor = 'not-allowed';
       } else if (!sched.isAvailable) {
@@ -2772,6 +2946,218 @@ function initStorefrontApp() {
     }
   }
 
+  function getSelectedCustomerCoords() {
+    try {
+      const addrs = typeof getCurrentAddresses === 'function' ? (getCurrentAddresses() || []) : [];
+      const selAddr = (typeof selectedAddressId !== 'undefined' && selectedAddressId
+        ? addrs.find(a => a && a.id === selectedAddressId)
+        : null)
+        || addrs.find(a => a && a.isDefault)
+        || addrs[0]
+        || null;
+      if (selAddr && selAddr.lat !== undefined && selAddr.lng !== undefined) {
+        const lat = Number(selAddr.lat);
+        const lng = Number(selAddr.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+          return { lat, lng };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function resolveDishOutletOfferContext(dishOrItem, cornersMapOverride = null) {
+    const liveDish = (dishOrItem?.id && typeof dataService !== 'undefined' && typeof dataService.getDishById === 'function')
+      ? dataService.getDishById(dishOrItem.id)
+      : null;
+    const rawCornerId = dishOrItem?.cornerId || dishOrItem?.corner_id || liveDish?.cornerId || liveDish?.corner_id || null;
+    const normalizedCornerId = rawCornerId ? String(rawCornerId).trim().toLowerCase() : null;
+    if (!normalizedCornerId) {
+      return { offerScope: 'main', cornerId: null, corner: null };
+    }
+    const cMap = cornersMapOverride instanceof Map
+      ? cornersMapOverride
+      : ((typeof dataService !== 'undefined' && typeof dataService.getCornersMap === 'function')
+          ? dataService.getCornersMap()
+          : new Map());
+    const corner = cMap.get(normalizedCornerId) || null;
+    if (!corner) {
+      return { offerScope: 'outside', cornerId: normalizedCornerId, corner: null };
+    }
+    const cType = corner.cornerType || corner.corner_type || 'outside';
+    if (cType === 'personal') {
+      const offersOn = corner.offersEnabled !== undefined
+        ? corner.offersEnabled !== false
+        : corner.offers_enabled !== false;
+      return {
+        offerScope: offersOn ? 'main' : 'excluded',
+        cornerId: corner.id,
+        corner
+      };
+    }
+    return {
+      offerScope: 'outside',
+      cornerId: corner.id,
+      corner
+    };
+  }
+
+  function getCartOfferBreakdown(cartItems = cart, promoCode = appliedPromo, settings = dataService.getSettings()) {
+    const list = Array.isArray(cartItems) ? cartItems : [];
+    const cornersMap = (typeof dataService !== 'undefined' && typeof dataService.getCornersMap === 'function')
+      ? dataService.getCornersMap()
+      : new Map();
+    const enrichedItems = list.map((it) => {
+      const ctx = resolveDishOutletOfferContext(it, cornersMap);
+      return {
+        id: it.id,
+        name: it.name,
+        price: Number(it.price) || 0,
+        quantity: Math.max(1, Number(it.quantity) || 1),
+        ...(ctx.cornerId ? { cornerId: ctx.cornerId } : {})
+      };
+    });
+
+    let mainDealEligibleSubtotal = 0;
+    let mainCouponEligibleSubtotal = 0;
+    let mainRawSubtotal = 0;
+    const outsideSubtotalsMap = {};
+    for (const it of enrichedItems) {
+      const lineSub = it.price * it.quantity;
+      const ctx = resolveDishOutletOfferContext(it, cornersMap);
+      if (ctx.offerScope === 'main') {
+        mainDealEligibleSubtotal += lineSub;
+        mainCouponEligibleSubtotal += lineSub;
+        mainRawSubtotal += lineSub;
+      } else if (ctx.offerScope === 'excluded') {
+        if (ctx.corner && (ctx.corner.cornerType || ctx.corner.corner_type) === 'personal') {
+          mainRawSubtotal += lineSub;
+        }
+      } else if (ctx.cornerId) {
+        outsideSubtotalsMap[ctx.cornerId] = (outsideSubtotalsMap[ctx.cornerId] || 0) + lineSub;
+      }
+    }
+
+    const preview = (typeof dataService !== 'undefined' && typeof dataService.calculateCartCheckoutPreview === 'function')
+      ? dataService.calculateCartCheckoutPreview({
+          items: enrichedItems,
+          activePromo: promoCode || null,
+          customerCoords: getSelectedCustomerCoords()
+        })
+      : null;
+
+    const effectiveMainDealBase = preview && typeof preview.mainDealEligibleSubtotal === 'number'
+      ? preview.mainDealEligibleSubtotal
+      : mainDealEligibleSubtotal;
+    const effectiveMainCouponBase = preview && typeof preview.mainCouponEligibleSubtotal === 'number'
+      ? preview.mainCouponEligibleSubtotal
+      : mainCouponEligibleSubtotal;
+    const outsideSubtotals = (preview && preview.outsideSubtotals && typeof preview.outsideSubtotals === 'object')
+      ? preview.outsideSubtotals
+      : outsideSubtotalsMap;
+    const subtotal = preview && typeof preview.subtotal === 'number'
+      ? preview.subtotal
+      : enrichedItems.reduce((acc, it) => acc + (it.price * it.quantity), 0);
+
+    const mainDealsEval = evaluateUnlockedDeals(effectiveMainDealBase, settings);
+    const outsideCornerIds = Object.keys(outsideSubtotals);
+    const hasOutsideCorners = preview?.routing ? Boolean(preview.routing.hasOutsideCorners) : outsideCornerIds.length > 0;
+    const hasMainOrPersonalItems = preview?.routing ? Boolean(preview.routing.hasMainOrPersonalItems) : (mainRawSubtotal > 0 || effectiveMainDealBase > 0 || !hasOutsideCorners);
+
+    return {
+      subtotal,
+      mainDealEligibleSubtotal: effectiveMainDealBase,
+      mainCouponEligibleSubtotal: effectiveMainCouponBase,
+      outsideSubtotals,
+      outsideCornerIds,
+      hasOutsideCorners,
+      hasMainOrPersonalItems,
+      orderScope: preview?.routing?.orderScope || (hasOutsideCorners && hasMainOrPersonalItems ? 'mixed' : (hasOutsideCorners ? 'outside_only' : 'main_only')),
+      mainDealsEval,
+      mainDealDiscount: preview && typeof preview.mainDealDiscount === 'number' ? preview.mainDealDiscount : mainDealsEval.discount,
+      cornerDealDiscountTotal: Number(preview?.cornerDealDiscountTotal || 0),
+      cornerDeals: preview?.cornerDeals || {},
+      dealDiscount: preview && typeof preview.dealDiscount === 'number' ? preview.dealDiscount : mainDealsEval.discount,
+      mainPromoDiscount: Number(preview?.mainPromoDiscount || 0),
+      cornerPromoDiscountTotal: Number(preview?.cornerPromoDiscountTotal || 0),
+      promoDiscount: Number(preview?.promoDiscount || 0),
+      discount: preview && typeof preview.discount === 'number' ? preview.discount : mainDealsEval.discount,
+      appliedPromo: preview?.appliedPromo || null,
+      appliedDeal: preview?.appliedDeal || mainDealsEval.appliedDeal || null,
+      mainAppliedDeal: preview?.mainAppliedDeal || (mainDealsEval.isUnlocked ? mainDealsEval.appliedDeal : null),
+      deliveryFee: preview && typeof preview.deliveryFee === 'number' ? preview.deliveryFee : 0,
+      routing: preview?.routing || {
+        orderScope: hasOutsideCorners && hasMainOrPersonalItems ? 'mixed' : (hasOutsideCorners ? 'outside_only' : 'main_only'),
+        hasOutsideCorners,
+        hasMainOrPersonalItems
+      },
+      cornerAccounting: preview?.cornerAccounting || {},
+      cornersMap
+    };
+  }
+
+  function getDishDealVisualState(dishOrItem, breakdown = null, settings = dataService.getSettings()) {
+    const offerBreakdown = breakdown || getCartOfferBreakdown(cart, appliedPromo, settings);
+    const ctx = resolveDishOutletOfferContext(dishOrItem, offerBreakdown.cornersMap);
+    if (ctx.offerScope === 'excluded') {
+      return { showDeal: false, isUnlocked: false, discountPct: 0, minOrder: 0, outletScope: 'excluded', cornerId: ctx.cornerId };
+    }
+    if (ctx.offerScope === 'outside') {
+      const c = ctx.corner;
+      const dynamicMasterOn = settings?.cornersDynamicPricingMasterEnabled !== false;
+      if (!c || !dynamicMasterOn || !c.dynamicPricingEnabled) {
+        return { showDeal: false, isUnlocked: false, discountPct: 0, minOrder: 0, outletScope: 'outside', cornerId: ctx.cornerId };
+      }
+      const cSub = Number(offerBreakdown.outsideSubtotals?.[c.id] || 0);
+      const cMin = (c.dynamicPricingMinOrder !== null && c.dynamicPricingMinOrder !== undefined)
+        ? Math.max(10, Number(c.dynamicPricingMinOrder))
+        : (Number(settings?.unlockedDealsMinOrder) || 299);
+      const cPct = (c.dynamicPricingDiscountPct !== null && c.dynamicPricingDiscountPct !== undefined)
+        ? Math.min(50, Math.max(1, Number(c.dynamicPricingDiscountPct)))
+        : Math.min(50, Math.max(1, Number(settings?.unlockedDealsDiscountPct) || 15));
+      return {
+        showDeal: true,
+        isUnlocked: cSub >= cMin && cSub > 0,
+        discountPct: cPct,
+        minOrder: cMin,
+        title: `${c.name} ${cPct}% Deal`,
+        outletScope: 'outside',
+        cornerId: c.id
+      };
+    }
+    if (!settings?.unlockedDealsEnabled) {
+      return { showDeal: false, isUnlocked: false, discountPct: 0, minOrder: 0, outletScope: 'main', cornerId: ctx.cornerId };
+    }
+    const dealsEval = offerBreakdown.mainDealsEval || evaluateUnlockedDeals(offerBreakdown.mainDealEligibleSubtotal || 0, settings);
+    const discountPct = Number(dealsEval.discountPct || settings.unlockedDealsDiscountPct || 15);
+    const minOrder = Number(dealsEval.minSpend || settings.unlockedDealsMinOrder || 299);
+    return {
+      showDeal: true,
+      isUnlocked: Boolean(dealsEval.isUnlocked),
+      discountPct,
+      minOrder,
+      title: dealsEval.title || settings.unlockedDealsTitle || 'Wholesale Deal',
+      outletScope: 'main',
+      cornerId: ctx.cornerId
+    };
+  }
+
+  function renderFoodDetailPriceHtml(dish, liveSettings = dataService.getSettings()) {
+    if (!foodDetailPrice || !dish) return;
+    const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, liveSettings);
+    const dealState = getDishDealVisualState(dish, offerBreakdown, liveSettings);
+    if (dealState.showDeal) {
+      const lockIcon = dealState.isUnlocked ? 'fa-lock-open' : 'fa-lock';
+      const discountPct = Math.min(50, Math.max(1, Number(dealState.discountPct) || 15));
+      const dealPrice = Math.max(1, Math.round(dish.price * (1 - discountPct / 100)));
+      foodDetailPrice.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${dealState.minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span> <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(dish.price)}</span>`;
+    } else if (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) {
+      foodDetailPrice.innerHTML = `₹${Math.round(dish.price)} <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(dish.originalPrice)}</span>`;
+    } else {
+      foodDetailPrice.textContent = `₹${Math.round(dish.price)}`;
+    }
+  }
+
   function openFoodDetail(dish) {
     activeDetailItem = dish;
     activeDetailQty = 1;
@@ -2790,19 +3176,7 @@ function initStorefrontApp() {
     if (foodDetailTitle) foodDetailTitle.textContent = dish.name;
     if (foodDetailPrice) {
       const liveSettings = (typeof dataService !== 'undefined' && dataService.getSettings) ? dataService.getSettings() : {};
-      if (liveSettings.unlockedDealsEnabled) {
-        const subtotal = cart.reduce((acc, it) => acc + (it.price * it.quantity), 0);
-        const dealsEval = evaluateUnlockedDeals(subtotal, liveSettings);
-        const lockIcon = dealsEval.isUnlocked ? 'fa-lock-open' : 'fa-lock';
-        const rawPct = Number(dealsEval.discountPct || liveSettings.unlockedDealsDiscountPct || 15);
-        const discountPct = Math.min(50, Math.max(1, rawPct));
-        const dealPrice = Math.max(1, Math.round(dish.price * (1 - discountPct / 100)));
-        foodDetailPrice.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${liveSettings.unlockedDealsMinOrder || 299}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span> <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(dish.price)}</span>`;
-      } else if (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) {
-        foodDetailPrice.innerHTML = `₹${Math.round(dish.price)} <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(dish.originalPrice)}</span>`;
-      } else {
-        foodDetailPrice.textContent = `₹${Math.round(dish.price)}`;
-      }
+      renderFoodDetailPriceHtml(dish, liveSettings);
     }
     if (foodDetailCat) foodDetailCat.textContent = dish.category;
     const rawComboItems = normalizeComboItems(dish.comboItems ?? dish.combo_items);
@@ -2971,7 +3345,12 @@ function initStorefrontApp() {
     if (foodDetailBackdrop) {
       foodDetailBackdrop.classList.remove('open');
       document.body.classList.remove('food-modal-open');
-      document.body.style.overflow = '';
+      if (
+        !(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) &&
+        !(cornerPageView && cornerPageView.classList.contains('open'))
+      ) {
+        document.body.style.overflow = '';
+      }
     }
   }
 
@@ -3040,6 +3419,11 @@ function initStorefrontApp() {
         showToast(`Sorry, "${activeDetailItem.name}" will be back soon! 🍗`, 'info');
         return;
       }
+      const closedCorner = getDishClosedCornerInfo(activeDetailItem);
+      if (closedCorner) {
+        showToast(`⏳ "${closedCorner.name || 'Corner'}" is currently closed. Please try another outlet!`, 'info');
+        return;
+      }
       const sched = getDishScheduleStatus(activeDetailItem, new Date());
       if (!sched.isAvailable) {
         if (sched.status === 'countdown') {
@@ -3056,17 +3440,20 @@ function initStorefrontApp() {
       const selectedSpice = spicePillsGroup?.querySelector('.custom-choice-pill.active')?.textContent?.trim() || 'Medium';
       const selectedSauce = saucePillsGroup?.querySelector('.custom-choice-pill.active')?.textContent?.trim() || 'Mint Chutney';
       const activeComboItems = normalizeComboItems(activeDetailItem.comboItems ?? activeDetailItem.combo_items);
-      addToCart({
+      const added = addToCart({
         id: activeDetailItem.id,
         name: activeDetailItem.name,
         price: activeDetailItem.price,
         image: activeDetailItem.image,
+        ...(activeDetailItem.cornerId ? { cornerId: activeDetailItem.cornerId } : {}),
         spice: selectedSpice,
         sauce: selectedSauce,
         ...(activeComboItems.length > 0 ? { comboItems: activeComboItems } : {})
       }, btnModalAddCart, activeDetailQty);
 
-      closeFoodDetail();
+      if (added !== false) {
+        closeFoodDetail();
+      }
     });
   }
 
@@ -3309,16 +3696,16 @@ function initStorefrontApp() {
         badgeEl.style.display = 'none';
       }
 
-      // 4. Live Sync Price
+      // 4. Live Sync Price (isolated per outlet offer base)
       const priceEl = card.querySelector('.meta-price');
       if (priceEl) {
-        if (settings.unlockedDealsEnabled) {
-          const subtotal = cart.reduce((acc, it) => acc + (it.price * it.quantity), 0);
-          const dealsEval = evaluateUnlockedDeals(subtotal, settings);
-          const lockIcon = dealsEval.isUnlocked ? 'fa-lock-open' : 'fa-lock';
-          const discountPct = Number(dealsEval.discountPct || settings.unlockedDealsDiscountPct || 15);
+        const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+        const dealState = getDishDealVisualState(dish, offerBreakdown, settings);
+        if (dealState.showDeal) {
+          const lockIcon = dealState.isUnlocked ? 'fa-lock-open' : 'fa-lock';
+          const discountPct = Number(dealState.discountPct || 15);
           const dealPrice = Math.max(1, Math.round(dish.price * (1 - discountPct / 100)));
-          priceEl.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${settings.unlockedDealsMinOrder || 299}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span><span class="meta-strike-price">₹${Math.round(dish.price)}</span>`;
+          priceEl.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${dealState.minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span><span class="meta-strike-price">₹${Math.round(dish.price)}</span>`;
         } else if (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) {
           priceEl.innerHTML = `₹${Math.round(dish.price)} <span class="meta-strike-price">₹${Math.round(dish.originalPrice)}</span>`;
         } else {
@@ -3487,7 +3874,7 @@ function initStorefrontApp() {
       return;
     }
 
-    const recentDishes = typeof dataService.getRecentlyOrderedDishes === 'function'
+    const rawRecentDishes = typeof dataService.getRecentlyOrderedDishes === 'function'
       ? dataService.getRecentlyOrderedDishes(
           currentUser.id || null,
           currentUser.email || '',
@@ -3495,6 +3882,9 @@ function initStorefrontApp() {
           8
         )
       : [];
+    const recentDishes = STOREFRONT_CORNERS_PARKED
+      ? rawRecentDishes.filter(d => !String(d?.cornerId || d?.corner_id || '').trim())
+      : rawRecentDishes;
 
     if (!recentDishes.length) {
       section.style.display = 'none';
@@ -3505,10 +3895,7 @@ function initStorefrontApp() {
 
     const settings = dataService.getSettings();
     const now = new Date();
-    const cartSubtotal = Array.isArray(cart)
-      ? cart.reduce((acc, it) => acc + ((Number(it.price) || 0) * (Number(it.quantity) || 1)), 0)
-      : 0;
-    const dealsEval = settings.unlockedDealsEnabled ? evaluateUnlockedDeals(cartSubtotal, settings) : null;
+    const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
     const cardsHtml = recentDishes.map((dish) => {
       const safeId = escapeHtml(dish.id);
       const safeCat = escapeHtml(dish.category || 'all');
@@ -3543,7 +3930,8 @@ function initStorefrontApp() {
 
       const basePrice = Math.round(Number(dish.price) || 0);
       const origPrice = (dish.originalPrice && Number(dish.originalPrice) > basePrice) ? Math.round(Number(dish.originalPrice)) : 0;
-      const priceHtml = buildRecentOrderPriceHtml(basePrice, origPrice, dealsEval, settings);
+      const dishDealState = getDishDealVisualState(dish, offerBreakdown, settings);
+      const priceHtml = buildRecentOrderPriceHtml(basePrice, origPrice, dishDealState, settings);
 
       const btnLabel = isSoldOut ? 'Sold Out' : (isUnavailable ? 'Later' : 'Add +');
       const cardClass = [
@@ -3554,8 +3942,10 @@ function initStorefrontApp() {
         isSchedInactive ? 'is-scheduled-inactive' : ''
       ].filter(Boolean).join(' ');
 
+      const safeCornerId = escapeHtml(dish.cornerId || '');
+
       return `
-        <article class="${cardClass}" data-id="${safeId}" data-category="${safeCat}" data-base-price="${basePrice}" data-original-price="${origPrice}">
+        <article class="${cardClass}" data-id="${safeId}" data-corner-id="${safeCornerId}" data-category="${safeCat}" data-base-price="${basePrice}" data-original-price="${origPrice}">
           <div class="recent-order-card-inner">
             <img src="${safeImg}" alt="${safeName}" class="recent-order-img" loading="lazy" />
             <div class="recent-order-overlay"></div>
@@ -3599,10 +3989,11 @@ function initStorefrontApp() {
   }
 
   function buildRecentOrderPriceHtml(basePrice, origPrice, dealsEval, settings) {
-    if (settings && settings.unlockedDealsEnabled && dealsEval) {
-      const discountPct = Number(dealsEval.discountPct || settings.unlockedDealsDiscountPct || 15);
+    const showDeal = dealsEval && (dealsEval.showDeal !== undefined ? dealsEval.showDeal : Boolean(settings && settings.unlockedDealsEnabled));
+    if (showDeal && dealsEval) {
+      const discountPct = Number(dealsEval.discountPct || settings?.unlockedDealsDiscountPct || 15);
       const dealPrice = Math.max(1, Math.round(basePrice * (1 - discountPct / 100)));
-      const minOrder = Number(dealsEval.minSpend || settings.unlockedDealsMinOrder || 299);
+      const minOrder = Number(dealsEval.minOrder ?? dealsEval.minSpend ?? settings?.unlockedDealsMinOrder ?? 299);
       const lockIcon = dealsEval.isUnlocked ? 'fa-lock-open' : 'fa-lock';
       const lockColorStyle = dealsEval.isUnlocked ? ' color:#10b981;' : '';
       return `<span class="meta-deal-price" title="Unlock on orders ₹${minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;${lockColorStyle}"></i>₹${dealPrice}</span> <span class="meta-strike-price">₹${basePrice}</span>`;
@@ -3613,24 +4004,33 @@ function initStorefrontApp() {
     return `<span class="meta-price">₹${basePrice}</span>`;
   }
 
-  function syncRecentlyOrderedDealUI(subtotal = 0, settings = (typeof dataService !== 'undefined' && dataService.getSettings) ? dataService.getSettings() : {}) {
+  function syncRecentlyOrderedDealUI(_subtotal = 0, settings = (typeof dataService !== 'undefined' && dataService.getSettings) ? dataService.getSettings() : {}) {
     const track = document.getElementById('recent-orders-track');
     if (!track) return;
-    const isDealsEnabled = Boolean(settings && settings.unlockedDealsEnabled);
-    const dealsEval = isDealsEnabled ? evaluateUnlockedDeals(subtotal, settings) : null;
+    const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
     track.querySelectorAll('.recent-order-card').forEach(card => {
       const wrap = card.querySelector('.recent-order-price-wrap');
       if (!wrap) return;
       const basePrice = Math.round(Number(card.getAttribute('data-base-price')) || 0);
       const origPrice = Math.round(Number(card.getAttribute('data-original-price')) || 0);
       if (basePrice <= 0) return;
-      wrap.innerHTML = buildRecentOrderPriceHtml(basePrice, origPrice, dealsEval, settings);
+      const dishRef = {
+        id: card.getAttribute('data-id') || '',
+        cornerId: card.getAttribute('data-corner-id') || ''
+      };
+      const dishDealState = getDishDealVisualState(dishRef, offerBreakdown, settings);
+      wrap.innerHTML = buildRecentOrderPriceHtml(basePrice, origPrice, dishDealState, settings);
     });
   }
   try {
     syncStorefrontCardsWithDataService();
     if (typeof dataService.on === 'function') {
-      dataService.on('dishes', syncStorefrontCardsWithDataService);
+      dataService.on('dishes', () => {
+        syncStorefrontCardsWithDataService();
+        if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+          renderCornersModal();
+        }
+      });
     }
     updateMenuCardSteppers();
   } catch (err) {
@@ -3639,7 +4039,7 @@ function initStorefrontApp() {
 
 
   // Update Floating Unlocking Deals & Sticky Cart Bar (Swiggy / Zomato / Zepto Style)
-  function updateFloatingUnlockedDealsBar(subtotal, settings = dataService.getSettings()) {
+  function updateFloatingUnlockedDealsBar(subtotal, settings = dataService.getSettings(), precomputedBreakdown = null) {
     const floatingBar = document.getElementById('unlocked-deals-floating-bar');
     if (!floatingBar) return;
 
@@ -3669,7 +4069,9 @@ function initStorefrontApp() {
     const cartBtnText = document.getElementById('unified-cart-btn-text');
     if (cartBtnText) cartBtnText.textContent = 'VIEW CART';
 
-    const dealsEval = evaluateUnlockedDeals(subtotal, settings);
+    const offerBreakdown = precomputedBreakdown || getCartOfferBreakdown(cart, appliedPromo, settings);
+    const mainBaseSubtotal = offerBreakdown.mainDealEligibleSubtotal;
+    const dealsEval = offerBreakdown.mainDealsEval || evaluateUnlockedDeals(mainBaseSubtotal, settings);
     const minOrder = dealsEval.minSpend;
     const discountPct = dealsEval.discountPct;
     const barText = document.getElementById('unlocked-bar-text');
@@ -3679,9 +4081,16 @@ function initStorefrontApp() {
 
     const isUnlocked = dealsEval.isUnlocked;
 
-    // Dynamically toggle lock icons on all storefront cards & modals
+    // Dynamically toggle lock icons strictly per outlet offer base
+    const activeCornerDealUnlocked = Boolean(
+      activeCornerPageId &&
+      offerBreakdown.cornerDeals &&
+      offerBreakdown.cornerDeals[activeCornerPageId]?.unlocked
+    );
     document.querySelectorAll('.meta-deal-price i').forEach(icon => {
-      if (isUnlocked) {
+      const isCornerCardIcon = Boolean(icon.closest('.corner-recipe-card, #corner-page-grid'));
+      const iconUnlocked = isCornerCardIcon ? activeCornerDealUnlocked : isUnlocked;
+      if (iconUnlocked) {
         icon.classList.remove('fa-lock');
         icon.classList.add('fa-lock-open');
         icon.style.color = '#10b981';
@@ -3691,6 +4100,59 @@ function initStorefrontApp() {
         icon.style.color = '';
       }
     });
+
+    if (offerBreakdown.orderScope === 'outside_only') {
+      const activeCornerDeals = Object.values(offerBreakdown.cornerDeals || {}).filter(d => d && d.baseSubtotal > 0);
+      if (activeCornerDeals.length === 1) {
+        const cDeal = activeCornerDeals[0];
+        if (trackEl) trackEl.style.display = '';
+        if (cDeal.unlocked) {
+          floatingBar.classList.add('is-unlocked');
+          if (barIcon) barIcon.textContent = '🎉';
+          if (savedBadge) {
+            savedBadge.textContent = `Saved ₹${cDeal.discount}`;
+            savedBadge.style.display = 'inline-flex';
+          }
+          if (barText) {
+            barText.innerHTML = `🎉 <strong>${escapeHtml(cDeal.cornerName)} Deal Unlocked!</strong> Save <span class="unlocked-bar-highlight">₹${cDeal.discount}</span>`;
+          }
+          if (barFill) {
+            barFill.style.width = '100%';
+            barFill.classList.add('is-full');
+          }
+        } else {
+          if (savedBadge) savedBadge.style.display = 'none';
+          floatingBar.classList.remove('is-unlocked');
+          if (barIcon) barIcon.textContent = '🔒';
+          const cNeeded = Math.max(0, Math.round(cDeal.minOrder - cDeal.baseSubtotal));
+          const cPct = Math.min(100, Math.max(8, Math.round((cDeal.baseSubtotal / cDeal.minOrder) * 100)));
+          if (barText) {
+            barText.innerHTML = `Add <strong>₹${cNeeded}</strong> more at ${escapeHtml(cDeal.cornerName)} to unlock <span class="unlocked-bar-highlight">${cDeal.discountPct}% OFF</span>!`;
+          }
+          if (barFill) {
+            barFill.style.width = `${cPct}%`;
+            barFill.classList.remove('is-full');
+          }
+        }
+      } else {
+        if (savedBadge) savedBadge.style.display = 'none';
+        if (trackEl) trackEl.style.display = 'none';
+        floatingBar.classList.remove('is-unlocked');
+        if (barIcon) barIcon.textContent = '🏪';
+        if (barText) {
+          if (offerBreakdown.outsideCornerIds.length === 1) {
+            const onlyCorner = offerBreakdown.cornersMap?.get(offerBreakdown.outsideCornerIds[0]);
+            const cornerDelivFee = Number(offerBreakdown.deliveryFee || 0);
+            barText.innerHTML = cornerDelivFee <= 0
+              ? `${escapeHtml(onlyCorner?.name || 'Partner Corner')} • <span class="unlocked-bar-highlight">Free Corner Delivery</span>`
+              : `${escapeHtml(onlyCorner?.name || 'Partner Corner')} • Separate corner basket`;
+          } else {
+            barText.innerHTML = 'Partner Corner Basket • Separate corner offers apply';
+          }
+        }
+      }
+      return;
+    }
 
     if (isEnabled) {
       if (trackEl) trackEl.style.display = '';
@@ -3705,13 +4167,13 @@ function initStorefrontApp() {
         }
         floatingBar.classList.add('is-unlocked');
         if (barIcon) barIcon.textContent = '🎉';
-        const savings = Math.round((subtotal * discountPct) / 100);
+        const savings = Number(offerBreakdown.mainDealDiscount || Math.round((mainBaseSubtotal * discountPct) / 100));
         if (savedBadge) {
           savedBadge.textContent = `Saved ₹${savings}`;
           savedBadge.style.display = 'inline-flex';
         }
         if (barText) {
-          barText.innerHTML = `🎉 <strong>Deals Unlocked!</strong> You save <span class="unlocked-bar-highlight">₹${savings}</span>`;
+          barText.innerHTML = `🎉 <strong>Deals Unlocked!</strong> You save <span class="unlocked-bar-highlight">₹${savings}</span>${offerBreakdown.hasOutsideCorners ? ' (Main Kitchen)' : ''}`;
         }
         if (barFill) {
           barFill.style.width = '100%';
@@ -3721,11 +4183,13 @@ function initStorefrontApp() {
         if (savedBadge) savedBadge.style.display = 'none';
         floatingBar.classList.remove('is-unlocked');
         if (barIcon) barIcon.textContent = '🔒';
-        const needed = Math.max(0, Math.round(minOrder - subtotal));
-        const pct = Math.min(100, Math.max(8, Math.round((subtotal / minOrder) * 100)));
+        const needed = Math.max(0, Math.round(minOrder - mainBaseSubtotal));
+        const pct = Math.min(100, Math.max(8, Math.round((mainBaseSubtotal / minOrder) * 100)));
         const customSubtext = (settings.unlockedDealsSubtext || '').trim();
         if (barText) {
-          if (customSubtext && !/^Shop for ₹\d+ to unlock special menu prices!$/i.test(customSubtext)) {
+          if (offerBreakdown.hasOutsideCorners) {
+            barText.innerHTML = `Add <strong>₹${needed}</strong> more in Main Kitchen to unlock <span class="unlocked-bar-highlight">${discountPct}% OFF</span>!`;
+          } else if (customSubtext && !/^Shop for ₹\d+ to unlock special menu prices!$/i.test(customSubtext)) {
             barText.innerHTML = `${escapeHtml(customSubtext)} (Add <strong>₹${needed}</strong> more for <span class="unlocked-bar-highlight">${discountPct}% OFF</span>!)`;
           } else {
             barText.innerHTML = `Add <strong>₹${needed}</strong> more to unlock <span class="unlocked-bar-highlight">${discountPct}% OFF</span> special prices!`;
@@ -3768,13 +4232,27 @@ function initStorefrontApp() {
     document.documentElement.style.overflow = 'hidden';
     if (typeof prewarmTurnstile === 'function') prewarmTurnstile();
 
-    // Auto-prefill active offer code so customer only needs to press Apply
+    // Auto-prefill active offer code only when basket has Main/store-promo-eligible items
     const settings = dataService.getSettings();
     const isOfferActive = settings.offerActive !== false;
     const activeCode = (settings.offerCode || 'SAVERA20').trim().toUpperCase();
-    if (cartPromoInput && isOfferActive && activeCode) {
-      if (!appliedPromo && (!cartPromoInput.value.trim() || cartPromoInput.value.trim().toUpperCase() === activeCode)) {
-        cartPromoInput.value = activeCode;
+    const drawerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+    const canPrefillStorePromo = !Array.isArray(cart) || cart.length === 0
+      || drawerBreakdown.mainCouponEligibleSubtotal > 0
+      || drawerBreakdown.outsideCornerIds.some((cid) => {
+        const c = drawerBreakdown.cornersMap?.get(cid);
+        return Boolean(c && settings.cornersCouponsMasterEnabled !== false && c.promoAllowed && !c.promoCode);
+      });
+    if (cartPromoInput) {
+      const curVal = cartPromoInput.value.trim().toUpperCase();
+      if (canPrefillStorePromo && isOfferActive && activeCode) {
+        if (!appliedPromo && (!curVal || curVal === (lastAutoPrefilledPromoCode || activeCode))) {
+          cartPromoInput.value = activeCode;
+          lastAutoPrefilledPromoCode = activeCode;
+        }
+      } else if (!canPrefillStorePromo && !appliedPromo && curVal === (lastAutoPrefilledPromoCode || activeCode)) {
+        cartPromoInput.value = '';
+        lastAutoPrefilledPromoCode = null;
       }
     }
 
@@ -3791,8 +4269,13 @@ function initStorefrontApp() {
     if (cartDrawerBackdrop) cartDrawerBackdrop.classList.remove('open');
     document.body.classList.remove('cart-drawer-open');
     document.documentElement.classList.remove('cart-drawer-open');
-    document.body.style.overflow = '';
-    document.documentElement.style.overflow = '';
+    if (
+      !(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) &&
+      !(cornerPageView && cornerPageView.classList.contains('open'))
+    ) {
+      document.body.style.overflow = '';
+      document.documentElement.style.overflow = '';
+    }
   }
 
   function closeCartDrawer() {
@@ -3846,6 +4329,11 @@ function initStorefrontApp() {
       if (navBtnOffers) setActiveCapsuleBtn(navBtnOffers);
       return;
     }
+    if ((cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) ||
+        (cornerPageView && cornerPageView.classList.contains('open'))) {
+      if (navBtnCorners) setActiveCapsuleBtn(navBtnCorners);
+      return;
+    }
     if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) {
       setActiveCapsuleBtn(navBtnTrack);
       return;
@@ -3871,9 +4359,1226 @@ function initStorefrontApp() {
   }
 
   // ==========================================
+  // STOREFRONT CORNERS MODAL (Live Track Style Dialog)
+  // ==========================================
+  function getCornerModalCartQtyMap() {
+    const map = new Map();
+    if (Array.isArray(cart)) {
+      for (let i = 0; i < cart.length; i++) {
+        const it = cart[i];
+        if (it && it.id) {
+          map.set(String(it.id), (map.get(String(it.id)) || 0) + (Number(it.quantity) || 0));
+        }
+      }
+    }
+    return map;
+  }
+
+  function formatCornerPrepChipText(cornerPrep) {
+    if (!cornerPrep) return '⏱️ 15–20 mins';
+    if (cornerPrep.minMins === 0 && cornerPrep.maxMins === 0) return '⚡ Instant Ready';
+    return `⏱️ ${cornerPrep.shortLabel}`;
+  }
+
+  function syncCornersModalCartUI() {
+    if (!cornersModalBackdrop) return;
+    const totalCount = Array.isArray(cart) ? cart.reduce((acc, i) => acc + (Number(i.quantity) || 0), 0) : 0;
+    const subtotal = Array.isArray(cart) ? cart.reduce((acc, i) => acc + ((Number(i.price) || 0) * (Number(i.quantity) || 0)), 0) : 0;
+    if (cornersModalCartBar) {
+      if (totalCount > 0) {
+        const cntEl = document.getElementById('corners-modal-cart-count');
+        const totEl = document.getElementById('corners-modal-cart-total');
+        if (cntEl) cntEl.textContent = `${totalCount} ${totalCount === 1 ? 'item' : 'items'} in basket`;
+        if (totEl) totEl.textContent = `₹${Math.round(subtotal)}`;
+        cornersModalCartBar.style.display = 'flex';
+      } else {
+        cornersModalCartBar.style.display = 'none';
+      }
+    }
+    if (!cornersModalBackdrop.classList.contains('open') || !cornersModalDetail || cornersModalDetail.style.display === 'none') {
+      return;
+    }
+    const qtyMap = getCornerModalCartQtyMap();
+    const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+    const cornersMap = typeof dataService.getCornersMap === 'function' ? dataService.getCornersMap() : new Map();
+    const activeCorner = activeCornerModalId ? cornersMap.get(String(activeCornerModalId).toLowerCase()) : null;
+    const isCornerOpen = !activeCorner || activeCorner.cornerType === 'personal' || ((activeCorner.isOpenByCorner ?? activeCorner.isOpen) !== false);
+
+    cornersModalDetail.querySelectorAll('.corner-dish-action-col[data-corner-dish-id]').forEach(col => {
+      const dishId = col.getAttribute('data-corner-dish-id');
+      if (!dishId) return;
+      const dish = allDishes.find(d => String(d.id) === String(dishId));
+      const qty = qtyMap.get(String(dishId)) || 0;
+      const isSoldOut = dish ? (dish.inStock === false) : false;
+      const sched = dish ? getDishScheduleStatus(dish, new Date()) : { isAvailable: true };
+      const canAdd = isCornerOpen && !isSoldOut && sched.isAvailable;
+
+      if (qty > 0) {
+        col.innerHTML = `
+          <div class="corner-dish-stepper">
+            <button type="button" class="corner-dish-step-btn" data-step="-1" aria-label="Decrease quantity">−</button>
+            <span class="corner-dish-step-qty">${qty}</span>
+            <button type="button" class="corner-dish-step-btn" data-step="1" aria-label="Increase quantity">+</button>
+          </div>
+        `;
+      } else {
+        const label = !isCornerOpen ? 'Closed' : (isSoldOut ? 'Sold Out' : (!sched.isAvailable ? 'Later' : 'Add +'));
+        col.innerHTML = `<button type="button" class="corner-dish-add-btn ${canAdd ? '' : 'is-disabled'}" data-corner-add="1">${label}</button>`;
+      }
+    });
+  }
+
+  function getCornerDishesForStorefront(cornerId, allDishes = [], allCats = []) {
+    const cid = String(cornerId || '').trim().toLowerCase();
+    if (!cid) return [];
+    const cornerCats = (Array.isArray(allCats) ? allCats : []).filter(
+      c => String(c?.cornerId || c?.corner_id || '').trim().toLowerCase() === cid
+    );
+    const cornerCatKeys = new Set();
+    cornerCats.forEach(c => {
+      if (c?.id) cornerCatKeys.add(String(c.id).trim().toLowerCase());
+      if (c?.slug) cornerCatKeys.add(String(c.slug).trim().toLowerCase());
+    });
+    return (Array.isArray(allDishes) ? allDishes : []).filter(d => {
+      if (!d) return false;
+      const dCid = String(d.cornerId || d.corner_id || '').trim().toLowerCase();
+      if (dCid) return dCid === cid;
+      const dCat = String(d.category || '').trim().toLowerCase();
+      return Boolean(dCat && cornerCatKeys.has(dCat));
+    });
+  }
+
+  function renderCornersModal() {
+    if (!cornersModalDirectory || !cornersModalList || !cornersModalDetail) return;
+    const rawEnabled = typeof dataService.getKitchenEnabledCorners === 'function'
+      ? dataService.getKitchenEnabledCorners()
+      : [];
+    const mainImgUrl = typeof dataService.getMainCornerImage === 'function'
+      ? dataService.getMainCornerImage()
+      : '/savera-logo.png';
+    const mainPrepRange = typeof dataService.getKitchenPrepTimeRange === 'function'
+      ? dataService.getKitchenPrepTimeRange()
+      : null;
+    const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+    const allCats = typeof dataService.getCategories === 'function' ? (dataService.getCategories() || []) : [];
+
+    // Prioritize Open corners ahead of Closed corners while keeping admin sortOrder
+    const enabledCorners = [...rawEnabled].sort((a, b) => {
+      const aOpen = a.cornerType === 'personal' || ((a.isOpenByCorner ?? a.isOpen) !== false);
+      const bOpen = b.cornerType === 'personal' || ((b.isOpenByCorner ?? b.isOpen) !== false);
+      if (aOpen !== bOpen) return aOpen ? -1 : 1;
+      return (Number(a.sortOrder || 0) - Number(b.sortOrder || 0)) || String(a.name || '').localeCompare(String(b.name || ''));
+    });
+
+    const selectedCorner = activeCornerModalId
+      ? enabledCorners.find(c => String(c.id).toLowerCase() === String(activeCornerModalId).toLowerCase())
+      : null;
+
+    if (!selectedCorner) {
+      activeCornerModalId = null;
+      activeCornerModalCategory = 'all';
+      cornersModalDetail.style.display = 'none';
+      cornersModalDetail.innerHTML = '';
+      cornersModalDirectory.style.display = 'block';
+
+      if (enabledCorners.length === 0) {
+        cornersModalList.innerHTML = '';
+        if (cornersModalEmpty) cornersModalEmpty.style.display = 'block';
+        syncCornersModalCartUI();
+        return;
+      }
+
+      if (cornersModalEmpty) cornersModalEmpty.style.display = 'none';
+      cornersModalList.innerHTML = enabledCorners.map(corner => {
+        const cid = String(corner.id || '').trim().toLowerCase();
+        const isPersonal = corner.cornerType === 'personal';
+        const isOpen = isPersonal || ((corner.isOpenByCorner ?? corner.isOpen) !== false);
+        const imgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+          ? dataService.sanitizeCornerImageUrl(corner.image, mainImgUrl)
+          : (corner.image || mainImgUrl);
+        const cornerPrep = resolveCornerPrepTimeRange(corner, mainPrepRange);
+        const prepChipText = formatCornerPrepChipText(cornerPrep);
+        const distLabel = isPersonal ? 'Inside Savera' : (formatCornerDistanceLabel(corner) || 'Partner Outlet');
+        const delivChip = corner.cornerType === 'outside'
+          ? (corner.cornerOnlyDeliveryMode === 'free'
+              ? 'Free Delivery'
+              : (corner.cornerOnlyDeliveryMode === 'fixed'
+                  ? `₹${Math.round(Number(corner.cornerOnlyDeliveryFee) || 0)} Delivery`
+                  : ''))
+          : '';
+        const cornerDishCount = getCornerDishesForStorefront(cid, allDishes, allCats).length;
+        const promoHtml = (corner.promoAllowed && corner.promoCode)
+          ? `<span class="corner-showcase-promo">Promo: ${escapeHtml(corner.promoCode)}</span>`
+          : '';
+        const safeName = escapeHtml(corner.name || 'Food Corner');
+
+        return `
+          <button type="button" class="corner-showcase-card ${isOpen ? 'is-open' : 'is-closed'}" data-corner-open-id="${escapeHtml(cid)}" aria-label="Open ${safeName}">
+            <div class="corner-showcase-media">
+              <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="corner-showcase-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+              <div class="corner-showcase-scrim" aria-hidden="true"></div>
+              <div class="corner-showcase-top-row">
+                <span class="corner-showcase-type-pill ${isPersonal ? 'is-personal' : ''}">
+                  <i class="fa-solid ${isPersonal ? 'fa-kitchen-set' : 'fa-location-dot'}"></i>
+                  ${escapeHtml(distLabel)}
+                </span>
+                <span class="corner-showcase-status-pill ${isOpen ? 'is-open' : 'is-closed'}">${isOpen ? 'Open Now' : 'Closed'}</span>
+              </div>
+              <div class="corner-showcase-bottom-row">
+                <span class="corner-showcase-prep-pill">${escapeHtml(prepChipText)}</span>
+                ${delivChip ? `<span class="corner-showcase-deliv-pill">${escapeHtml(delivChip)}</span>` : ''}
+              </div>
+            </div>
+            <div class="corner-showcase-body">
+              <div class="corner-showcase-text">
+                <h4 class="corner-showcase-name">${safeName}</h4>
+                <div class="corner-showcase-meta">
+                  <span>🍽️ ${cornerDishCount} ${cornerDishCount === 1 ? 'Dish' : 'Dishes'}</span>
+                  <span class="corner-showcase-meta-dot">•</span>
+                  <span>${escapeHtml(cornerPrep ? `Prep ${cornerPrep.shortLabel}` : 'Freshly Made')}</span>
+                  ${promoHtml}
+                </div>
+              </div>
+              <span class="corner-showcase-open-pill">
+                ${isOpen ? 'Open' : 'View'} <i class="fa-solid fa-arrow-right"></i>
+              </span>
+            </div>
+          </button>
+        `;
+      }).join('');
+
+      cornersModalList.querySelectorAll('.corner-showcase-card[data-corner-open-id]').forEach(cardBtn => {
+        cardBtn.addEventListener('click', () => {
+          const targetCid = cardBtn.getAttribute('data-corner-open-id');
+          if (!targetCid) return;
+          if (typeof openCornerPage === 'function' && cornerPageView) {
+            closeCornersModalInternal();
+            if (backNav && typeof backNav.removeStepDirect === 'function') {
+              backNav.removeStepDirect('corners-modal');
+            }
+            openCornerPage(targetCid, { fromDirectory: true });
+            return;
+          }
+          activeCornerModalId = targetCid;
+          activeCornerModalCategory = 'all';
+          renderCornersModal();
+          if (cornersModalScrollBody) cornersModalScrollBody.scrollTop = 0;
+        });
+      });
+
+      syncCornersModalCartUI();
+      return;
+    }
+
+    // View B: Fast In-Modal Corner Menu
+    cornersModalDirectory.style.display = 'none';
+    cornersModalDetail.style.display = 'block';
+
+    const cid = String(selectedCorner.id || '').trim().toLowerCase();
+    const isPersonal = selectedCorner.cornerType === 'personal';
+    const isOpen = isPersonal || ((selectedCorner.isOpenByCorner ?? selectedCorner.isOpen) !== false);
+    const imgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(selectedCorner.image, mainImgUrl)
+      : (selectedCorner.image || mainImgUrl);
+    const cornerPrep = resolveCornerPrepTimeRange(selectedCorner, mainPrepRange);
+    const prepChipText = formatCornerPrepChipText(cornerPrep);
+    const distLabel = isPersonal ? 'Inside Savera Kitchen' : (formatCornerDistanceLabel(selectedCorner) || 'Partner Outlet');
+    const delivText = selectedCorner.cornerType === 'outside'
+      ? (selectedCorner.cornerOnlyDeliveryMode === 'free'
+          ? 'Free Corner Delivery'
+          : (selectedCorner.cornerOnlyDeliveryMode === 'fixed'
+              ? `₹${Math.round(Number(selectedCorner.cornerOnlyDeliveryFee) || 0)} Delivery`
+              : 'Standard Delivery'))
+      : 'Main Kitchen Menu';
+
+    const cornerDishes = getCornerDishesForStorefront(cid, allDishes, allCats);
+
+    // Build category tabs from dishes in this corner
+    const catMap = new Map();
+    for (const d of cornerDishes) {
+      const slug = String(d.category || 'other').trim().toLowerCase();
+      if (!catMap.has(slug)) {
+        const catObj = allCats.find(c => (c.slug || c.id?.replace(/^cat-/, '')) === slug || c.id === d.category);
+        const label = catObj?.name || d.categoryName || (slug ? slug.replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()) : 'Menu');
+        catMap.set(slug, { slug, label, count: 0 });
+      }
+      catMap.get(slug).count += 1;
+    }
+    const cornerCats = Array.from(catMap.values());
+    if (activeCornerModalCategory !== 'all' && !catMap.has(activeCornerModalCategory)) {
+      activeCornerModalCategory = 'all';
+    }
+
+    const filteredDishes = activeCornerModalCategory === 'all'
+      ? cornerDishes
+      : cornerDishes.filter(d => String(d.category || 'other').trim().toLowerCase() === activeCornerModalCategory);
+
+    const qtyMap = getCornerModalCartQtyMap();
+    const now = new Date();
+    const safeName = escapeHtml(selectedCorner.name || 'Food Corner');
+
+    const catTabsHtml = cornerCats.length > 1
+      ? `
+        <div class="corners-detail-cats" role="tablist" aria-label="Corner Categories">
+          <button type="button" class="corners-cat-pill ${activeCornerModalCategory === 'all' ? 'active' : ''}" data-corner-cat="all">All (${cornerDishes.length})</button>
+          ${cornerCats.map(cat => `
+            <button type="button" class="corners-cat-pill ${activeCornerModalCategory === cat.slug ? 'active' : ''}" data-corner-cat="${escapeHtml(cat.slug)}">${escapeHtml(cat.label)} (${cat.count})</button>
+          `).join('')}
+        </div>
+      `
+      : '';
+
+    const dishesHtml = filteredDishes.length > 0
+      ? filteredDishes.map(dish => {
+          const safeDishId = escapeHtml(String(dish.id));
+          const dishName = escapeHtml(dish.name || 'Special Dish');
+          const rawImg = (typeof sanitizeDishImageUrl === 'function')
+            ? sanitizeDishImageUrl(dish.image || '/biryani-plate-1.png')
+            : (dish.image || '/biryani-plate-1.png');
+          const safeDishImg = escapeHtml(rawImg);
+          const priceNum = Math.round(Number(dish.price) || 0);
+          const origNum = (dish.originalPrice && Number(dish.originalPrice) > priceNum) ? Math.round(Number(dish.originalPrice)) : 0;
+          const isSoldOut = dish.inStock === false;
+          const sched = getDishScheduleStatus(dish, now);
+          const isUnavailable = !isOpen || isSoldOut || !sched.isAvailable;
+          const dishQty = qtyMap.get(String(dish.id)) || 0;
+          const dishTime = String(dish.time || '').trim() || (cornerPrep ? cornerPrep.shortLabel : '');
+          const statusSub = isSoldOut
+            ? 'Sold Out'
+            : (!sched.isAvailable ? (sched.countdownText || sched.message || 'Not serving now') : '');
+          const descText = statusSub || String(dish.desc || dish.description || '').trim();
+          const btnLabel = !isOpen ? 'Closed' : (isSoldOut ? 'Sold Out' : (!sched.isAvailable ? 'Later' : 'Add +'));
+
+          return `
+            <article class="corner-dish-row ${isUnavailable ? 'is-unavailable' : ''}" data-corner-dish-row="${safeDishId}">
+              <div class="corner-dish-tap-area" role="button" tabindex="0" data-open-dish-id="${safeDishId}">
+                <div class="corner-dish-thumb-wrap">
+                  <img src="${safeDishImg}" alt="${dishName}" class="corner-dish-thumb" loading="lazy" onerror="if(this.src.indexOf('/biryani-plate-1.png')===-1){this.src='/biryani-plate-1.png';}" />
+                </div>
+                <div class="corner-dish-info">
+                  ${dish.badge ? `<span class="corner-dish-badge">${escapeHtml(dish.badge)}</span>` : ''}
+                  <h4 class="corner-dish-name">${dishName}</h4>
+                  <div class="corner-dish-sub">
+                    ${dishTime ? `<span>⏱️ ${escapeHtml(dishTime)}</span>` : ''}
+                    ${descText ? `<span>${dishTime ? '• ' : ''}${escapeHtml(descText.slice(0, 48))}${descText.length > 48 ? '…' : ''}</span>` : ''}
+                  </div>
+                  <div class="corner-dish-price-row">
+                    <span class="corner-dish-price">₹${priceNum}</span>
+                    ${origNum ? `<span class="corner-dish-strike">₹${origNum}</span>` : ''}
+                  </div>
+                </div>
+              </div>
+              <div class="corner-dish-action-col" data-corner-dish-id="${safeDishId}">
+                ${dishQty > 0 ? `
+                  <div class="corner-dish-stepper">
+                    <button type="button" class="corner-dish-step-btn" data-step="-1" aria-label="Decrease quantity">−</button>
+                    <span class="corner-dish-step-qty">${dishQty}</span>
+                    <button type="button" class="corner-dish-step-btn" data-step="1" aria-label="Increase quantity">+</button>
+                  </div>
+                ` : `
+                  <button type="button" class="corner-dish-add-btn ${isUnavailable ? 'is-disabled' : ''}" data-corner-add="1">${btnLabel}</button>
+                `}
+              </div>
+            </article>
+          `;
+        }).join('')
+      : `<div class="corners-detail-empty">No items published in this corner yet.</div>`;
+
+    cornersModalDetail.innerHTML = `
+      <div class="corners-detail-topbar">
+        <button type="button" class="corners-detail-back-btn" id="corners-modal-back-btn">
+          <i class="fa-solid fa-arrow-left"></i> All Corners
+        </button>
+      </div>
+      <div class="corners-detail-hero">
+        <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="corners-detail-hero-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+        <div class="corners-detail-hero-scrim" aria-hidden="true"></div>
+        <div class="corners-detail-hero-content">
+          <div class="corners-detail-title-row">
+            <h3 class="corners-detail-name">${safeName}</h3>
+            <span class="corner-showcase-status-pill ${isOpen ? 'is-open' : 'is-closed'}">${isOpen ? 'Open Now' : 'Closed Now'}</span>
+          </div>
+          <div class="corners-detail-meta-chips">
+            <span class="corners-detail-chip is-prep">${escapeHtml(prepChipText)}</span>
+            <span class="corners-detail-chip">${escapeHtml(distLabel)}</span>
+            <span class="corners-detail-chip">${escapeHtml(delivText)}</span>
+          </div>
+        </div>
+      </div>
+      ${catTabsHtml}
+      <div class="corners-detail-dishes" id="corners-detail-dishes">
+        ${dishesHtml}
+      </div>
+    `;
+
+    const detailBackBtn = document.getElementById('corners-modal-back-btn');
+    if (detailBackBtn) {
+      detailBackBtn.addEventListener('click', () => {
+        activeCornerModalId = null;
+        activeCornerModalCategory = 'all';
+        renderCornersModal();
+        if (cornersModalScrollBody) cornersModalScrollBody.scrollTop = 0;
+      });
+    }
+
+    cornersModalDetail.querySelectorAll('.corners-cat-pill[data-corner-cat]').forEach(catBtn => {
+      catBtn.addEventListener('click', () => {
+        activeCornerModalCategory = catBtn.getAttribute('data-corner-cat') || 'all';
+        renderCornersModal();
+      });
+    });
+
+    cornersModalDetail.querySelectorAll('.corner-dish-tap-area[data-open-dish-id]').forEach(tapEl => {
+      const openTargetDish = () => {
+        const dishId = tapEl.getAttribute('data-open-dish-id');
+        const dish = cornerDishes.find(d => String(d.id) === String(dishId));
+        if (dish && typeof openFoodDetail === 'function') {
+          openFoodDetail(typeof getEnrichedDishDetail === 'function' ? getEnrichedDishDetail(dish) : dish);
+        }
+      };
+      tapEl.addEventListener('click', openTargetDish);
+      tapEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openTargetDish();
+        }
+      });
+    });
+
+    cornersModalDetail.querySelectorAll('.corner-dish-action-col[data-corner-dish-id]').forEach(col => {
+      col.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const dishId = col.getAttribute('data-corner-dish-id');
+        const dish = cornerDishes.find(d => String(d.id) === String(dishId));
+        if (!dish) return;
+        const stepBtn = ev.target.closest('.corner-dish-step-btn');
+        if (stepBtn) {
+          const delta = Number(stepBtn.getAttribute('data-step')) || 0;
+          if (delta) updateQuantity(dish.id, delta);
+          return;
+        }
+        const addBtn = ev.target.closest('.corner-dish-add-btn');
+        if (addBtn) {
+          const dishImg = (typeof sanitizeDishImageUrl === 'function')
+            ? sanitizeDishImageUrl(dish.image || '/biryani-plate-1.png')
+            : (dish.image || '/biryani-plate-1.png');
+          addToCart({
+            id: dish.id,
+            name: dish.name,
+            price: Number(dish.price) || 0,
+            image: dishImg,
+            cornerId: selectedCorner.id,
+            comboItems: dish.comboItems
+          }, addBtn, 1);
+        }
+      });
+    });
+
+    syncCornersModalCartUI();
+  }
+
+  let lastCornersModalLiveSyncAt = 0;
+
+  function openCornersModal(cornerIdToOpen = null, skipPushStep = false) {
+    if (cornerIdToOpen && cornerPageView && typeof openCornerPage === 'function') {
+      openCornerPage(cornerIdToOpen, { fromDirectory: false, skipPushStep });
+      return;
+    }
+    if (!cornersModalBackdrop) return;
+    if (cornerPageView && cornerPageView.classList.contains('open')) {
+      closeCornerPageInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corner-page');
+    }
+    if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) {
+      closeOffersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('offers-modal');
+    }
+    if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) {
+      closeOrderModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('order-modal');
+    }
+    const myOrdersEl = document.getElementById('modal-my-orders-backdrop');
+    if (myOrdersEl && myOrdersEl.classList.contains('open')) {
+      closeMyOrdersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('my-orders-modal');
+    }
+    const authEl = document.getElementById('auth-modal-backdrop');
+    if (authEl && authEl.classList.contains('open')) {
+      closeAuthModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('auth-modal');
+    }
+    if (typeof closeCategoryModal === 'function') {
+      const catEl = document.getElementById('cat-viewall-modal');
+      if (catEl && catEl.classList.contains('open')) {
+        closeCategoryModal();
+      }
+    }
+
+    activeCornerModalId = cornerIdToOpen || null;
+    activeCornerModalCategory = 'all';
+    renderCornersModal();
+
+    cornersModalBackdrop.classList.add('open');
+    document.body.classList.add('corners-modal-open');
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    if (cornersModalScrollBody) cornersModalScrollBody.scrollTop = 0;
+    if (navBtnCorners) setActiveCapsuleBtn(navBtnCorners);
+
+    if (!skipPushStep) {
+      backNav.pushStep('corners-modal', () => closeCornersModalInternal());
+    }
+
+    const cachedCorners = typeof dataService.getKitchenEnabledCorners === 'function'
+      ? dataService.getKitchenEnabledCorners()
+      : [];
+    const cachedDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+    const nowMs = Date.now();
+    const shouldForceRefresh = cachedCorners.length === 0 || cachedDishes.length === 0 || (nowMs - lastCornersModalLiveSyncAt > 1500);
+    if (shouldForceRefresh) {
+      lastCornersModalLiveSyncAt = nowMs;
+      Promise.allSettled([
+        typeof dataService.fetchPublicCorners === 'function' ? dataService.fetchPublicCorners(true) : Promise.resolve(),
+        typeof dataService.syncSettingsFromSupabase === 'function' ? dataService.syncSettingsFromSupabase(true) : Promise.resolve(),
+        typeof dataService.syncCategoriesFromSupabase === 'function' ? dataService.syncCategoriesFromSupabase(true) : Promise.resolve(),
+        typeof dataService.syncDishesFromSupabase === 'function' ? dataService.syncDishesFromSupabase(true) : Promise.resolve()
+      ]).then(() => {
+        if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+          renderCornersModal();
+        }
+      }).catch(() => {});
+    }
+  }
+  window.openCornersModal = openCornersModal;
+
+  function closeCornersModalInternal() {
+    if (!cornersModalBackdrop) return;
+    cornersModalBackdrop.classList.remove('open');
+    document.body.classList.remove('corners-modal-open');
+    activeCornerModalId = null;
+    activeCornerModalCategory = 'all';
+    if (!(cornerPageView && cornerPageView.classList.contains('open'))) {
+      document.body.style.overflow = '';
+      document.documentElement.style.overflow = '';
+    }
+    syncCapsuleNavWithScroll();
+  }
+
+  function closeCornersModal() {
+    if (backNav.isTopStep('corners-modal')) {
+      backNav.stepBack();
+    } else {
+      closeCornersModalInternal();
+      backNav.removeStepDirect('corners-modal');
+    }
+  }
+
+  if (cornersModalClose) {
+    cornersModalClose.addEventListener('click', closeCornersModal);
+  }
+  if (cornersModalBackdrop) {
+    cornersModalBackdrop.addEventListener('click', (e) => {
+      if (e.target === cornersModalBackdrop) closeCornersModal();
+    });
+  }
+  if (btnCornersViewCart) {
+    btnCornersViewCart.addEventListener('click', () => {
+      closeCornersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corners-modal');
+      setActiveCapsuleBtn(navBtnCart);
+      openCartDrawer();
+    });
+  }
+  if (btnCornersBrowseMain) {
+    btnCornersBrowseMain.addEventListener('click', () => {
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) closeCornersModal();
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        closeCornerPageInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corner-page');
+      }
+      const menuSec = document.getElementById('menu-section');
+      if (menuSec) menuSec.scrollIntoView({ behavior: 'smooth' });
+    });
+  }
+
+  // ==========================================
+  // DEDICATED FULL-SCREEN CORNER STOREFRONT PAGE
+  // ==========================================
+  function getCornerIdFromHash() {
+    try {
+      const match = String(window.location.hash || '').match(/^#corner=([^&#?]+)/i);
+      return match ? decodeURIComponent(match[1]).trim().toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function updateCornerUrlHash(cornerId) {
+    try {
+      const targetHash = cornerId ? `#corner=${encodeURIComponent(cornerId)}` : '';
+      if (targetHash) {
+        if (window.location.hash !== targetHash) {
+          window.history.replaceState(window.history.state || {}, document.title, targetHash);
+        }
+      } else if (/^#corner=/i.test(window.location.hash || '')) {
+        window.history.replaceState(
+          window.history.state || {},
+          document.title,
+          window.location.pathname + window.location.search
+        );
+      }
+    } catch {}
+  }
+
+  function syncCornerPageCartUI() {
+    const totalCount = Array.isArray(cart) ? cart.reduce((acc, i) => acc + (Number(i.quantity) || 0), 0) : 0;
+    const subtotal = Array.isArray(cart) ? cart.reduce((acc, i) => acc + ((Number(i.price) || 0) * (Number(i.quantity) || 0)), 0) : 0;
+    if (cornerPageTopbarCartCount) {
+      cornerPageTopbarCartCount.textContent = String(totalCount);
+    }
+    if (cornerPageCartBar) {
+      if (totalCount > 0 && cornerPageView && cornerPageView.classList.contains('open')) {
+        if (cornerPageCartCount) cornerPageCartCount.textContent = `${totalCount} ${totalCount === 1 ? 'item' : 'items'} in basket`;
+        if (cornerPageCartTotal) cornerPageCartTotal.textContent = `₹${Math.round(subtotal)}`;
+        cornerPageCartBar.style.display = 'block';
+      } else {
+        cornerPageCartBar.style.display = 'none';
+      }
+    }
+  }
+
+  function buildCornerDishTileHtml(dish, corner, isOpen, settings, now, favDishIds, subtotal, precomputedBreakdown = null) {
+    const safeDishId = escapeHtml(String(dish.id));
+    const dishName = String(dish.name || 'Special Dish');
+    const safeDishName = escapeHtml(dishName);
+    const rawCardImg = (typeof sanitizeDishImageUrl === 'function')
+      ? sanitizeDishImageUrl(dish.image || '/biryani-plate-1.png')
+      : (dish.image || '/biryani-plate-1.png');
+    const safeCardImg = escapeHtml(rawCardImg);
+    const rawPrice = Math.max(0, Math.round(Number(dish.price) || 0));
+    const origNum = (dish.originalPrice && Number(dish.originalPrice) > rawPrice) ? Math.round(Number(dish.originalPrice)) : 0;
+
+    const offerBreakdown = precomputedBreakdown || getCartOfferBreakdown(cart, appliedPromo, settings);
+    const cornerDishRef = corner?.id ? { ...dish, cornerId: corner.id } : dish;
+    const dealState = getDishDealVisualState(cornerDishRef, offerBreakdown, settings);
+    let priceHtml = `₹${rawPrice}`;
+    if (dealState.showDeal) {
+      const lockIcon = dealState.isUnlocked ? 'fa-lock-open' : 'fa-lock';
+      const discountPct = Number(dealState.discountPct || 15);
+      const dealPrice = Math.max(1, Math.round(rawPrice * (1 - discountPct / 100)));
+      priceHtml = `<span class="meta-deal-price" title="Unlock on orders ₹${dealState.minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span><span class="meta-strike-price">₹${rawPrice}</span>`;
+    } else if (origNum) {
+      priceHtml = `₹${rawPrice} <span class="meta-strike-price">₹${origNum}</span>`;
+    }
+
+    const isSoldOut = dish.inStock === false;
+    const sched = getDishScheduleStatus(dish, now);
+    const isUnavailable = !isOpen || isSoldOut || !sched.isAvailable;
+    const isComboItem = isComboDish(dish);
+    const dIdLower = String(dish.id || '').trim().toLowerCase();
+    const dNameLower = dishName.trim().toLowerCase();
+    const isFav = Boolean((dIdLower && favDishIds.has(dIdLower)) || (dNameLower && favDishIds.has(dNameLower)));
+
+    const extraClasses = [
+      'corner-recipe-card',
+      'food-card',
+      isComboItem ? 'is-combo-dish' : '',
+      isFav ? 'is-favorite' : '',
+      !isOpen ? 'is-corner-closed' : '',
+      isSoldOut ? 'is-out-of-stock' : '',
+      (!isSoldOut && sched.status === 'countdown') ? 'is-scheduled-countdown' : '',
+      (!isSoldOut && (sched.status === 'day_inactive' || sched.status === 'ended_today')) ? 'is-scheduled-inactive' : ''
+    ].filter(Boolean).join(' ');
+
+    let statusPillHtml = '';
+    if (isSoldOut) {
+      statusPillHtml = `<span class="recipe-card-stock-pill">Back Soon</span>`;
+    } else if (!isOpen) {
+      statusPillHtml = `<span class="recipe-card-stock-pill">Closed</span>`;
+    } else if (!sched.isAvailable) {
+      if (sched.status === 'countdown') {
+        statusPillHtml = `<span class="recipe-card-schedule-pill countdown-pill" data-dish-id="${safeDishId}"><i class="fa-solid fa-clock"></i> <span class="countdown-ticker" data-dish-id="${safeDishId}">${escapeHtml(sched.countdownText || '')}</span></span>`;
+      } else if (sched.status === 'day_inactive') {
+        statusPillHtml = `<span class="recipe-card-schedule-pill day-pill" data-dish-id="${safeDishId}"><i class="fa-regular fa-calendar-day"></i> <span>${escapeHtml(sched.badgeText || 'Special Days')}</span></span>`;
+      } else if (sched.status === 'ended_today') {
+        statusPillHtml = `<span class="recipe-card-schedule-pill ended-pill" data-dish-id="${safeDishId}"><i class="fa-solid fa-moon"></i> <span>Closed for Today</span></span>`;
+      }
+    } else if (sched.status === 'active_window' && dish.timeRestricted) {
+      statusPillHtml = `<span class="recipe-card-schedule-pill active-window-pill" data-dish-id="${safeDishId}"><i class="fa-solid fa-fire"></i> <span>Till ${escapeHtml(formatTime12h(dish.availableTo))}</span></span>`;
+    }
+
+    const badgeHtml = (dish.badge && String(dish.badge).trim())
+      ? `<span class="recipe-card-badge-pill">${escapeHtml(String(dish.badge).trim())}</span>`
+      : '';
+
+    return `
+      <article
+        class="${extraClasses}"
+        data-id="${safeDishId}"
+        data-category="${escapeHtml(String(dish.category || 'other'))}"
+        data-corner-id="${escapeHtml(String(corner.id || ''))}"
+        data-combo="${isComboItem ? 'true' : 'false'}"
+        tabindex="0"
+        aria-label="${safeDishName}"
+      >
+        <div class="recipe-card-inner is-img-loading">
+          ${statusPillHtml}
+          ${badgeHtml}
+          <img src="${safeCardImg}" alt="${safeDishName}" class="recipe-img food-card-img" loading="lazy" decoding="async" onerror="if(this.src.indexOf('/biryani-plate-1.png')===-1){this.src='/biryani-plate-1.png';}" />
+          <div class="recipe-overlay"></div>
+          <button
+            type="button"
+            class="btn-glass-add btn-add-cart"
+            data-id="${safeDishId}"
+            data-name="${safeDishName}"
+            data-price="${rawPrice}"
+            data-image="${safeCardImg}"
+            data-corner-id="${escapeHtml(String(corner.id || ''))}"
+            title="${isUnavailable ? (isSoldOut ? 'Back Soon' : (!isOpen ? 'Corner Closed' : 'Currently Unavailable')) : 'Add to basket'}"
+            aria-label="Add ${safeDishName} to cart"
+            ${isUnavailable ? 'disabled' : ''}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+          <div class="recipe-bottom-info">
+            <h3 class="recipe-title">${safeDishName}</h3>
+            <div class="recipe-meta-sub">
+              <span class="meta-price">${priceHtml}</span>
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderCornerPage() {
+    if (!cornerPageView || !cornerPageHero || !cornerPageGrid) return;
+    const rawEnabled = typeof dataService.getKitchenEnabledCorners === 'function'
+      ? dataService.getKitchenEnabledCorners()
+      : [];
+    const selectedCorner = activeCornerPageId
+      ? rawEnabled.find(c => String(c.id).toLowerCase() === String(activeCornerPageId).toLowerCase())
+      : null;
+
+    if (!selectedCorner) {
+      if (cornerPageView.classList.contains('open')) {
+        closeCornerPage();
+        showToast('This Corner counter is currently unavailable.', 'info');
+      }
+      return;
+    }
+
+    const cid = String(selectedCorner.id || '').trim().toLowerCase();
+    const isPersonal = selectedCorner.cornerType === 'personal';
+    const isOpen = isPersonal || ((selectedCorner.isOpenByCorner ?? selectedCorner.isOpen) !== false);
+    const mainImgUrl = typeof dataService.getMainCornerImage === 'function'
+      ? dataService.getMainCornerImage()
+      : '/savera-logo.png';
+    const imgUrl = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(selectedCorner.image, mainImgUrl)
+      : (selectedCorner.image || mainImgUrl);
+    const mainPrepRange = typeof dataService.getKitchenPrepTimeRange === 'function'
+      ? dataService.getKitchenPrepTimeRange()
+      : null;
+    const cornerPrep = resolveCornerPrepTimeRange(selectedCorner, mainPrepRange);
+    const prepChipText = formatCornerPrepChipText(cornerPrep);
+    const distLabel = isPersonal ? 'Inside Savera Kitchen' : (formatCornerDistanceLabel(selectedCorner) || 'Partner Outlet');
+    const delivText = selectedCorner.cornerType === 'outside'
+      ? (selectedCorner.cornerOnlyDeliveryMode === 'free'
+          ? 'Free Corner Delivery'
+          : (selectedCorner.cornerOnlyDeliveryMode === 'fixed'
+              ? `₹${Math.round(Number(selectedCorner.cornerOnlyDeliveryFee) || 0)} Delivery`
+              : 'Standard Delivery'))
+      : 'Main Kitchen Menu';
+    const safeName = escapeHtml(selectedCorner.name || 'Food Corner');
+
+    const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+    const allCats = typeof dataService.getCategories === 'function' ? (dataService.getCategories() || []) : [];
+    const cornerDishes = getCornerDishesForStorefront(cid, allDishes, allCats);
+
+    if (cornerPageTopbarAvatar) cornerPageTopbarAvatar.src = imgUrl;
+    if (cornerPageTopbarName) cornerPageTopbarName.textContent = selectedCorner.name || 'Food Corner';
+    if (cornerPageTopbarSub) {
+      cornerPageTopbarSub.textContent = isOpen
+        ? `Open Now • ${cornerPrep ? cornerPrep.shortLabel : '15–20 mins'}`
+        : 'Currently Closed';
+      cornerPageTopbarSub.classList.toggle('is-closed', !isOpen);
+    }
+
+    const promoChipHtml = (selectedCorner.promoAllowed && selectedCorner.promoCode)
+      ? `<span class="corners-detail-chip">🎟️ Code: ${escapeHtml(selectedCorner.promoCode)}</span>`
+      : '';
+
+    cornerPageHero.innerHTML = `
+      <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="corner-page-hero-img" loading="eager" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+      <div class="corner-page-hero-scrim" aria-hidden="true"></div>
+      <div class="corner-page-hero-body">
+        <div class="corners-detail-title-row">
+          <h2 class="corners-detail-name">${safeName}</h2>
+          <span class="corner-showcase-status-pill ${isOpen ? 'is-open' : 'is-closed'}">${isOpen ? 'Open Now' : 'Closed Now'}</span>
+        </div>
+        <div class="corners-detail-meta-chips">
+          <span class="corners-detail-chip is-prep">${escapeHtml(prepChipText)}</span>
+          <span class="corners-detail-chip">${escapeHtml(distLabel)}</span>
+          <span class="corners-detail-chip">${escapeHtml(delivText)}</span>
+          <span class="corners-detail-chip">🍽️ ${cornerDishes.length} ${cornerDishes.length === 1 ? 'Dish' : 'Dishes'}</span>
+          ${promoChipHtml}
+        </div>
+      </div>
+    `;
+
+    // Round Category Balls inside this Corner page (matching Main Kitchen category visual language)
+    const customCatImages = typeof dataService.getCategoryImages === 'function'
+      ? (dataService.getCategoryImages() || {})
+      : {};
+    const findCornerCatObj = (dish) => {
+      const dCatRaw = String(dish?.category || '').trim().toLowerCase();
+      const dCatName = String(dish?.categoryName || '').trim().toLowerCase();
+      return allCats.find(c => {
+        if (!c) return false;
+        const cId = String(c.id || '').trim().toLowerCase();
+        const cSlug = String(c.slug || (c.id ? c.id.replace(/^cat-/i, '') : '')).trim().toLowerCase();
+        const cName = String(c.name || '').trim().toLowerCase();
+        return (dCatRaw && (cSlug === dCatRaw || cId === dCatRaw || cName === dCatRaw)) ||
+               (dCatName && (cName === dCatName || cSlug === dCatName));
+      }) || null;
+    };
+    const resolveCornerDishCatKey = (dish, catObj) => {
+      if (catObj) {
+        const canonical = String(catObj.slug || (catObj.id ? catObj.id.replace(/^cat-/i, '') : '')).trim().toLowerCase();
+        if (canonical) return canonical;
+      }
+      return String(dish?.category || 'other').trim().toLowerCase() || 'other';
+    };
+
+    const catMap = new Map();
+    for (const d of cornerDishes) {
+      const catObj = findCornerCatObj(d);
+      const slug = resolveCornerDishCatKey(d, catObj);
+      const rawDishImg = (d.image || '').trim();
+      const fallbackDishImg = rawDishImg ? sanitizeDishImageUrl(rawDishImg) : '';
+      if (!catMap.has(slug)) {
+        const label = catObj?.name || d.categoryName || (slug ? slug.replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()) : 'Menu');
+        const rawCatImg = String(
+          catObj?.image ||
+          customCatImages[catObj?.id] ||
+          customCatImages[slug] ||
+          ''
+        ).trim();
+        const sanitizedCatImg = rawCatImg
+          ? (typeof dataService.sanitizeCategoryImageUrl === 'function'
+              ? dataService.sanitizeCategoryImageUrl(rawCatImg)
+              : rawCatImg)
+          : '';
+        catMap.set(slug, {
+          slug,
+          label,
+          count: 0,
+          image: sanitizedCatImg || fallbackDishImg || '',
+          hasCustomCatImg: Boolean(sanitizedCatImg),
+          emoji: catObj?.emoji || '🍽️'
+        });
+      } else if (!catMap.get(slug).image && fallbackDishImg) {
+        catMap.get(slug).image = fallbackDishImg;
+      }
+      catMap.get(slug).count += 1;
+    }
+    const cornerCats = Array.from(catMap.values());
+    if (activeCornerPageCategory !== 'all' && !catMap.has(activeCornerPageCategory)) {
+      activeCornerPageCategory = 'all';
+    }
+
+    const buildCornerCatCircleHtml = ({ slug, label, count, image, emoji, isActive, forceCoverPhoto = false }) => {
+      const safeLabel = escapeHtml(label);
+      const safeEmoji = escapeHtml(emoji || '🍽️');
+      const roundClass = image && (forceCoverPhoto || isRoundPhotoCategoryUrl(image)) ? ' is-round-photo' : '';
+      const visualHtml = image
+        ? `<img src="${escapeHtml(image)}" alt="${safeLabel}" class="corner-cat-circle-img${roundClass}" loading="lazy" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+           <span class="corner-cat-circle-fallback" style="display:none;">${safeEmoji}</span>`
+        : `<span class="corner-cat-circle-fallback">${safeEmoji}</span>`;
+      return `
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${isActive ? 'true' : 'false'}"
+          class="corner-cat-circle-item ${isActive ? 'active' : ''}"
+          data-corner-page-cat="${escapeHtml(slug)}"
+          title="${safeLabel} (${count})"
+        >
+          <span class="corner-cat-circle-wrap">
+            ${visualHtml}
+            <span class="corner-cat-check-badge"><i class="fa-solid fa-check"></i></span>
+          </span>
+          <span class="corner-cat-circle-name">${safeLabel} <span class="corner-cat-count">(${count})</span></span>
+        </button>
+      `;
+    };
+
+    if (cornerPageCats) {
+      if (cornerCats.length > 0) {
+        const prevCatsScrollLeft = cornerPageCats.scrollLeft || 0;
+        cornerPageCats.style.display = 'flex';
+        const isDefaultLogo = /\/savera-logo\.png(?:$|\?)/i.test(String(imgUrl || ''));
+        const allBtnHtml = buildCornerCatCircleHtml({
+          slug: 'all',
+          label: 'All',
+          count: cornerDishes.length,
+          image: imgUrl,
+          emoji: selectedCorner.emoji || '🍽️',
+          isActive: activeCornerPageCategory === 'all',
+          forceCoverPhoto: !isDefaultLogo
+        });
+        const catBtnsHtml = cornerCats.map(cat => buildCornerCatCircleHtml({
+          slug: cat.slug,
+          label: cat.label,
+          count: cat.count,
+          image: cat.image,
+          emoji: cat.emoji,
+          isActive: activeCornerPageCategory === cat.slug,
+          forceCoverPhoto: !cat.hasCustomCatImg
+        })).join('');
+        cornerPageCats.innerHTML = `${allBtnHtml}${catBtnsHtml}`;
+        if (prevCatsScrollLeft > 0) cornerPageCats.scrollLeft = prevCatsScrollLeft;
+        cornerPageCats.querySelectorAll('.corner-cat-circle-item[data-corner-page-cat]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            activeCornerPageCategory = btn.getAttribute('data-corner-page-cat') || 'all';
+            renderCornerPage();
+          });
+        });
+      } else {
+        cornerPageCats.innerHTML = '';
+        cornerPageCats.style.display = 'none';
+      }
+    }
+
+    const q = String(activeCornerPageSearch || '').trim().toLowerCase();
+    const filteredDishes = cornerDishes.filter(d => {
+      if (activeCornerPageCategory !== 'all' && resolveCornerDishCatKey(d, findCornerCatObj(d)) !== activeCornerPageCategory) {
+        return false;
+      }
+      if (q) {
+        const hay = `${d.name || ''} ${d.categoryName || ''} ${d.category || ''} ${d.description || d.desc || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (btnCornerPageClearSearch) {
+      btnCornerPageClearSearch.style.display = q ? 'inline-flex' : 'none';
+    }
+
+    const settings = dataService.getSettings();
+    const now = new Date();
+    const favDishIds = getFavoriteDishIds();
+    const subtotal = Array.isArray(cart) ? cart.reduce((acc, i) => acc + ((Number(i.price) || 0) * (Number(i.quantity) || 0)), 0) : 0;
+    const cornerPageOfferBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+
+    if (filteredDishes.length > 0) {
+      if (cornerPageEmpty) cornerPageEmpty.style.display = 'none';
+      cornerPageGrid.style.display = 'grid';
+      cornerPageGrid.innerHTML = filteredDishes
+        .map(d => buildCornerDishTileHtml(d, selectedCorner, isOpen, settings, now, favDishIds, subtotal, cornerPageOfferBreakdown))
+        .join('');
+      cornerPageGrid.querySelectorAll('.recipe-img').forEach(img => {
+        if (typeof setupImageSkeleton === 'function') setupImageSkeleton(img);
+      });
+      if (typeof updateMenuCardSteppers === 'function') updateMenuCardSteppers();
+    } else {
+      cornerPageGrid.innerHTML = '';
+      cornerPageGrid.style.display = 'none';
+      if (cornerPageEmpty) {
+        cornerPageEmpty.style.display = 'block';
+        if (cornerPageEmptyTitle) {
+          cornerPageEmptyTitle.textContent = q
+            ? `No dishes matching "${activeCornerPageSearch.trim()}"`
+            : 'No dishes published in this corner yet';
+        }
+        if (cornerPageEmptySub) {
+          cornerPageEmptySub.textContent = q
+            ? 'Try a different keyword or clear the search filter.'
+            : 'Check back soon for fresh items from this Corner counter.';
+        }
+      }
+    }
+
+    syncCornerPageCartUI();
+  }
+
+  function closeCornerPageInternal() {
+    if (!cornerPageView) return;
+    cornerPageView.classList.remove('open');
+    cornerPageView.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('corner-page-open');
+    activeCornerPageId = null;
+    activeCornerPageCategory = 'all';
+    activeCornerPageSearch = '';
+    cornerPageOpenedFromDirectory = false;
+    if (cornerPageSearchInput) cornerPageSearchInput.value = '';
+    if (btnCornerPageClearSearch) btnCornerPageClearSearch.style.display = 'none';
+    if (cornerPageCartBar) cornerPageCartBar.style.display = 'none';
+    updateCornerUrlHash('');
+    if (!(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open'))) {
+      document.body.style.overflow = '';
+      document.documentElement.style.overflow = '';
+    }
+    syncCapsuleNavWithScroll();
+  }
+
+  function closeCornerPage() {
+    if (backNav.isTopStep('corner-page')) {
+      backNav.stepBack();
+    } else {
+      closeCornerPageInternal();
+      backNav.removeStepDirect('corner-page');
+    }
+  }
+
+  function openCornerPage(cornerId, { fromDirectory = false, skipPushStep = false, skipHashUpdate = false } = {}) {
+    if (!cornerPageView || !cornerId) return;
+    const targetCid = String(cornerId).trim().toLowerCase();
+    const enabled = typeof dataService.getKitchenEnabledCorners === 'function'
+      ? dataService.getKitchenEnabledCorners()
+      : [];
+    const found = enabled.find(c => String(c.id).toLowerCase() === targetCid);
+    if (!found) return;
+
+    if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+      closeCornersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corners-modal');
+    }
+    if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) {
+      closeOffersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('offers-modal');
+    }
+    if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) {
+      closeOrderModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('order-modal');
+    }
+    const myOrdersEl = document.getElementById('modal-my-orders-backdrop');
+    if (myOrdersEl && myOrdersEl.classList.contains('open')) {
+      closeMyOrdersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('my-orders-modal');
+    }
+    const authEl = document.getElementById('auth-modal-backdrop');
+    if (authEl && authEl.classList.contains('open')) {
+      closeAuthModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('auth-modal');
+    }
+    if (typeof closeCategoryModal === 'function') {
+      const catEl = document.getElementById('cat-viewall-modal');
+      if (catEl && catEl.classList.contains('open')) closeCategoryModal();
+    }
+
+    if (activeCornerPageId !== found.id) {
+      activeCornerPageCategory = 'all';
+      activeCornerPageSearch = '';
+      if (cornerPageSearchInput) cornerPageSearchInput.value = '';
+    }
+    activeCornerPageId = found.id;
+    cornerPageOpenedFromDirectory = Boolean(fromDirectory);
+
+    renderCornerPage();
+    cornerPageView.classList.add('open');
+    cornerPageView.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('corner-page-open');
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    if (cornerPageScroll) cornerPageScroll.scrollTop = 0;
+    if (navBtnCorners) setActiveCapsuleBtn(navBtnCorners);
+
+    if (!skipHashUpdate) {
+      updateCornerUrlHash(found.id);
+    }
+    if (!skipPushStep) {
+      backNav.pushStep('corner-page', () => closeCornerPageInternal());
+    }
+    syncCornerPageCartUI();
+
+    const nowMs = Date.now();
+    if (nowMs - lastCornersModalLiveSyncAt > 1500) {
+      lastCornersModalLiveSyncAt = nowMs;
+      Promise.allSettled([
+        typeof dataService.fetchPublicCorners === 'function' ? dataService.fetchPublicCorners(true) : Promise.resolve(),
+        typeof dataService.syncSettingsFromSupabase === 'function' ? dataService.syncSettingsFromSupabase(true) : Promise.resolve(),
+        typeof dataService.syncCategoriesFromSupabase === 'function' ? dataService.syncCategoriesFromSupabase(true) : Promise.resolve(),
+        typeof dataService.syncDishesFromSupabase === 'function' ? dataService.syncDishesFromSupabase(true) : Promise.resolve()
+      ]).then(() => {
+        if (cornerPageView && cornerPageView.classList.contains('open')) {
+          renderCornerPage();
+        }
+      }).catch(() => {});
+    }
+  }
+  window.openCornerPage = openCornerPage;
+
+  if (cornerPageGrid) {
+    cornerPageGrid.addEventListener('click', (e) => {
+      const addBtn = e.target.closest('.btn-add-cart');
+      if (addBtn) {
+        e.stopPropagation();
+        const btnDishId = addBtn.getAttribute('data-id');
+        const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+        const liveDish = (typeof dataService.getDishById === 'function' ? dataService.getDishById(btnDishId) : null) || allDishes.find(d => d.id === btnDishId);
+        if (liveDish) {
+          const dishSched = getDishScheduleStatus(liveDish, new Date());
+          if (!dishSched.isAvailable) {
+            if (dishSched.status === 'countdown') {
+              showToast(`⏰ "${liveDish.name}" serving starts in ${dishSched.countdownText.replace('Starts in ', '')} (at ${formatTime12h(liveDish.availableFrom)}).`, 'info');
+            } else if (dishSched.status === 'day_inactive') {
+              showToast(`📅 "${liveDish.name}" is ${dishSched.message}.`, 'info');
+            } else if (dishSched.status === 'ended_today') {
+              showToast(`🌙 "${liveDish.name}" serving ended for today.`, 'info');
+            } else {
+              showToast(`Sorry, "${liveDish.name}" is not currently available.`, 'info');
+            }
+            return;
+          }
+        }
+        if (addBtn.disabled || addBtn.hasAttribute('disabled')) {
+          const cardClosed = Boolean(addBtn.closest('.is-corner-closed'));
+          showToast(cardClosed ? '⏳ This Corner counter is currently closed.' : 'Sorry, this dish will be back soon! ⏳', 'info');
+          return;
+        }
+        const comboAttr = liveDish ? liveDish.comboItems : undefined;
+        addToCart({
+          id: addBtn.getAttribute('data-id'),
+          name: addBtn.getAttribute('data-name'),
+          price: parseFloat(addBtn.getAttribute('data-price')),
+          image: addBtn.getAttribute('data-image'),
+          cornerId: addBtn.getAttribute('data-corner-id') || activeCornerPageId || undefined,
+          ...(comboAttr ? { comboItems: comboAttr } : {})
+        }, addBtn, 1);
+        return;
+      }
+
+      const plusBtn = e.target.closest('.card-stepper-plus');
+      if (plusBtn) {
+        e.stopPropagation();
+        const id = plusBtn.getAttribute('data-id');
+        if (id) {
+          updateQuantity(id, 1);
+          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            try { navigator.vibrate(12); } catch (_) {}
+          }
+        }
+        return;
+      }
+
+      const minusBtn = e.target.closest('.card-stepper-minus');
+      if (minusBtn) {
+        e.stopPropagation();
+        const id = minusBtn.getAttribute('data-id');
+        if (id) {
+          updateQuantity(id, -1);
+          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            try { navigator.vibrate(12); } catch (_) {}
+          }
+        }
+        return;
+      }
+
+      const card = e.target.closest('.corner-recipe-card');
+      if (card) {
+        const btn = card.querySelector('.btn-add-cart');
+        const id = card.getAttribute('data-id') || btn?.getAttribute('data-id');
+        const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+        const liveDish = (typeof dataService.getDishById === 'function' ? dataService.getDishById(id) : null) || allDishes.find(d => d.id === id);
+        if (liveDish && typeof openFoodDetail === 'function') {
+          openFoodDetail(getEnrichedDishDetail(liveDish));
+        }
+      }
+    });
+    cornerPageGrid.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (e.target.closest('button')) return;
+      const card = e.target.closest('.corner-recipe-card');
+      if (!card) return;
+      e.preventDefault();
+      const id = card.getAttribute('data-id');
+      const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+      const liveDish = (typeof dataService.getDishById === 'function' ? dataService.getDishById(id) : null) || allDishes.find(d => d.id === id);
+      if (liveDish && typeof openFoodDetail === 'function') {
+        openFoodDetail(getEnrichedDishDetail(liveDish));
+      }
+    });
+  }
+
+  if (btnCornerPageBack) {
+    btnCornerPageBack.addEventListener('click', () => {
+      const returnToDir = cornerPageOpenedFromDirectory;
+      if (returnToDir && cornersModalBackdrop) {
+        closeCornerPageInternal();
+        openCornersModal(null, false);
+        if (backNav && typeof backNav.removeStepDirect === 'function') {
+          backNav.removeStepDirect('corner-page');
+        }
+        return;
+      }
+      closeCornerPage();
+    });
+  }
+  if (btnCornerPageSwitch) {
+    btnCornerPageSwitch.addEventListener('click', () => {
+      openCornersModal(null, false);
+    });
+  }
+  const openCartFromCornerPage = () => {
+    setActiveCapsuleBtn(navBtnCart);
+    openCartDrawer();
+  };
+  if (btnCornerPageCart) {
+    btnCornerPageCart.addEventListener('click', openCartFromCornerPage);
+  }
+  if (btnCornerPageViewCart) {
+    btnCornerPageViewCart.addEventListener('click', openCartFromCornerPage);
+  }
+  if (cornerPageSearchInput) {
+    cornerPageSearchInput.addEventListener('input', (e) => {
+      activeCornerPageSearch = e.target.value || '';
+      renderCornerPage();
+    });
+  }
+  if (btnCornerPageClearSearch) {
+    btnCornerPageClearSearch.addEventListener('click', () => {
+      activeCornerPageSearch = '';
+      if (cornerPageSearchInput) cornerPageSearchInput.value = '';
+      renderCornerPage();
+    });
+  }
+  window.addEventListener('hashchange', () => {
+    const hashCid = getCornerIdFromHash();
+    if (hashCid) {
+      if (!(cornerPageView && cornerPageView.classList.contains('open')) || String(activeCornerPageId || '').toLowerCase() !== hashCid) {
+        openCornerPage(hashCid, { fromDirectory: false, skipHashUpdate: true });
+      }
+    } else if (cornerPageView && cornerPageView.classList.contains('open')) {
+      closeCornerPage();
+    }
+  });
+  const initialCornerHashId = getCornerIdFromHash();
+  if (initialCornerHashId) {
+    openCornerPage(initialCornerHashId, { fromDirectory: false, skipHashUpdate: true });
+  }
+
+  // ==========================================
   // SPECIAL OFFERS POPUP MODAL
   // ==========================================
   function openOffersModal(skipPushStep = false) {
+    if (cornerPageView && cornerPageView.classList.contains('open')) {
+      closeCornerPageInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') {
+        backNav.removeStepDirect('corner-page');
+      }
+    }
+    if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+      closeCornersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') {
+        backNav.removeStepDirect('corners-modal');
+      }
+    }
     if (authModalBackdrop && authModalBackdrop.classList.contains('open')) {
       closeAuthModalInternal();
       if (backNav && typeof backNav.removeStepDirect === 'function') {
@@ -3909,6 +5614,8 @@ function initStorefrontApp() {
 
   if (navBtnHome) {
     navBtnHome.addEventListener('click', () => {
+      if (cornerPageView && cornerPageView.classList.contains('open')) closeCornerPage();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) closeCornersModal();
       if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
       if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
       if (typeof closeCategoryModal === 'function') closeCategoryModal();
@@ -3919,6 +5626,8 @@ function initStorefrontApp() {
 
   if (navBtnMenu) {
     navBtnMenu.addEventListener('click', () => {
+      if (cornerPageView && cornerPageView.classList.contains('open')) closeCornerPage();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) closeCornersModal();
       if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
       if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
       if (typeof closeCategoryModal === 'function') closeCategoryModal();
@@ -3932,6 +5641,14 @@ function initStorefrontApp() {
   if (navBtnCategory) {
     navBtnCategory.addEventListener('click', (e) => {
       e.preventDefault();
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        closeCornerPageInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corner-page');
+      }
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        closeCornersModalInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corners-modal');
+      }
       if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
       if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
 
@@ -3957,9 +5674,21 @@ function initStorefrontApp() {
   // Corners Button on Floating Bar & Mobile Drawer
   function handleCornersNavClick(e) {
     if (e) e.preventDefault();
+    if (cornersModalBackdrop) {
+      if (cornersModalBackdrop.classList.contains('open')) {
+        closeCornersModal();
+      } else {
+        openCornersModal();
+      }
+      return;
+    }
     if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
     if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
     if (typeof closeCategoryModal === 'function') closeCategoryModal();
+    if (STOREFRONT_CORNERS_PARKED) {
+      if (navBtnCorners) setActiveCapsuleBtn(navBtnCorners);
+      return;
+    }
     const enabledCorners = typeof dataService.getKitchenEnabledCorners === 'function'
       ? dataService.getKitchenEnabledCorners()
       : [];
@@ -4049,6 +5778,14 @@ function initStorefrontApp() {
 
   if (navBtnTrack) {
     navBtnTrack.addEventListener('click', () => {
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        closeCornerPageInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corner-page');
+      }
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        closeCornersModalInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corners-modal');
+      }
       if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
       if (typeof closeCategoryModal === 'function') closeCategoryModal();
       openOrderModal(null, false);
@@ -4099,6 +5836,10 @@ function initStorefrontApp() {
 
   if (navBtnProfile) {
     navBtnProfile.addEventListener('click', () => {
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        closeCornersModalInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corners-modal');
+      }
       if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
       if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
       if (typeof closeCategoryModal === 'function') closeCategoryModal();
@@ -4127,6 +5868,10 @@ function initStorefrontApp() {
   if (navBtnCart) {
     navBtnCart.addEventListener('click', (e) => {
       e.preventDefault();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        closeCornersModalInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corners-modal');
+      }
       if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
       if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
       if (typeof closeCategoryModal === 'function') closeCategoryModal();
@@ -4138,6 +5883,10 @@ function initStorefrontApp() {
   if (navCircleProfile) {
     navCircleProfile.addEventListener('click', (e) => {
       e.preventDefault();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        closeCornersModalInternal();
+        if (backNav && typeof backNav.removeStepDirect === 'function') backNav.removeStepDirect('corners-modal');
+      }
       if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
       if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
       openAuthModal();
@@ -4205,33 +5954,40 @@ function initStorefrontApp() {
   // ==========================================
   function applyPromoCode(code) {
     const settings = dataService.getSettings();
-    const cleanCode = code.trim().toUpperCase();
+    const cleanCode = String(code || '').trim().toUpperCase();
     const activeCode = (settings.offerCode || 'SAVERA20').trim().toUpperCase();
 
-    if (settings.offerActive === false && cleanCode === activeCode) {
+    const offerBreakdown = getCartOfferBreakdown(cart, cleanCode, settings);
+    const hasCornerCodeMatch = offerBreakdown.outsideCornerIds.some((cid) => {
+      const c = offerBreakdown.cornersMap?.get(cid);
+      return Boolean(c && settings.cornersCouponsMasterEnabled !== false && c.promoAllowed && c.promoCode && c.promoCode === cleanCode);
+    });
+
+    if (settings.offerActive === false && cleanCode === activeCode && !hasCornerCodeMatch) {
       promoStatusMsg.style.color = '#DC2626';
       promoStatusMsg.textContent = 'Special promotional offers are currently paused.';
       showToast('⚠️ No active promotional offer available at this moment.', 'warning');
       return;
     }
 
-    const subtotal = cart.reduce((acc, it) => acc + (it.price * it.quantity), 0);
-    const promoResult = evaluatePromoCode(cleanCode, subtotal, settings);
+    const mainPromoEval = evaluatePromoCode(cleanCode, offerBreakdown.mainCouponEligibleSubtotal, settings);
+    const mainQualifiesFreeDelivery = Boolean(mainPromoEval && mainPromoEval.valid && mainPromoEval.meetsMinOrder && mainPromoEval.freeDelivery && offerBreakdown.mainCouponEligibleSubtotal > 0);
 
-    if (promoResult) {
-      setAppliedPromo(promoResult.code);
+    if ((offerBreakdown.appliedPromo && offerBreakdown.promoDiscount > 0) || mainQualifiesFreeDelivery) {
+      const appliedCode = offerBreakdown.appliedPromo || cleanCode;
+      setAppliedPromo(appliedCode);
 
-      if (!promoResult.meetsMinOrder) {
-        const needed = Math.round(promoResult.minOrder - subtotal);
-        promoStatusMsg.style.color = '#DC2626';
-        promoStatusMsg.innerHTML = `⚠️ Coupon <strong>${escapeHtml(promoResult.code)}</strong> requires a minimum order of ₹${Math.round(promoResult.minOrder)}. Add <strong>₹${needed}</strong> more to your cart!`;
-        showToast(`⚠️ Add ₹${needed} more to unlock ${promoResult.discTag}!`, 'warning');
-        renderCart();
-        return;
+      let discSummary = `₹${offerBreakdown.promoDiscount} OFF`;
+      if (offerBreakdown.mainPromoDiscount > 0 && offerBreakdown.cornerPromoDiscountTotal > 0) {
+        discSummary = `₹${offerBreakdown.promoDiscount} OFF (₹${offerBreakdown.mainPromoDiscount} Main + ₹${offerBreakdown.cornerPromoDiscountTotal} Corner)`;
+      } else if (offerBreakdown.cornerPromoDiscountTotal > 0 && offerBreakdown.mainPromoDiscount === 0) {
+        discSummary = `₹${offerBreakdown.promoDiscount} OFF on eligible Corner items`;
+      } else if (mainPromoEval?.discTag) {
+        discSummary = `${mainPromoEval.discTag}${mainQualifiesFreeDelivery ? ' + Free Delivery!' : ''}`;
       }
 
       promoStatusMsg.style.color = '#059669';
-      promoStatusMsg.innerHTML = `✓ Coupon <strong>${escapeHtml(promoResult.code)}</strong> applied: ${promoResult.discTag}${promoResult.freeDelivery ? ' + Free Delivery!' : ''}`;
+      promoStatusMsg.innerHTML = `✓ Coupon <strong>${escapeHtml(appliedCode)}</strong> applied: ${discSummary}`;
       renderCart();
 
       // Confetti burst!
@@ -4242,12 +5998,47 @@ function initStorefrontApp() {
         colors: ['#FF5A26', '#F59E0B', '#10B981']
       });
 
-      showToast(`🎉 ${promoResult.discTag} applied to your order!`, 'success');
-    } else {
-      promoStatusMsg.style.color = '#DC2626';
-      promoStatusMsg.textContent = `Invalid promo code. Try ${activeCode}`;
-      showToast(`Invalid promo code. Try "${activeCode}"`, 'error');
+      showToast(`🎉 ${discSummary} applied to your order!`, 'success');
+      return;
     }
+
+    if (mainPromoEval) {
+      if (cart.length > 0 && offerBreakdown.orderScope === 'outside_only') {
+        const promoAllowedNoCustomCorner = offerBreakdown.outsideCornerIds
+          .map(cid => ({ cid, c: offerBreakdown.cornersMap?.get(cid), sub: Number(offerBreakdown.outsideSubtotals[cid] || 0) }))
+          .find(e => e.c && settings.cornersCouponsMasterEnabled !== false && e.c.promoAllowed && !e.c.promoCode);
+        if (promoAllowedNoCustomCorner) {
+          const needed = Math.max(1, Math.round(mainPromoEval.minOrder - promoAllowedNoCustomCorner.sub));
+          setAppliedPromo(mainPromoEval.code);
+          promoStatusMsg.style.color = '#DC2626';
+          promoStatusMsg.innerHTML = `⚠️ Coupon <strong>${escapeHtml(mainPromoEval.code)}</strong> requires ₹${Math.round(mainPromoEval.minOrder)} on ${escapeHtml(promoAllowedNoCustomCorner.c.name)}. Add <strong>₹${needed}</strong> more from ${escapeHtml(promoAllowedNoCustomCorner.c.name)}!`;
+          showToast(`⚠️ Add ₹${needed} more on ${promoAllowedNoCustomCorner.c.name} to unlock ${mainPromoEval.discTag}!`, 'warning');
+          renderCart();
+          return;
+        }
+        promoStatusMsg.style.color = '#DC2626';
+        promoStatusMsg.textContent = `Coupon ${cleanCode} is only valid on Main Kitchen dishes. Partner corners have separate offers.`;
+        showToast(`⚠️ ${cleanCode} applies to Main Kitchen dishes only.`, 'warning');
+        return;
+      }
+
+      setAppliedPromo(mainPromoEval.code);
+      const needed = Math.max(1, Math.round(mainPromoEval.minOrder - offerBreakdown.mainCouponEligibleSubtotal));
+      promoStatusMsg.style.color = '#DC2626';
+      if (offerBreakdown.hasOutsideCorners) {
+        promoStatusMsg.innerHTML = `⚠️ Coupon <strong>${escapeHtml(mainPromoEval.code)}</strong> requires ₹${Math.round(mainPromoEval.minOrder)} on Main Kitchen items (partner corners use separate offers). Add <strong>₹${needed}</strong> more from Main Kitchen!`;
+        showToast(`⚠️ Add ₹${needed} more from Main Kitchen to unlock ${mainPromoEval.discTag}!`, 'warning');
+      } else {
+        promoStatusMsg.innerHTML = `⚠️ Coupon <strong>${escapeHtml(mainPromoEval.code)}</strong> requires a minimum order of ₹${Math.round(mainPromoEval.minOrder)}. Add <strong>₹${needed}</strong> more to your cart!`;
+        showToast(`⚠️ Add ₹${needed} more to unlock ${mainPromoEval.discTag}!`, 'warning');
+      }
+      renderCart();
+      return;
+    }
+
+    promoStatusMsg.style.color = '#DC2626';
+    promoStatusMsg.textContent = `Invalid promo code. Try ${activeCode}`;
+    showToast(`Invalid promo code. Try "${activeCode}"`, 'error');
   }
 
   if (btnApplyPromo && cartPromoInput) {
@@ -4838,10 +6629,17 @@ function initStorefrontApp() {
     }
 
     const etaTimeEl = document.getElementById('tracker-eta-time');
+    const etaBreakdownEl = document.getElementById('tracker-eta-breakdown');
     if (etaTimeEl) {
       etaTimeEl.textContent = goingToStore
         ? `Picking up parcel (~${estMins} - ${estMins + 5} mins)`
         : `${estMins} - ${estMins + 4} Minutes`;
+    }
+    if (etaBreakdownEl) {
+      etaBreakdownEl.style.display = 'block';
+      etaBreakdownEl.textContent = goingToStore
+        ? '🛵 Rider approaching restaurant for parcel pickup'
+        : '🛵 Live rider travel time to your doorstep';
     }
 
     const statusText = document.getElementById('tracker-map-status-text');
@@ -5482,10 +7280,13 @@ function initStorefrontApp() {
         modalSub.innerHTML = `Order <strong id="order-id-num">${safeOrderId}</strong> was cancelled by ${cancelActor}.${reasonHtml}${refundBannerHtml}`;
       } else if (order.status === 'undelivered') {
         const rawUndelivReason = String(order.undeliveredReason || order.cancellationReason || '').trim();
+        const reasonLower = rawUndelivReason.toLowerCase();
         const reasonHtml = rawUndelivReason ? `<br><span style="color:#B91C1C; font-size:0.86rem; display:inline-flex; align-items:center; gap:6px; margin-top:6px; font-weight:600;"><i class="fa-solid fa-triangle-exclamation"></i> Reason: ${escapeHtml(rawUndelivReason)}</span>` : '';
-        const undelivDetail = rawUndelivReason.toLowerCase().includes('refused')
+        const undelivDetail = reasonLower.includes('refused')
           ? 'Delivery was declined at the doorstep. Parcel returned to Savera Paradise kitchen.'
-          : 'Our rider waited at your doorstep for 10 minutes but could not reach you. Parcel returned to Savera Paradise kitchen.';
+          : (reasonLower.includes('10 min') || reasonLower.includes('10-min') || reasonLower.includes('waited')
+              ? 'Our rider waited at your doorstep for 10 minutes but could not reach you. Parcel returned to Savera Paradise kitchen.'
+              : 'Delivery could not be completed at the doorstep. Parcel returned to Savera Paradise kitchen.');
         modalSub.innerHTML = `Order <strong id="order-id-num">${safeOrderId}</strong> was marked undelivered. ${undelivDetail}${reasonHtml}`;
       } else if (order.status === 'accepted' || order.status === 'pending') {
         modalSub.innerHTML = `Order <strong id="order-id-num">${safeOrderId}</strong> has been accepted by our kitchen.`;
@@ -5508,12 +7309,71 @@ function initStorefrontApp() {
       }
     }
 
-    // Update ETA Time
+    // Update ETA Time (Kitchen Preparing Time + Rider travel time)
     const etaEl = document.getElementById('tracker-eta-time');
+    const etaBreakdownEl = document.getElementById('tracker-eta-breakdown');
     if (etaEl) {
-      etaEl.textContent = order.status === 'cancelled'
-        ? 'Order Cancelled'
-        : (goingToStore ? 'Rider Going to Restaurant' : (order.eta || '30 - 40 Minutes'));
+      const liveSettings = dataService.getSettings();
+      const orderLat = Number(order.lat ?? order.addressDetails?.lat);
+      const orderLng = Number(order.lng ?? order.addressDetails?.lng);
+      let orderDistKm = Number(order.addressDetails?.distanceKm);
+      if ((!Number.isFinite(orderDistKm) || orderDistKm <= 0) && Number.isFinite(orderLat) && Number.isFinite(orderLng) && !(orderLat === 0 && orderLng === 0) && typeof dataService.calculateDistanceToRestaurant === 'function') {
+        const calcDist = dataService.calculateDistanceToRestaurant(orderLat, orderLng);
+        if (calcDist !== null && Number.isFinite(calcDist)) orderDistKm = calcDist;
+      }
+      const orderPrepMin = order.kitchenPrepMinMins ?? order.addressDetails?.kitchenPrepMinMins;
+      const orderPrepMax = order.kitchenPrepMaxMins ?? order.addressDetails?.kitchenPrepMaxMins;
+      const orderBagPrep = (orderPrepMin !== undefined && orderPrepMin !== null && orderPrepMin !== '' && Number.isFinite(Number(orderPrepMin)))
+        ? { minMins: Number(orderPrepMin), maxMins: Number(orderPrepMax ?? orderPrepMin) }
+        : computeBagPrepTimeRange(order.items, dataService.getDishes(), dataService.getCornersMap(), liveSettings);
+      const etaInfo = computeEstimatedDeliveryEta(
+        (Number.isFinite(orderDistKm) && orderDistKm > 0) ? orderDistKm : null,
+        liveSettings,
+        orderBagPrep
+      );
+
+      if (order.status === 'cancelled') {
+        etaEl.textContent = 'Order Cancelled';
+        if (etaBreakdownEl) etaBreakdownEl.style.display = 'none';
+      } else if (order.status === 'delivered') {
+        etaEl.textContent = order.eta || 'Delivered';
+        if (etaBreakdownEl) etaBreakdownEl.style.display = 'none';
+      } else if (order.status === 'undelivered') {
+        etaEl.textContent = 'Undelivered';
+        if (etaBreakdownEl) etaBreakdownEl.style.display = 'none';
+      } else if (order.status === 'on_the_way') {
+        etaEl.textContent = order.eta || `${etaInfo.rideMinMins} - ${etaInfo.rideMinMins + 5} Minutes`;
+        if (etaBreakdownEl) {
+          etaBreakdownEl.style.display = 'block';
+          etaBreakdownEl.textContent = '🛵 Rider is on the way with your parcel';
+        }
+      } else if (order.status === 'ready_for_pickup') {
+        if (goingToStore) {
+          etaEl.textContent = 'Rider Going to Restaurant';
+          if (etaBreakdownEl) {
+            etaBreakdownEl.style.display = 'block';
+            etaBreakdownEl.textContent = `📦 Food packed & ready • 🛵 Rider travel: ${etaInfo.rideLabel}`;
+          }
+        } else {
+          etaEl.textContent = `${etaInfo.rideMinMins} - ${etaInfo.rideMinMins + 5} Minutes`;
+          if (etaBreakdownEl) {
+            etaBreakdownEl.style.display = 'block';
+            etaBreakdownEl.textContent = `📦 Packed & ready for dispatch • 🛵 Rider travel: ${etaInfo.rideLabel}`;
+          }
+        }
+      } else if (goingToStore) {
+        etaEl.textContent = etaInfo.longLabel;
+        if (etaBreakdownEl) {
+          etaBreakdownEl.style.display = 'block';
+          etaBreakdownEl.textContent = `🛵 Rider heading to kitchen • 🍳 Prep: ${etaInfo.prepLabel} + ${etaInfo.rideLabel} ride`;
+        }
+      } else {
+        etaEl.textContent = etaInfo.longLabel;
+        if (etaBreakdownEl) {
+          etaBreakdownEl.style.display = 'block';
+          etaBreakdownEl.textContent = `🍳 Prep: ${etaInfo.prepLabel} + 🛵 Delivery: ${etaInfo.rideLabel}`;
+        }
+      }
     }
 
     // Update Dynamic Contextual Calling Card:
@@ -6018,6 +7878,18 @@ function initStorefrontApp() {
   }
 
   function openOrderModal(orderIdToOpen, isNewCheckout = false, skipPushStep = false) {
+    if (cornerPageView && cornerPageView.classList.contains('open')) {
+      closeCornerPageInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') {
+        backNav.removeStepDirect('corner-page');
+      }
+    }
+    if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+      closeCornersModalInternal();
+      if (backNav && typeof backNav.removeStepDirect === 'function') {
+        backNav.removeStepDirect('corners-modal');
+      }
+    }
     const myOrdersEl = document.getElementById('modal-my-orders-backdrop');
     if (myOrdersEl && myOrdersEl.classList.contains('open')) {
       closeMyOrdersModalInternal();
@@ -6459,7 +8331,9 @@ function initStorefrontApp() {
       document.documentElement.classList.remove('my-orders-modal-open');
       const isAuthStillOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
                               (backNav && typeof backNav.hasStep === 'function' && backNav.hasStep('auth-modal'));
-      if (!isAuthStillOpen) {
+      const isCornerOpen = (cornerPageView && cornerPageView.classList.contains('open')) ||
+                           (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open'));
+      if (!isAuthStillOpen && !isCornerOpen) {
         document.body.style.overflow = '';
         document.documentElement.style.overflow = '';
         syncCapsuleNavWithScroll();
@@ -6570,6 +8444,9 @@ function initStorefrontApp() {
   const checkoutDistText = document.getElementById('checkout-dist-text');
   const paymentCardCod = document.getElementById('payment-card-cod');
   const radioPaymentCod = document.getElementById('radio-payment-cod');
+  const paymentBadgeCod = document.getElementById('payment-badge-cod');
+  const codBlockedNotice = document.getElementById('cod-blocked-notice');
+  const codBlockedNoticeText = document.getElementById('cod-blocked-notice-text');
   const paymentCardOnline = document.getElementById('payment-card-online');
   const radioPaymentOnline = document.getElementById('radio-payment-online');
   const checkoutBillAddress = document.getElementById('checkout-bill-address');
@@ -6579,6 +8456,48 @@ function initStorefrontApp() {
   const btnPlaceOrderLabel = document.getElementById('btn-place-order-label');
 
   let selectedCheckoutPayment = 'cod'; // Cash on Delivery default
+  let isCodBlockedForCheckout = false;
+  let codBlockedCheckoutReason = '';
+  let codEligibilityRequestSeq = 0;
+
+  function applyCheckoutCodRestriction(blocked, reason = '') {
+    isCodBlockedForCheckout = Boolean(blocked);
+    codBlockedCheckoutReason = String(reason || '').trim();
+    if (paymentCardCod) {
+      paymentCardCod.classList.toggle('disabled', isCodBlockedForCheckout);
+      paymentCardCod.setAttribute('aria-disabled', String(isCodBlockedForCheckout));
+    }
+    if (radioPaymentCod) {
+      radioPaymentCod.disabled = isCodBlockedForCheckout;
+    }
+    if (paymentBadgeCod) {
+      paymentBadgeCod.textContent = isCodBlockedForCheckout ? 'Disabled' : 'Pay at Doorstep';
+      paymentBadgeCod.style.background = isCodBlockedForCheckout ? '#FEE2E2' : '';
+      paymentBadgeCod.style.color = isCodBlockedForCheckout ? '#DC2626' : '';
+    }
+    if (codBlockedNotice) {
+      codBlockedNotice.style.display = isCodBlockedForCheckout ? 'block' : 'none';
+    }
+    if (codBlockedNoticeText && isCodBlockedForCheckout) {
+      const reasonSuffix = codBlockedCheckoutReason ? ` (${codBlockedCheckoutReason})` : '';
+      codBlockedNoticeText.textContent = `Cash on Delivery is disabled for your number${reasonSuffix}. Please pay online via UPI or Cards to place your order.`;
+    }
+    if (isCodBlockedForCheckout) {
+      selectCheckoutPaymentMode('online');
+    }
+  }
+
+  async function refreshCheckoutCodEligibility(addressOverride = null) {
+    if (typeof dataService?.checkCustomerCodEligibility !== 'function') return;
+    const reqId = ++codEligibilityRequestSeq;
+    const addresses = getCurrentAddresses();
+    const selAddr = addressOverride || addresses.find(a => a.id === selectedAddressId) || addresses[0] || null;
+    const phone = selAddr?.phone || getCurrentUserPhone() || '';
+    const userId = currentUser?.id || '';
+    const result = await dataService.checkCustomerCodEligibility({ phone, userId });
+    if (reqId !== codEligibilityRequestSeq) return;
+    applyCheckoutCodRestriction(Boolean(result?.codBlocked), result?.reason || '');
+  }
 
   function renderCheckoutAddresses() {
     updateHeroDeliveryDistanceBadge();
@@ -6648,6 +8567,7 @@ function initStorefrontApp() {
           selectedAddressId = id;
           renderCheckoutAddresses();
           updateCartUI();
+          refreshCheckoutCodEligibility();
         }
       });
     });
@@ -6890,6 +8810,7 @@ function initStorefrontApp() {
       modalCheckoutBackdrop.classList.add('open');
       document.body.style.overflow = 'hidden';
     }
+    refreshCheckoutCodEligibility();
   }
 
   function openCheckoutModal() {
@@ -6921,7 +8842,8 @@ function initStorefrontApp() {
       checkoutBillTotal.textContent = summaryTotal.textContent || '₹0';
     }
 
-    // Reset payment selection to Cash on Delivery
+    // Reset payment selection to Cash on Delivery (then immediately apply COD eligibility check)
+    applyCheckoutCodRestriction(false, '');
     selectedCheckoutPayment = 'cod';
     if (radioPaymentCod) radioPaymentCod.checked = true;
     if (radioPaymentOnline) radioPaymentOnline.checked = false;
@@ -6942,7 +8864,10 @@ function initStorefrontApp() {
   function closeCheckoutModalInternal() {
     if (modalCheckoutBackdrop) {
       modalCheckoutBackdrop.classList.remove('open');
-      document.body.style.overflow = '';
+      if (!(cornerPageView && cornerPageView.classList.contains('open')) &&
+          !(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open'))) {
+        document.body.style.overflow = '';
+      }
     }
   }
 
@@ -6991,6 +8916,10 @@ function initStorefrontApp() {
 
   // Payment Selection Handlers
   function selectCheckoutPaymentMode(mode) {
+    if (mode !== 'online' && isCodBlockedForCheckout) {
+      showToast('🚫 Cash on Delivery is disabled for your number. Please pay online via UPI or Cards.', 'warning');
+      mode = 'online';
+    }
     selectedCheckoutPayment = mode === 'online' ? 'online' : 'cod';
     if (radioPaymentCod) radioPaymentCod.checked = selectedCheckoutPayment === 'cod';
     if (radioPaymentOnline) radioPaymentOnline.checked = selectedCheckoutPayment === 'online';
@@ -7011,6 +8940,12 @@ function initStorefrontApp() {
 
   if (paymentCardCod) {
     paymentCardCod.addEventListener('click', () => selectCheckoutPaymentMode('cod'));
+  }
+
+  if (radioPaymentCod) {
+    radioPaymentCod.addEventListener('change', () => {
+      if (radioPaymentCod.checked) selectCheckoutPaymentMode('cod');
+    });
   }
 
   if (paymentCardOnline) {
@@ -7477,27 +9412,24 @@ function initStorefrontApp() {
           if (i.sauce && i.sauce !== 'Mint Chutney') custom.push(i.sauce);
           return `${i.quantity}x ${i.name}${custom.length ? ` (${custom.join(', ')})` : ''}`;
         }).join(', ');
-        const cartSubtotal = cart.reduce((sum, it) => sum + (Number(it.price) * Number(it.quantity)), 0);
-        let calculatedTotal = cartSubtotal;
-        let calculatedDiscount = 0;
-        const dealsResult = evaluateUnlockedDeals(cartSubtotal, settings);
-        const dealDiscount = dealsResult.discount;
-        calculatedDiscount += dealDiscount;
-        const promoRes = appliedPromo ? evaluatePromoCode(appliedPromo, cartSubtotal, settings) : null;
-        if (promoRes && promoRes.valid) {
-          calculatedDiscount += promoRes.discount;
-        }
-        calculatedDiscount = Math.min(cartSubtotal, calculatedDiscount);
-        calculatedTotal = Math.max(0, cartSubtotal - calculatedDiscount);
+        const checkoutOfferBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+        const cartSubtotal = checkoutOfferBreakdown.subtotal;
+        let calculatedDiscount = Math.min(cartSubtotal, Math.max(0, Number(checkoutOfferBreakdown.discount) || 0));
+        let calculatedTotal = Math.max(0, cartSubtotal - calculatedDiscount);
 
-        // Safe delivery fee extraction: compute arithmetically from store settings rather than scraping DOM text
-        const isFreeDelivEnabled = settings.freeDeliveryEnabled !== false;
-        const freeDelivThreshold = (settings.freeDeliveryThreshold !== undefined && settings.freeDeliveryThreshold !== null && !isNaN(Number(settings.freeDeliveryThreshold))) ? Number(settings.freeDeliveryThreshold) : 250;
-        const standardDelivFee = (settings.deliveryFeeStandard !== undefined && settings.deliveryFeeStandard !== null && !isNaN(Number(settings.deliveryFeeStandard))) ? Number(settings.deliveryFeeStandard) : 40;
-        const promoFreeDelivery = Boolean(promoRes && promoRes.valid && promoRes.freeDelivery);
-        const rawDeliveryFee = ((isFreeDelivEnabled && (freeDelivThreshold === 0 || (freeDelivThreshold > 0 && cartSubtotal >= freeDelivThreshold))) || promoFreeDelivery)
-          ? 0
-          : Math.max(0, standardDelivFee);
+        let rawDeliveryFee = 0;
+        if (typeof dataService !== 'undefined' && typeof dataService.calculateCartCheckoutPreview === 'function') {
+          rawDeliveryFee = Math.max(0, Number(checkoutOfferBreakdown.deliveryFee) || 0);
+        } else {
+          const isFreeDelivEnabled = settings.freeDeliveryEnabled !== false;
+          const freeDelivThreshold = (settings.freeDeliveryThreshold !== undefined && settings.freeDeliveryThreshold !== null && !isNaN(Number(settings.freeDeliveryThreshold))) ? Number(settings.freeDeliveryThreshold) : 250;
+          const standardDelivFee = (settings.deliveryFeeStandard !== undefined && settings.deliveryFeeStandard !== null && !isNaN(Number(settings.deliveryFeeStandard))) ? Number(settings.deliveryFeeStandard) : 40;
+          const mainPromoEval = appliedPromo ? evaluatePromoCode(appliedPromo, checkoutOfferBreakdown.mainCouponEligibleSubtotal, settings) : null;
+          const promoFreeDelivery = Boolean(mainPromoEval && mainPromoEval.valid && mainPromoEval.freeDelivery && checkoutOfferBreakdown.mainCouponEligibleSubtotal > 0);
+          rawDeliveryFee = ((isFreeDelivEnabled && (freeDelivThreshold === 0 || (freeDelivThreshold > 0 && cartSubtotal >= freeDelivThreshold))) || promoFreeDelivery)
+            ? 0
+            : Math.max(0, standardDelivFee);
+        }
         const platformFee = Number(settings.platformFee || 0);
         calculatedTotal += rawDeliveryFee + platformFee;
         const totalAmount = `₹${Math.round(calculatedTotal)}`;
@@ -7532,14 +9464,20 @@ function initStorefrontApp() {
             phone: customerContactPhone,
             lat: Number(selectedAddr.lat),
             lng: Number(selectedAddr.lng),
-            distanceKm: selectedAddr.distanceKm
+            distanceKm: selectedAddr.distanceKm,
+            kitchenPrepMinMins: computeBagPrepTimeRange(cart, dataService.getDishes(), dataService.getCornersMap(), settings).minMins,
+            kitchenPrepMaxMins: computeBagPrepTimeRange(cart, dataService.getDishes(), dataService.getCornersMap(), settings).maxMins
           },
           paymentMethod: 'Cash on Delivery (COD)',
           paymentStatus: 'Cash on Delivery',
           stepIndex: 0,
           status: 'accepted',
           statusLabel: 'Accepted',
-          eta: '25 - 35 Minutes',
+          eta: computeEstimatedDeliveryEta(
+            selectedAddr?.distanceKm ?? (typeof dataService.calculateDistanceToRestaurant === 'function' ? dataService.calculateDistanceToRestaurant(selectedAddr.lat, selectedAddr.lng) : null),
+            settings,
+            computeBagPrepTimeRange(cart, dataService.getDishes(), dataService.getCornersMap(), settings)
+          ).longLabel,
           itemsSummary: itemsSummary,
           items: cart.map(i => {
             const cItems = normalizeComboItems(i.comboItems ?? i.combo_items);
@@ -7611,6 +9549,7 @@ function initStorefrontApp() {
                     id: d.id,
                     name: d.name,
                     price: d.price,
+                    ...(d.time ? { time: d.time } : {}),
                     ...(d.cornerId ? { cornerId: d.cornerId } : {}),
                     ...(Array.isArray(d.comboItems) && d.comboItems.length > 0 ? { comboItems: d.comboItems } : {})
                   }))
@@ -7620,6 +9559,7 @@ function initStorefrontApp() {
               storeSettings: settings,
               turnstileToken: turnstileToken,
               userPhone: customerContactPhone,
+              userId: currentUser?.id || '',
               lat: selectedAddr ? Number(selectedAddr.lat) : null,
               lng: selectedAddr ? Number(selectedAddr.lng) : null
             })
@@ -7669,10 +9609,30 @@ function initStorefrontApp() {
               if (checkoutData.pickupLocationType) newOrder.pickupLocationType = checkoutData.pickupLocationType;
               if (checkoutData.pickupCornerId) newOrder.pickupCornerId = checkoutData.pickupCornerId;
               if (checkoutData.cornerAccounting) newOrder.cornerAccounting = checkoutData.cornerAccounting;
+              if (Array.isArray(checkoutData.items) && checkoutData.items.length > 0) {
+                newOrder.items = checkoutData.items;
+              }
               if (checkoutData.status && checkoutData.orderScope === 'outside_only') {
                 newOrder.status = checkoutData.status;
               }
+              if (checkoutData.eta) {
+                newOrder.eta = checkoutData.eta;
+              }
+              if (typeof checkoutData.kitchenPrepMinMins === 'number' && newOrder.addressDetails) {
+                newOrder.addressDetails.kitchenPrepMinMins = checkoutData.kitchenPrepMinMins;
+                newOrder.addressDetails.kitchenPrepMaxMins = typeof checkoutData.kitchenPrepMaxMins === 'number'
+                  ? checkoutData.kitchenPrepMaxMins
+                  : checkoutData.kitchenPrepMinMins;
+              }
               newOrder.checkoutSignature = checkoutData.signature || checkoutData.checkoutToken || '';
+            }
+            if (checkoutData?.codBlocked) {
+              applyCheckoutCodRestriction(true, checkoutData.codBlockedReason || '');
+              if (selectedCheckoutPayment !== 'online') {
+                showToast('🚫 Cash on Delivery is disabled for your number. Switched to Online Payment — tap Place Order to pay online.', 'warning');
+                resetSubmitState();
+                return;
+              }
             }
           } else {
             const checkoutErr = await checkoutRes.json().catch(() => ({}));
@@ -7919,6 +9879,12 @@ function initStorefrontApp() {
         // Add new COD order to dataService & Supabase Cloud
         const addResult = await dataService.addOrder(newOrder);
         if (addResult && addResult.success === false) {
+          if (addResult.code === 'COD_BLOCKED' || addResult.codBlocked) {
+            applyCheckoutCodRestriction(true, addResult.error?.message || '');
+            showToast(`🚫 ${addResult.error?.message || 'Cash on Delivery is disabled for your number. Please pay online.'}`, 'error');
+            resetSubmitState();
+            return;
+          }
           const errMsg = addResult.error?.message || addResult.message || 'Database error';
           console.error('[Checkout]: addOrder failed:', errMsg);
           showToast(`❌ Could not submit order: ${errMsg}. Please try again.`, 'error');
@@ -8224,14 +10190,7 @@ function initStorefrontApp() {
       }
       if (foodDetailBackdrop && foodDetailBackdrop.classList.contains('open') && activeDetailItem) {
         if (foodDetailPrice) {
-          const liveSettings = dataService.getSettings();
-          if (liveSettings.unlockedDealsEnabled) {
-            const discountPct = Number(liveSettings.unlockedDealsDiscountPct || 15);
-            const dealPrice = Math.max(1, Math.round(activeDetailItem.price * (1 - discountPct / 100)));
-            foodDetailPrice.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${liveSettings.unlockedDealsMinOrder || 299}+"><i class="fa-solid fa-lock" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span> <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(activeDetailItem.price)}</span>`;
-          } else {
-            foodDetailPrice.textContent = `₹${Math.round(activeDetailItem.price)}`;
-          }
+          renderFoodDetailPriceHtml(activeDetailItem, dataService.getSettings());
         }
       }
       renderCartOrderLimitUI();
@@ -8243,6 +10202,7 @@ function initStorefrontApp() {
       updateStoreOfferUI();
       renderCartOrderLimitUI();
       updateLiveOrderTrackPulse();
+      updateHeroDeliveryDistanceBadge();
       if (typeof updateProfileHelpSupportUI === 'function') updateProfileHelpSupportUI();
       syncStorefrontCardsWithDataService();
       renderCart();
@@ -8254,23 +10214,43 @@ function initStorefrontApp() {
       }
       if (foodDetailBackdrop && foodDetailBackdrop.classList.contains('open') && activeDetailItem) {
         if (foodDetailPrice) {
-          const liveSettings = dataService.getSettings();
-          if (liveSettings.unlockedDealsEnabled) {
-            const discountPct = Number(liveSettings.unlockedDealsDiscountPct || 15);
-            const dealPrice = Math.max(1, Math.round(activeDetailItem.price * (1 - discountPct / 100)));
-            foodDetailPrice.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${liveSettings.unlockedDealsMinOrder || 299}+"><i class="fa-solid fa-lock" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span> <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(activeDetailItem.price)}</span>`;
-          } else {
-            foodDetailPrice.textContent = `₹${Math.round(activeDetailItem.price)}`;
-          }
+          renderFoodDetailPriceHtml(activeDetailItem, dataService.getSettings());
         }
+      }
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
       }
     }
     if (e.key === 'quickbite_dishes') {
       syncStorefrontCardsWithDataService();
       renderCart();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
     }
     if (e.key === 'quickbite_categories' || e.key === 'quickbite_category_images' || e.key === 'quickbite_categories_sync') {
       syncStorefrontCategories();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
+    }
+    if (e.key === 'quickbite_corners' || e.key === 'quickbite_corners_sync') {
+      syncCornerNavigationVisibility();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
     }
     if (e.key === 'quickbite_user_addresses' || e.key === 'quickbite_addresses_sync') {
       renderCartAddresses();
@@ -8318,6 +10298,7 @@ function initStorefrontApp() {
       updateStoreOfferUI();
       renderCartOrderLimitUI();
       updateLiveOrderTrackPulse();
+      updateHeroDeliveryDistanceBadge();
       if (typeof updateProfileHelpSupportUI === 'function') updateProfileHelpSupportUI();
       syncStorefrontCardsWithDataService();
       renderCart();
@@ -8329,23 +10310,43 @@ function initStorefrontApp() {
       }
       if (foodDetailBackdrop && foodDetailBackdrop.classList.contains('open') && activeDetailItem) {
         if (foodDetailPrice) {
-          const liveSettings = dataService.getSettings();
-          if (liveSettings.unlockedDealsEnabled) {
-            const discountPct = Number(liveSettings.unlockedDealsDiscountPct || 15);
-            const dealPrice = Math.max(1, Math.round(activeDetailItem.price * (1 - discountPct / 100)));
-            foodDetailPrice.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${liveSettings.unlockedDealsMinOrder || 299}+"><i class="fa-solid fa-lock" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span> <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(activeDetailItem.price)}</span>`;
-          } else {
-            foodDetailPrice.textContent = `₹${Math.round(activeDetailItem.price)}`;
-          }
+          renderFoodDetailPriceHtml(activeDetailItem, dataService.getSettings());
         }
+      }
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
       }
     }
     if (e.detail?.type === 'dishes') {
       syncStorefrontCardsWithDataService();
       renderCart();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
     }
     if (e.detail?.type === 'categories') {
       syncStorefrontCategories();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
+    }
+    if (e.detail?.type === 'corners') {
+      syncCornerNavigationVisibility();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
     }
     if (e.detail?.type === 'addresses') {
       renderCartAddresses();
@@ -8360,8 +10361,15 @@ function initStorefrontApp() {
   // Auto-refresh categories and dishes when user switches back to this tab from admin
   window.addEventListener('focus', () => {
     try {
+      syncCornerNavigationVisibility();
       syncStorefrontCategories();
       syncStorefrontCardsWithDataService();
+      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) {
+        renderCornersModal();
+      }
+      if (cornerPageView && cornerPageView.classList.contains('open')) {
+        renderCornerPage();
+      }
       if (typeof updateProfileHelpSupportUI === 'function') updateProfileHelpSupportUI();
     } catch {}
   });
@@ -9375,7 +11383,8 @@ function initStorefrontApp() {
       const anyModalOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
                            (cartDrawerBackdrop && cartDrawerBackdrop.classList.contains('open')) ||
                            (cartDrawer && cartDrawer.classList.contains('open')) ||
-                           (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open'));
+                           (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) ||
+                           (cornerPageView && cornerPageView.classList.contains('open'));
       if (!anyModalOpen) {
         document.body.style.overflow = '';
       }
@@ -9911,6 +11920,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         if (backNav.hasStep('checkout-modal')) {
           if (backNav.isTopStep('address-modal')) {
             backNav.stepBack();
+            refreshCheckoutCodEligibility();
           } else {
             openCheckoutModalInternal();
           }
@@ -10342,9 +12352,22 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       ? `${Math.round(syncRoadDist * 1000)} m`
       : `${syncRoadDist.toFixed(1)} km`;
 
-    const syncMinTime = syncRoadDist <= 1.2 ? 10 : Math.round(10 + syncRoadDist * 2.5);
-    const syncMaxTime = syncMinTime + 5;
-    const syncTimeStr = `${syncMinTime}–${syncMaxTime} mins`;
+    const activeSettings = typeof dataService.getSettings === 'function' ? dataService.getSettings() : {};
+    const cleanActiveCidForPrep = (
+      activeStorefrontCornerFilter &&
+      activeStorefrontCornerFilter !== 'home' &&
+      activeStorefrontCornerFilter !== 'all' &&
+      activeStorefrontCornerFilter !== 'main'
+    ) ? activeStorefrontCornerFilter : '';
+    const syncBagPrep = computeBagPrepTimeRange(
+      cart,
+      dataService.getDishes(),
+      dataService.getCornersMap(),
+      activeSettings,
+      cleanActiveCidForPrep
+    );
+    const syncEtaInfo = computeEstimatedDeliveryEta(syncRoadDist, activeSettings, syncBagPrep);
+    const syncTimeStr = syncEtaInfo.shortLabel;
 
     const renderHeroDistanceHtml = (distDisplay, timeStr) => `
       <span class="hero-dist-segment">
@@ -10365,6 +12388,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       </span>`;
 
     heroDistanceText.innerHTML = renderHeroDistanceHtml(syncDistDisplay, syncTimeStr);
+    heroDistanceBadge.title = `Includes ${syncEtaInfo.prepLabel} kitchen prep + ${syncEtaInfo.rideLabel} rider travel`;
     heroDistanceBadge.style.display = 'inline-flex';
     if (heroContent) heroContent.classList.add('has-distance-badge');
 
@@ -10385,14 +12409,29 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
               ? `${Math.round(meters / 10) * 10} m`
               : `${(meters / 1000).toFixed(1)} km`;
 
-            // Calculate realistic bike delivery arrival:
-            // Fast kitchen packaging (5-8 mins) + bike transit minutes from road route
-            const rideMins = Math.max(3, roadRoute.durationMins || 4);
-            const liveMinTime = Math.max(10, rideMins + 5);
-            const liveMaxTime = liveMinTime + 5;
-            const liveTimeStr = `${liveMinTime}–${liveMaxTime} mins`;
+            // Calculate total delivery ETA: Kitchen Preparing Time (configured in Hours) + bike transit minutes from road route
+            const liveSettings = typeof dataService.getSettings === 'function' ? dataService.getSettings() : activeSettings;
+            const liveActiveCid = (
+              activeStorefrontCornerFilter &&
+              activeStorefrontCornerFilter !== 'home' &&
+              activeStorefrontCornerFilter !== 'all' &&
+              activeStorefrontCornerFilter !== 'main'
+            ) ? activeStorefrontCornerFilter : '';
+            const liveBagPrep = computeBagPrepTimeRange(
+              cart,
+              dataService.getDishes(),
+              dataService.getCornersMap(),
+              liveSettings,
+              liveActiveCid
+            );
+            const liveEtaInfo = computeEstimatedDeliveryEta({
+              distanceKm: meters / 1000,
+              durationMins: Math.max(3, roadRoute.durationMins || 4)
+            }, liveSettings, liveBagPrep);
+            const liveTimeStr = liveEtaInfo.shortLabel;
 
             heroDistanceText.innerHTML = renderHeroDistanceHtml(liveDistDisplay, liveTimeStr);
+            heroDistanceBadge.title = `Includes ${liveEtaInfo.prepLabel} kitchen prep + ${liveEtaInfo.rideLabel} rider travel`;
           }
         }
       } catch (err) {
@@ -10527,7 +12566,8 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
                                 (modalAddressBackdrop && modalAddressBackdrop.classList.contains('open')) ||
                                 (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) ||
                                 (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) ||
-                                (cartDrawer && cartDrawer.classList.contains('open'));
+                                (cartDrawer && cartDrawer.classList.contains('open')) ||
+                                (cornerPageView && cornerPageView.classList.contains('open'));
       if (!anyOtherModalOpen) {
         document.body.style.overflow = '';
         document.documentElement.style.overflow = '';
@@ -11769,12 +13809,69 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     btnSignOut.addEventListener('click', handleSignOut);
   }
 
+  const WEEKLY_WELCOME_EMAIL_STORAGE_KEY = 'savera_weekly_welcome_email_map';
+  const WEEKLY_WELCOME_EMAIL_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+  const welcomeEmailInFlight = new Set();
+
+  async function triggerWeeklyWelcomeEmail(session) {
+    try {
+      const accessToken = session?.access_token;
+      const email = String(session?.user?.email || '').trim().toLowerCase();
+      if (!accessToken || !email || email === 'foodie.google@gmail.com' || email === 'customer@saveraparadise.com') {
+        return;
+      }
+      if (welcomeEmailInFlight.has(email)) return;
+
+      const now = Date.now();
+      let cacheMap = {};
+      try {
+        cacheMap = JSON.parse(localStorage.getItem(WEEKLY_WELCOME_EMAIL_STORAGE_KEY) || '{}') || {};
+      } catch {
+        cacheMap = {};
+      }
+      const lastCheckedAt = Number(cacheMap[email] || 0);
+      if (lastCheckedAt > 0 && (now - lastCheckedAt) < WEEKLY_WELCOME_EMAIL_COOLDOWN_MS) {
+        return;
+      }
+
+      welcomeEmailInFlight.add(email);
+      try {
+        const resp = await fetch('/api/customer-email', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`
+          },
+          body: JSON.stringify({ action: 'send_welcome' })
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          if (data?.sent || data?.throttled) {
+            cacheMap[email] = now;
+            try {
+              localStorage.setItem(WEEKLY_WELCOME_EMAIL_STORAGE_KEY, JSON.stringify(cacheMap));
+            } catch {}
+          }
+        }
+      } finally {
+        welcomeEmailInFlight.delete(email);
+      }
+    } catch {}
+  }
+
   // Initialize Auth Session & Realtime State Listener
   async function initAuth() {
     try {
+      const hadOAuthCallbackParams = Boolean(
+        (window.location.hash && window.location.hash.includes('access_token=')) ||
+        (window.location.search && window.location.search.includes('code='))
+      );
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) {
         updateUserStateUI(session.user);
+        if (hadOAuthCallbackParams) {
+          triggerWeeklyWelcomeEmail(session);
+        }
         if (sessionStorage.getItem('quickbite_pending_checkout') === 'true') {
           pendingCheckoutAfterAddress = false;
           sessionStorage.removeItem('quickbite_pending_checkout');
@@ -11825,6 +13922,9 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
           if (!lastWelcome || (now - Number(lastWelcome)) >= WELCOME_COOLDOWN_MS) {
             showToast(`👋 Welcome back, ${name}!`, 'success');
             localStorage.setItem(LAST_WELCOME_KEY, String(now));
+          }
+          if (event === 'SIGNED_IN') {
+            triggerWeeklyWelcomeEmail(session);
           }
 
           if (pendingCheckoutAfterAuth || sessionStorage.getItem('quickbite_pending_checkout') === 'true') {
@@ -12420,10 +14520,17 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     }
 
     // 4. Cart promo input placeholder & automatic prefill
+    const offerSyncBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+    const hasStorePromoEligible = !Array.isArray(cart) || cart.length === 0
+      || offerSyncBreakdown.mainCouponEligibleSubtotal > 0
+      || offerSyncBreakdown.outsideCornerIds.some((cid) => {
+        const c = offerSyncBreakdown.cornersMap?.get(cid);
+        return Boolean(c && settings.cornersCouponsMasterEnabled !== false && c.promoAllowed && !c.promoCode);
+      });
     if (cartPromoInput) {
       cartPromoInput.placeholder = isActive ? `Promo code (${code})` : 'Promo code';
       const curInputVal = cartPromoInput.value.trim().toUpperCase();
-      if (isActive && code) {
+      if (isActive && code && hasStorePromoEligible) {
         if (!appliedPromo && (!curInputVal || curInputVal === (lastAutoPrefilledPromoCode || code))) {
           cartPromoInput.value = code;
           lastAutoPrefilledPromoCode = code;
@@ -12433,14 +14540,18 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
           cartPromoInput.value = '';
           lastAutoPrefilledPromoCode = null;
         }
+      } else if (!hasStorePromoEligible && !appliedPromo && curInputVal === (lastAutoPrefilledPromoCode || code)) {
+        cartPromoInput.value = '';
+        lastAutoPrefilledPromoCode = null;
       }
     }
 
-    // If active featured promo was disabled or changed, clean up appliedPromo if no longer valid
+    // If active featured promo was disabled or changed, clean up appliedPromo if no longer valid on its outlet base
     if (appliedPromo) {
-      const subtotal = (typeof calculateCartSubtotal === 'function') ? calculateCartSubtotal() : (cart || []).reduce((sum, item) => sum + (item.price * item.quantity), 0);
+      const subtotal = offerSyncBreakdown.mainCouponEligibleSubtotal;
       const evalRes = evaluatePromoCode(appliedPromo, subtotal, settings);
-      if (!evalRes || !evalRes.valid) {
+      const hasValidCornerPromo = Boolean(offerSyncBreakdown.appliedPromo && offerSyncBreakdown.cornerPromoDiscountTotal > 0);
+      if ((!evalRes || !evalRes.valid) && !hasValidCornerPromo) {
         setAppliedPromo(null);
         if (btnApplyPromo) {
           btnApplyPromo.textContent = 'Apply';
@@ -12509,12 +14620,20 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     close: () => closeOffersModal()
   });
   backNav.registerFallbackChecker({
+    isOpen: () => cornersModalBackdrop && cornersModalBackdrop.classList.contains('open'),
+    close: () => closeCornersModal()
+  });
+  backNav.registerFallbackChecker({
     isOpen: () => foodDetailBackdrop && foodDetailBackdrop.classList.contains('open'),
     close: () => closeFoodDetail()
   });
   backNav.registerFallbackChecker({
     isOpen: () => cartDrawer && cartDrawer.classList.contains('open'),
     close: () => closeCartDrawer()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => cornerPageView && cornerPageView.classList.contains('open'),
+    close: () => closeCornerPage()
   });
   backNav.registerFallbackChecker({
     isOpen: () => mobileNavDrawer && mobileNavDrawer.classList.contains('open'),

@@ -5,6 +5,7 @@
  */
 import { verifyAdminToken } from './_auth.js';
 import { initiateRiderPayout } from './_cashfree.js';
+import { invalidateRidersListCache } from './admin-store.js';
 
 const ALLOWED_ORIGINS = [
   'https://foodbliz.in',
@@ -145,6 +146,8 @@ export default async function handler(req, res) {
           .eq('pin', cleanPin);
         if (paidAtErr) {
           console.error('[Cashfree Payout] Failed to persist payout_paid_at:', paidAtErr.message);
+        } else {
+          invalidateRidersListCache();
         }
       } catch (saveErr) {
         console.warn('[Cashfree Payout] Rider payout timestamp update warning:', saveErr?.message);

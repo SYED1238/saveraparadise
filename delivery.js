@@ -14,7 +14,11 @@ import {
   requestSystemNotificationPermission,
   getSystemNotificationPermission,
   updateAppBadge,
-  showSamsungToast
+  showSamsungToast,
+  setSoundEnabled,
+  isSoundEnabled,
+  unlockAudioContext,
+  isAudioAutoplayBlocked
 } from './notificationService.js';
 import { createBackNavigationManager } from './navigationBackService.js';
 import {
@@ -89,6 +93,45 @@ const initDeliveryApp = () => {
   // Navigation Back Stack Controller (Single-step back navigation)
   const backNav = createBackNavigationManager('delivery');
 
+  function syncNativeRestaurantBaseUrl() {
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window.AndroidNative &&
+        typeof window.AndroidNative.setRestaurantBaseUrl === 'function' &&
+        typeof window.location?.origin === 'string' &&
+        window.location.origin.startsWith('https://')
+      ) {
+        window.AndroidNative.setRestaurantBaseUrl(window.location.origin);
+      }
+    } catch {}
+  }
+
+  let _lastProactiveTokenRefreshAttemptAt = 0;
+  async function maybeProactivelyRefreshRiderToken() {
+    try {
+      if (!isStaffSessionActive('rider')) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const now = Date.now();
+      if (now - _lastProactiveTokenRefreshAttemptAt < 30 * 60 * 1000) return;
+      const tok = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('quickbite_rider_token') : null)
+        || (typeof localStorage !== 'undefined' ? localStorage.getItem('quickbite_rider_token') : null);
+      if (!tok || !tok.includes('.')) return;
+      const parts = tok.split('.');
+      if (parts.length !== 2) return;
+      const base64 = parts[0].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+      const payload = JSON.parse(decodeURIComponent(atob(padded).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')));
+      const exp = Number(payload?.exp || 0);
+      const iat = Number(payload?.iat || 0);
+      // Only proactively refresh full-length (12h) shift tokens when < 4h remain so background service stays authenticated
+      if (exp > now && (exp - iat) >= 6 * 60 * 60 * 1000 && (exp - now) < 4 * 60 * 60 * 1000) {
+        _lastProactiveTokenRefreshAttemptAt = now;
+        await ensureAdminToken('rider', true);
+      }
+    } catch {}
+  }
+
   // ========================================================
   // STATE
   // ========================================================
@@ -118,6 +161,7 @@ const initDeliveryApp = () => {
   let riderAlarmInterval = null;
   const ringingParcelsQueue = [];
   const knownDeliveryIds = new Set();
+  let currentAlertHealthMode = null;
   let pendingWebsiteUpdateBuildId = null;
   let isCheckingWebsiteUpdate = false;
   let lastWebsiteUpdateCheckAt = 0;
@@ -426,6 +470,7 @@ const initDeliveryApp = () => {
       const rider = window.__lastVerifiedRider || dataService.getRiderByPin(cleanPin) || { pin: cleanPin, name: 'Delivery Partner' };
 
       setStaffSessionActive('rider');
+      syncNativeRestaurantBaseUrl();
       if (token && typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
         try { window.AndroidNative.setStaffAuthToken(token); } catch {}
       }
@@ -446,6 +491,7 @@ const initDeliveryApp = () => {
           initRiderLiveGeolocation(true);
         }
       }
+      if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       showToast(`🛵 Welcome back, ${rider.name}!`, 'success');
       (async () => {
         await Promise.allSettled([
@@ -460,12 +506,19 @@ const initDeliveryApp = () => {
           ]);
         }
       })().finally(() => {
-        syncDutyStateFromRiderProfile(dataService.getActiveRider());
+        const latestRider = dataService.getActiveRider();
+        syncDutyStateFromRiderProfile(latestRider);
         updateRiderProfileHeader();
         if (isRiderBreakSilenceActive()) {
           pauseRiderBreakActivity();
         }
+        syncNativeAcknowledgedRiderAlarms();
         renderPortal();
+        if (!isRiderBreakSilenceActive()) {
+          scanRiderNewOrders();
+        }
+        maybeSyncRiderSettlementHistory(latestRider);
+        if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       });
     }
   });
@@ -514,6 +567,7 @@ const initDeliveryApp = () => {
         riderLockOverlay.classList.add('unlocked');
         riderLockOverlay.style.display = 'none';
       }
+      syncNativeRestaurantBaseUrl();
       syncDutyStateFromRiderProfile(activeRider);
       updateRiderProfileHeader();
       if (isRiderBreakSilenceActive()) {
@@ -527,7 +581,12 @@ const initDeliveryApp = () => {
           initRiderLiveGeolocation(true);
         }
       }
+      syncNativeAcknowledgedRiderAlarms();
       renderPortal();
+      if (!isRiderBreakSilenceActive()) {
+        scanRiderNewOrders();
+      }
+      if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       (async () => {
         await Promise.allSettled([
           dataService.syncPendingRiderDutyStatus(),
@@ -540,13 +599,21 @@ const initDeliveryApp = () => {
             dataService.syncRidersFromSupabase(true)
           ]);
         }
+        await maybeProactivelyRefreshRiderToken();
       })().finally(() => {
-        syncDutyStateFromRiderProfile(dataService.getActiveRider());
+        const latestRider = dataService.getActiveRider();
+        syncDutyStateFromRiderProfile(latestRider);
         updateRiderProfileHeader();
         if (isRiderBreakSilenceActive()) {
           pauseRiderBreakActivity();
         }
+        syncNativeAcknowledgedRiderAlarms();
         renderPortal();
+        if (!isRiderBreakSilenceActive()) {
+          scanRiderNewOrders();
+        }
+        maybeSyncRiderSettlementHistory(latestRider);
+        if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       });
     } else {
       if (riderLockOverlay) {
@@ -558,7 +625,7 @@ const initDeliveryApp = () => {
   }
 
   function lockRiderPortalState({ clearCachedOrders = false, toastMessage = '', toastType = 'info' } = {}) {
-    stopRiderAlarm();
+    stopRiderAlarm({ acknowledge: false });
     if (typeof window !== 'undefined') {
       window.__lastVerifiedRider = null;
       window.__verifiedRiderToken = null;
@@ -594,6 +661,7 @@ const initDeliveryApp = () => {
     clearPersistedRiderGpsState();
     clearStaffSession('rider');
     releaseWakeLock();
+    if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
     if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setDutyStatus === 'function') {
       try { window.AndroidNative.setDutyStatus(false); } catch {}
     }
@@ -1354,17 +1422,37 @@ const initDeliveryApp = () => {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && isStaffSessionActive('rider')) {
       initRiderLiveGeolocation(true);
+      syncNativeRestaurantBaseUrl();
+      if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       if (isRiderBreakSilenceActive()) return;
       syncNativeAcknowledgedRiderAlarms();
-      try { dataService.syncOrdersFromSupabase(false); } catch {}
+      maybeProactivelyRefreshRiderToken();
+      try {
+        Promise.resolve(dataService.syncOrdersFromSupabase(false)).then(() => {
+          if (!isRiderBreakSilenceActive()) {
+            syncNativeAcknowledgedRiderAlarms();
+            scanRiderNewOrders();
+          }
+        }).catch(() => {});
+      } catch {}
     }
   });
   window.addEventListener('focus', () => {
     if (isStaffSessionActive('rider')) {
       initRiderLiveGeolocation(true);
+      syncNativeRestaurantBaseUrl();
+      if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       if (isRiderBreakSilenceActive()) return;
       syncNativeAcknowledgedRiderAlarms();
-      try { dataService.syncOrdersFromSupabase(false); } catch {}
+      maybeProactivelyRefreshRiderToken();
+      try {
+        Promise.resolve(dataService.syncOrdersFromSupabase(false)).then(() => {
+          if (!isRiderBreakSilenceActive()) {
+            syncNativeAcknowledgedRiderAlarms();
+            scanRiderNewOrders();
+          }
+        }).catch(() => {});
+      } catch {}
     }
   });
 
@@ -1469,7 +1557,7 @@ const initDeliveryApp = () => {
   }
 
   function pauseRiderBreakActivity() {
-    stopRiderAlarm();
+    stopRiderAlarm({ acknowledge: false });
     stopGpsAutoRetryLoop();
     if (gpsFallbackTimeout !== null) {
       clearTimeout(gpsFallbackTimeout);
@@ -1533,7 +1621,7 @@ const initDeliveryApp = () => {
       if (riderStatusPill) riderStatusPill.className = 'rider-badge-status online';
       if (riderStatusText) riderStatusText.textContent = 'Online • Active';
     } else {
-      stopRiderAlarm();
+      stopRiderAlarm({ acknowledge: false });
       if (riderStatusPill) riderStatusPill.className = 'rider-badge-status offline';
       if (riderStatusText) riderStatusText.textContent = 'Offline • On Break';
       if (isRiderBreakSilenceActive()) {
@@ -1541,9 +1629,13 @@ const initDeliveryApp = () => {
       }
     }
     const shouldRunNativeService = isDutyOn && isStaffSessionActive('rider');
+    if (shouldRunNativeService) {
+      syncNativeRestaurantBaseUrl();
+    }
     if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setDutyStatus === 'function') {
       try { window.AndroidNative.setDutyStatus(shouldRunNativeService); } catch {}
     }
+    if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
   }
 
   function syncDutyStateFromRiderProfile(rider) {
@@ -2121,6 +2213,43 @@ const initDeliveryApp = () => {
 
     const orders = dataService.getOrders();
     const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner', vehicle: '🏍️ Bike' };
+
+    // Auto-close open CNR or Return-to-Kitchen modals if Kitchen/Owner already resolved or reassigned the order remotely
+    const normOrdId = (val) => String(val || '').trim().replace(/^#/, '');
+    if (activeCnrOrder) {
+      const targetId = normOrdId(activeCnrOrder.id);
+      const freshCnr = orders.find(o => o && normOrdId(o.id) === targetId);
+      const assignedPin = String(freshCnr?.assignedRiderPin || freshCnr?.assigned_rider_pin || '').trim();
+      if (!freshCnr || ['delivered', 'undelivered', 'cancelled'].includes(freshCnr.status) || (assignedPin && assignedPin !== String(currentRider.pin || '').trim())) {
+        if (cnrTimerInterval) {
+          clearInterval(cnrTimerInterval);
+          cnrTimerInterval = null;
+        }
+        try { localStorage.removeItem(`quickbite_cnr_start_${targetId}`); } catch {}
+        if (modalUnreachableBackdrop) modalUnreachableBackdrop.classList.remove('open');
+        backNav.removeStep('modal-unreachable');
+        activeCnrOrder = null;
+        isSubmittingCnr = false;
+        if (freshCnr && freshCnr.status === 'undelivered') {
+          showToast(`📦 Order #${targetId} was marked Returned to Kitchen.`, 'info');
+        }
+      }
+    }
+    if (activeRiderReturnOrder) {
+      const targetId = normOrdId(activeRiderReturnOrder.id);
+      const freshRet = orders.find(o => o && normOrdId(o.id) === targetId);
+      const assignedPin = String(freshRet?.assignedRiderPin || freshRet?.assigned_rider_pin || '').trim();
+      if (!freshRet || ['delivered', 'undelivered', 'cancelled'].includes(freshRet.status) || (assignedPin && assignedPin !== String(currentRider.pin || '').trim())) {
+        try { localStorage.removeItem(`quickbite_cnr_start_${targetId}`); } catch {}
+        if (modalRiderReturnBackdrop) modalRiderReturnBackdrop.classList.remove('open');
+        backNav.removeStep('modal-rider-return');
+        activeRiderReturnOrder = null;
+        isSubmittingRiderReturn = false;
+        if (freshRet && freshRet.status === 'undelivered') {
+          showToast(`📦 Order #${targetId} was marked Returned to Kitchen.`, 'info');
+        }
+      }
+    }
     const payoutCfg = dataService.getPayoutConfig();
 
     // Update Rider shift earnings and payout summary
@@ -2668,6 +2797,12 @@ const initDeliveryApp = () => {
                     <path d="m18 7-1.41-1.41-6.34 6.34 1.41 1.41L18 7zm4.24-1.41L11.66 16.17 7.48 12l-1.41 1.41L11.66 19l12-12-1.42-1.41zM.41 13.41 6 19l1.41-1.41L1.83 12 .41 13.41z"/>
                   </svg>
                   <span style="pointer-events: none;">Delivered</span>
+                </button>
+              </div>
+              <div class="row-actions-return-wrap">
+                <button type="button" class="btn-action-pill btn-action-return-kitchen" data-action="open-rider-return-modal" data-id="${safeId}" title="Return parcel to kitchen with reason">
+                  <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                  <span>Return to Kitchen</span>
                 </button>
               </div>
             </div>
@@ -3544,6 +3679,13 @@ const initDeliveryApp = () => {
         openUnreachableModal(id);
         return;
       }
+      const returnKitchenBtn = e.target.closest('[data-action="open-rider-return-modal"]');
+      if (returnKitchenBtn) {
+        e.preventDefault();
+        const id = returnKitchenBtn.getAttribute('data-id');
+        openRiderReturnModal(id);
+        return;
+      }
       const dropBtn = e.target.closest('.btn-rider-drop-order');
       if (dropBtn) {
         e.preventDefault();
@@ -4347,15 +4489,170 @@ const initDeliveryApp = () => {
   }
 
   // ========================================================
+  // RIDER DIRECT RETURN TO KITCHEN MODAL CONTROLLER
+  // ========================================================
+  const modalRiderReturnBackdrop = document.getElementById('modal-rider-return-backdrop');
+  const modalRiderReturnClose = document.getElementById('modal-rider-return-close');
+  const btnCancelRiderReturn = document.getElementById('btn-cancel-rider-return');
+  const btnConfirmRiderReturn = document.getElementById('btn-confirm-rider-return');
+  const riderReturnOrderBadge = document.getElementById('rider-return-order-badge');
+  const riderReturnCustomerInfo = document.getElementById('rider-return-customer-info');
+  const riderReturnReasonSelect = document.getElementById('rider-return-reason');
+  const riderReturnNoteInput = document.getElementById('rider-return-note');
+  let activeRiderReturnOrder = null;
+  let isSubmittingRiderReturn = false;
+
+  function openRiderReturnModal(orderId) {
+    if (!modalRiderReturnBackdrop) return;
+    const list = dataService.getOrders();
+    const cleanId = String(orderId || '').trim().replace(/^#/, '');
+    const order = list.find(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanId);
+    if (!order) return;
+
+    // Enforce 500-Meter Doorstep Geofence Check
+    const dropCoords = getOrderDropCoordinates(order);
+    const hasCustomerCoords = Boolean(dropCoords.hasCustomerCoords && dropCoords.lat && dropCoords.lng);
+    if (hasCustomerCoords) {
+      if (!riderLiveLocation.hasGps || (Date.now() - (riderLiveLocation.lastUpdated || 0) > 180000)) {
+        showToast('📍 Live GPS required: Please wait for a GPS signal to verify you are at the customer doorstep.', 'warning');
+        return;
+      }
+      const distMeters = calculateStraightDistanceMeters(
+        riderLiveLocation.lat,
+        riderLiveLocation.lng,
+        dropCoords.lat,
+        dropCoords.lng
+      );
+      if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
+        const distDisplay = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters}m`;
+        showToast(`📍 Geofence Alert: You are ${distDisplay} away from customer doorstep. Move within 500m of customer or ask Kitchen/Owner to mark Return to Kitchen.`, 'error');
+        return;
+      }
+    }
+
+    activeRiderReturnOrder = order;
+    isSubmittingRiderReturn = false;
+    const safeId = String(order.id || '').startsWith('#') ? String(order.id) : `#${order.id || '0000'}`;
+    if (riderReturnOrderBadge) riderReturnOrderBadge.textContent = `ORDER ${safeId}`;
+    const rawAddrs = dataService.getAllAddressesRaw();
+    const phone = extractPhoneFromOrder(order, rawAddrs) || order.customerPhone || '';
+    if (riderReturnCustomerInfo) {
+      riderReturnCustomerInfo.textContent = `${order.customerName || 'Customer'}${phone ? ` (${phone})` : ''} • ${order.paymentMethod || 'Order'} ${order.total || ''}`;
+    }
+    if (riderReturnReasonSelect) riderReturnReasonSelect.selectedIndex = 0;
+    if (riderReturnNoteInput) riderReturnNoteInput.value = '';
+    if (btnConfirmRiderReturn) btnConfirmRiderReturn.disabled = false;
+
+    modalRiderReturnBackdrop.classList.add('open');
+    backNav.pushStep('modal-rider-return', () => closeRiderReturnModal());
+  }
+
+  function closeRiderReturnModal() {
+    if (modalRiderReturnBackdrop) modalRiderReturnBackdrop.classList.remove('open');
+    activeRiderReturnOrder = null;
+    backNav.removeStep('modal-rider-return');
+  }
+
+  if (modalRiderReturnClose) modalRiderReturnClose.addEventListener('click', closeRiderReturnModal);
+  if (btnCancelRiderReturn) btnCancelRiderReturn.addEventListener('click', closeRiderReturnModal);
+  if (modalRiderReturnBackdrop) {
+    modalRiderReturnBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalRiderReturnBackdrop) closeRiderReturnModal();
+    });
+  }
+
+  if (btnConfirmRiderReturn) {
+    btnConfirmRiderReturn.addEventListener('click', async () => {
+      if (isSubmittingRiderReturn || !activeRiderReturnOrder) return;
+      const orderId = activeRiderReturnOrder.id;
+      const cleanId = String(orderId || '').trim().replace(/^#/, '');
+      const baseReason = riderReturnReasonSelect ? riderReturnReasonSelect.value : 'Customer refused to accept order';
+      const note = riderReturnNoteInput ? riderReturnNoteInput.value.trim() : '';
+      const fullReason = note ? `${baseReason}: ${note}` : baseReason;
+      const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
+
+      isSubmittingRiderReturn = true;
+      const origHtml = btnConfirmRiderReturn.innerHTML;
+      btnConfirmRiderReturn.disabled = true;
+      btnConfirmRiderReturn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Returning...';
+
+      try {
+        const updateResult = dataService.riderUndeliveredOrder(orderId, {
+          reason: fullReason,
+          riderPin: currentRider.pin,
+          returnToKitchen: true
+        });
+        if (updateResult && updateResult.serverPromise) {
+          await updateResult.serverPromise;
+        }
+        try { localStorage.removeItem(`quickbite_cnr_start_${cleanId}`); } catch {}
+        if (cnrTimerInterval) {
+          clearInterval(cnrTimerInterval);
+          cnrTimerInterval = null;
+        }
+        closeRiderReturnModal();
+        showToast(`↩️ Order ${orderId} marked for Return to Kitchen (₹0 cash collected).`, 'info');
+        const remainingParcels = getRiderActiveOrdersList();
+        activeTab = remainingParcels.length > 0 ? 'active' : 'delivered';
+        persistRiderTab(activeTab);
+        updateActiveTabUI();
+        renderPortal();
+      } catch (err) {
+        showToast(`❌ Could not return parcel: ${err?.message || 'Server error'}`, 'error');
+        renderPortal();
+      } finally {
+        isSubmittingRiderReturn = false;
+        btnConfirmRiderReturn.disabled = false;
+        btnConfirmRiderReturn.innerHTML = origHtml;
+      }
+    });
+  }
+
+  // ========================================================
   // CASH IN HAND BREAKDOWN MODAL (SEGREGATED PER RIDER)
   // ========================================================
-  async function openCashSummaryModal() {
+  async function maybeSyncRiderSettlementHistory(riderObj = null) {
+    let targetRider = riderObj || dataService.getActiveRider();
+    if ((!targetRider || dataService.isRiderOnBreakIdle()) && typeof dataService.syncRidersFromSupabase === 'function') {
+      try {
+        await dataService.syncRidersFromSupabase(true);
+        targetRider = dataService.getActiveRider() || targetRider;
+      } catch {}
+    }
+    if (
+      targetRider &&
+      typeof dataService.needsRiderSettlementHistory === 'function' &&
+      dataService.needsRiderSettlementHistory(targetRider) &&
+      typeof dataService.loadOrderHistory === 'function'
+    ) {
+      return dataService.loadOrderHistory(true).then(() => renderPortal()).catch(() => {});
+    }
+    if (targetRider && dataService.isRiderOnBreakIdle() && typeof dataService.syncOrdersFromSupabase === 'function') {
+      return dataService.syncOrdersFromSupabase(false).then(() => renderPortal()).catch(() => {});
+    }
+    return Promise.resolve();
+  }
+
+  async function syncRiderSettlementModalData() {
     try {
-      await Promise.allSettled([
-        dataService.syncRidersFromSupabase(true),
-        dataService.syncOrdersFromSupabase(false)
-      ]);
+      await dataService.syncRidersFromSupabase(true);
+      const activeR = dataService.getActiveRider();
+      const needsHist = Boolean(
+        activeR &&
+        typeof dataService.needsRiderSettlementHistory === 'function' &&
+        dataService.needsRiderSettlementHistory(activeR) &&
+        typeof dataService.loadOrderHistory === 'function'
+      );
+      if (needsHist) {
+        await dataService.loadOrderHistory(true);
+      } else {
+        await dataService.syncOrdersFromSupabase(false);
+      }
     } catch {}
+  }
+
+  async function openCashSummaryModal() {
+    await syncRiderSettlementModalData();
     const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
     const cashSummary = dataService.getRiderCashSummary(currentRider.pin);
     const grandTotal = cashSummary.cashInHand;
@@ -4491,12 +4788,7 @@ const initDeliveryApp = () => {
   // SHIFT PAYOUT & EARNINGS BREAKDOWN MODAL
   // ========================================================
   async function openPayoutModal() {
-    try {
-      await Promise.allSettled([
-        dataService.syncRidersFromSupabase(true),
-        dataService.syncOrdersFromSupabase(false)
-      ]);
-    } catch {}
+    await syncRiderSettlementModalData();
     const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
     const summary = dataService.getRiderPayoutSummary(currentRider.pin);
 
@@ -4604,15 +4896,30 @@ const initDeliveryApp = () => {
   }
   if (riderEarningsStrip) riderEarningsStrip.addEventListener('click', openPayoutModal);
   if (btnEarningsHandover) btnEarningsHandover.addEventListener('click', openCashSummaryModal);
+  async function syncRiderPortalDataWithHistory(forceRecent = true) {
+    await Promise.allSettled([
+      dataService.syncSettingsFromSupabase(true),
+      dataService.syncRidersFromSupabase(true)
+    ]);
+    const activeR = dataService.getActiveRider();
+    const needsHist = Boolean(
+      activeR &&
+      typeof dataService.needsRiderSettlementHistory === 'function' &&
+      dataService.needsRiderSettlementHistory(activeR) &&
+      typeof dataService.loadOrderHistory === 'function'
+    );
+    if (needsHist) {
+      await dataService.loadOrderHistory(true);
+    } else {
+      await dataService.syncOrdersFromSupabase(forceRecent);
+    }
+  }
+
   if (btnRefreshEarnings) {
     btnRefreshEarnings.addEventListener('click', async () => {
       btnRefreshEarnings.classList.add('spinning');
       try {
-        await Promise.allSettled([
-          dataService.syncOrdersFromSupabase(true),
-          dataService.syncSettingsFromSupabase(true),
-          dataService.syncRidersFromSupabase(true)
-        ]);
+        await syncRiderPortalDataWithHistory(true);
       } catch {}
       renderPortal();
       showToast('🔄 Shift earnings refreshed!', 'info');
@@ -4638,11 +4945,13 @@ const initDeliveryApp = () => {
 
   function switchRiderTab(target) {
     if (!target) return;
-    stopRiderAlarm();
     activeTab = target;
     persistRiderTab(target);
     updateActiveTabUI();
     renderPortal();
+    if (target === 'earnings') {
+      maybeSyncRiderSettlementHistory();
+    }
   }
 
   // Handle clicks on both in-page capsule navigation bar and bottom floating capsule navigation bar
@@ -4663,11 +4972,7 @@ const initDeliveryApp = () => {
           dataService.syncPendingRiderDutyStatus(),
           dataService.syncPendingRiderAvatar()
         ]);
-        await Promise.allSettled([
-          dataService.syncOrdersFromSupabase(true),
-          dataService.syncSettingsFromSupabase(true),
-          dataService.syncRidersFromSupabase(true)
-        ]);
+        await syncRiderPortalDataWithHistory(true);
       } catch {}
       syncDutyStateFromRiderProfile(dataService.getActiveRider());
       renderPortal();
@@ -4758,6 +5063,21 @@ const initDeliveryApp = () => {
             window.AndroidNative.acknowledgeOrderAlarm(`#${cleanId}`);
           }
         } catch {}
+      }
+    } catch {}
+  }
+
+  function clearRiderStatusAlerted(orderId, status) {
+    try {
+      const cleanId = String(orderId || '').trim().replace(/^#/, '');
+      if (!cleanId) return;
+      const stored = JSON.parse(localStorage.getItem('quickbite_rider_alerted_statuses') || '{}');
+      const k1 = `${cleanId}:${status}`;
+      const k2 = `#${cleanId}:${status}`;
+      if (stored[k1] || stored[k2]) {
+        delete stored[k1];
+        delete stored[k2];
+        localStorage.setItem('quickbite_rider_alerted_statuses', JSON.stringify(stored));
       }
     } catch {}
   }
@@ -4875,20 +5195,15 @@ const initDeliveryApp = () => {
     }
   }
 
-  function stopRiderAlarm() {
-    try {
-      ringingParcelsQueue.forEach(o => {
-        if (o && o.id) markRiderStatusAlerted(o.id, 'ready_for_pickup');
-      });
-      const allOrders = dataService.getOrders();
-      if (Array.isArray(allOrders)) {
-        allOrders.forEach(o => {
-          if (o && o.id && o.status === 'ready_for_pickup') {
-            markRiderStatusAlerted(o.id, 'ready_for_pickup');
-          }
+  function stopRiderAlarm(options = {}) {
+    const acknowledge = options?.acknowledge !== false;
+    if (acknowledge) {
+      try {
+        ringingParcelsQueue.forEach(o => {
+          if (o && o.id) markRiderStatusAlerted(o.id, 'ready_for_pickup');
         });
-      }
-    } catch {}
+      } catch {}
+    }
 
     isRiderAlarmRinging = false;
     ringingParcelsQueue.length = 0;
@@ -4901,10 +5216,14 @@ const initDeliveryApp = () => {
     if (banner) banner.style.display = 'none';
     document.body.classList.remove('rider-alarm-ringing');
 
-    // Trigger native Android stopAlarm if running inside Android APK
-    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopAlarm === 'function') {
+    // Trigger native Android stop (with or without acknowledging ready IDs)
+    if (typeof window !== 'undefined' && window.AndroidNative) {
       try {
-        window.AndroidNative.stopAlarm();
+        if (!acknowledge && typeof window.AndroidNative.silenceAlarmWithoutAck === 'function') {
+          window.AndroidNative.silenceAlarmWithoutAck();
+        } else if (acknowledge && typeof window.AndroidNative.stopAlarm === 'function') {
+          window.AndroidNative.stopAlarm();
+        }
       } catch (e) {
         console.warn('[RiderAlarm] Native stopAlarm bridge error:', e);
       }
@@ -4917,20 +5236,31 @@ const initDeliveryApp = () => {
       syncNativeAcknowledgedRiderAlarms(nativeIds);
     };
     window.__stopRiderAlarmFromNative = function () {
-      syncNativeAcknowledgedRiderAlarms(arguments[0]);
-      stopRiderAlarm();
+      const ackList = syncNativeAcknowledgedRiderAlarms(arguments[0]);
+      stopRiderAlarm({ acknowledge: ackList.length > 0 });
     };
   }
 
   // knownDeliveryIds initialized at top of initDeliveryApp
+  // Leave fresh unalerted ready_for_pickup parcels out of knownDeliveryIds so startup/reload scans still alert
   const initOrders = dataService.getOrders();
+  const nowInitDelivery = Date.now();
   if (Array.isArray(initOrders)) {
     initOrders.forEach(o => { 
       if (o && o.id) {
-        const clean = String(o.id).trim().replace(/^#/, '');
-        knownDeliveryIds.add(o.id);
-        knownDeliveryIds.add(clean);
-        knownDeliveryIds.add(`#${clean}`);
+        const assignedPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+        const refTs = Number(o.updatedAt || o.createdAt || 0);
+        const isFreshUnalertedReady =
+          o.status === 'ready_for_pickup' &&
+          !assignedPin &&
+          (!refTs || (nowInitDelivery - refTs) < 2 * 60 * 60 * 1000) &&
+          !isRiderStatusAlerted(o.id, 'ready_for_pickup');
+        if (!isFreshUnalertedReady || !isStaffSessionActive('rider')) {
+          const clean = String(o.id).trim().replace(/^#/, '');
+          knownDeliveryIds.add(o.id);
+          knownDeliveryIds.add(clean);
+          knownDeliveryIds.add(`#${clean}`);
+        }
       }
     });
   }
@@ -5054,8 +5384,16 @@ const initDeliveryApp = () => {
       if (qIdx >= 0) {
         ringingParcelsQueue.splice(qIdx, 1);
         if (ringingParcelsQueue.length === 0) {
-          stopRiderAlarm();
+          stopRiderAlarm({ acknowledge: false });
         }
+      }
+      if (
+        (assignedPin && myPin && assignedPin !== myPin) ||
+        status === 'accepted' ||
+        status === 'cooking' ||
+        (status === 'on_the_way' && (!assignedPin || !myPin || assignedPin !== myPin))
+      ) {
+        clearRiderStatusAlerted(cleanId, 'ready_for_pickup');
       }
       if (pendingClaimOrder && normalizeId(pendingClaimOrder.id) === cleanId && assignedPin && myPin && assignedPin !== myPin) {
         closeBagPreviewModal();
@@ -5128,10 +5466,58 @@ const initDeliveryApp = () => {
         const livePin = String(liveOrd?.assignedRiderPin || liveOrd?.assigned_rider_pin || '').trim();
         if (!liveOrd || liveOrd.status !== 'ready_for_pickup' || (livePin && (!myPin || livePin !== myPin))) {
           ringingParcelsQueue.splice(i, 1);
+          if (!liveOrd || (livePin && (!myPin || livePin !== myPin)) || liveOrd.status !== 'ready_for_pickup') {
+            clearRiderStatusAlerted(rId, 'ready_for_pickup');
+          }
         }
       }
       if (ringingParcelsQueue.length === 0 && isRiderAlarmRinging) {
-        stopRiderAlarm();
+        stopRiderAlarm({ acknowledge: false });
+      }
+    }
+
+    // Clear stale ready-alert locks on orders claimed by another rider, pruned after claim, or returned to prep
+    // so dropped/re-pooled orders trigger a fresh ready alarm cleanly.
+    if (Array.isArray(latestList)) {
+      const activeUnclaimedReadySet = new Set();
+      latestList.forEach(o => {
+        if (!o || !o.id) return;
+        const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+        const cleanOrdId = normalizeId(o.id);
+        const claimedByOther = Boolean(oPin && (!myPin || oPin !== myPin));
+        if (o.status === 'ready_for_pickup' && !oPin) {
+          activeUnclaimedReadySet.add(cleanOrdId);
+        }
+        if (
+          (o.status === 'ready_for_pickup' && claimedByOther) ||
+          (o.status === 'on_the_way' && claimedByOther) ||
+          o.status === 'accepted' ||
+          o.status === 'cooking'
+        ) {
+          clearRiderStatusAlerted(o.id, 'ready_for_pickup');
+        }
+      });
+
+      // Also clear ready_for_pickup alert keys for orders pruned out by filterOrdersForRider after claim
+      if (Number(dataService._lastOrdersSyncTime || 0) > 0) {
+        try {
+          const rawAlerted = localStorage.getItem('quickbite_rider_alerted_statuses');
+          if (rawAlerted) {
+            const parsedAlerted = JSON.parse(rawAlerted);
+            let removedPruned = false;
+            Object.keys(parsedAlerted).forEach(k => {
+              if (!k.endsWith(':ready_for_pickup')) return;
+              const ordId = normalizeId(k.slice(0, -':ready_for_pickup'.length));
+              if (ordId && !activeUnclaimedReadySet.has(ordId)) {
+                delete parsedAlerted[k];
+                removedPruned = true;
+              }
+            });
+            if (removedPruned) {
+              localStorage.setItem('quickbite_rider_alerted_statuses', JSON.stringify(parsedAlerted));
+            }
+          }
+        } catch {}
       }
     }
 
@@ -5160,13 +5546,13 @@ const initDeliveryApp = () => {
         handleRiderIncomingOrder(readyArrivals[0]);
       } else {
         if (!isDutyOn && isRiderAlarmRinging) {
-          stopRiderAlarm();
+          stopRiderAlarm({ acknowledge: false });
         }
         renderPortal();
       }
     } else {
       if (!isDutyOn) {
-        if (isRiderAlarmRinging) stopRiderAlarm();
+        if (isRiderAlarmRinging) stopRiderAlarm({ acknowledge: false });
         return;
       }
       const nowScan = Date.now();
@@ -5975,6 +6361,10 @@ const initDeliveryApp = () => {
     close: () => closeUnreachableModal()
   });
   backNav.registerFallbackChecker({
+    isOpen: () => modalRiderReturnBackdrop && modalRiderReturnBackdrop.classList.contains('open'),
+    close: () => closeRiderReturnModal()
+  });
+  backNav.registerFallbackChecker({
     isOpen: () => modalPayoutBackdrop && modalPayoutBackdrop.classList.contains('open'),
     close: () => closePayoutModal()
   });
@@ -6036,7 +6426,7 @@ const initDeliveryApp = () => {
     }
     if (typeof document !== 'undefined') {
       const openModal = document.querySelector(
-        '#modal-confirm-delivery-backdrop.open, #modal-unreachable-backdrop.open, #modal-bag-preview-backdrop.open, #modal-rider-avatar-backdrop.open, #modal-rider-full-profile-backdrop.open, #modal-cash-summary-backdrop.open, #modal-payout-summary-backdrop.open, #modal-rider-drop-backdrop.open'
+        '#modal-confirm-delivery-backdrop.open, #modal-unreachable-backdrop.open, #modal-rider-return-backdrop.open, #modal-bag-preview-backdrop.open, #modal-rider-avatar-backdrop.open, #modal-rider-full-profile-backdrop.open, #modal-cash-summary-backdrop.open, #modal-payout-summary-backdrop.open, #modal-rider-drop-backdrop.open'
       );
       if (openModal) return true;
     }
@@ -6197,10 +6587,133 @@ const initDeliveryApp = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       checkRiderWebsiteUpdate({ force: false });
+      maybeProactivelyRefreshRiderToken();
     }, 60000);
   }
 
+  function updateRiderAlertHealthBanner() {
+    const bannerEl = document.getElementById('rider-alert-health-banner');
+    const iconEl = document.getElementById('rider-alert-health-icon');
+    const textEl = document.getElementById('rider-alert-health-text');
+    const fixBtn = document.getElementById('btn-rider-alert-health-fix');
+    const dismissBtn = document.getElementById('btn-rider-alert-health-dismiss');
+    if (!bannerEl || !textEl || !fixBtn) return;
+
+    if (!isStaffSessionActive('rider') || !isDutyOn) {
+      currentAlertHealthMode = null;
+      bannerEl.style.display = 'none';
+      return;
+    }
+
+    const hasNative = isNativeAndroidBridgeAvailable();
+    const notifPerm = getSystemNotificationPermission();
+
+    if (notifPerm === 'denied') {
+      currentAlertHealthMode = 'notif-denied';
+      bannerEl.classList.remove('is-battery-tip');
+      if (iconEl) iconEl.className = 'fa-solid fa-bell-slash';
+      textEl.textContent = 'Order notifications are blocked — alarms may stay silent.';
+      fixBtn.textContent = 'Allow Alerts';
+      if (dismissBtn) dismissBtn.style.display = 'none';
+      bannerEl.style.display = 'flex';
+      return;
+    }
+
+    if (!hasNative && (!isSoundEnabled() || isAudioAutoplayBlocked())) {
+      currentAlertHealthMode = 'sound-blocked';
+      bannerEl.classList.remove('is-battery-tip');
+      if (iconEl) iconEl.className = 'fa-solid fa-volume-xmark';
+      textEl.textContent = !isSoundEnabled()
+        ? 'Alarm sound is muted on this device.'
+        : 'Tap to enable loud order alarm sound in browser.';
+      fixBtn.textContent = 'Enable Sound';
+      if (dismissBtn) dismissBtn.style.display = 'none';
+      bannerEl.style.display = 'flex';
+      return;
+    }
+
+    let batteryRestricted = false;
+    try {
+      if (
+        hasNative &&
+        typeof window.AndroidNative.isBatteryOptimizationIgnored === 'function' &&
+        !window.AndroidNative.isBatteryOptimizationIgnored() &&
+        !(typeof localStorage !== 'undefined' && localStorage.getItem('quickbite_rider_battery_tip_dismissed') === '1')
+      ) {
+        batteryRestricted = true;
+      }
+    } catch {}
+
+    if (batteryRestricted) {
+      currentAlertHealthMode = 'battery-opt';
+      bannerEl.classList.add('is-battery-tip');
+      if (iconEl) iconEl.className = 'fa-solid fa-battery-half';
+      textEl.textContent = 'Set Battery to Unrestricted so screen-off alarms stay active.';
+      fixBtn.textContent = 'Battery Settings';
+      if (dismissBtn) dismissBtn.style.display = 'inline-flex';
+      bannerEl.style.display = 'flex';
+      return;
+    }
+
+    currentAlertHealthMode = null;
+    bannerEl.style.display = 'none';
+  }
+
+  function attachAlertHealthListeners() {
+    const fixBtn = document.getElementById('btn-rider-alert-health-fix');
+    const dismissBtn = document.getElementById('btn-rider-alert-health-dismiss');
+
+    if (fixBtn) {
+      fixBtn.addEventListener('click', async () => {
+        if (currentAlertHealthMode === 'notif-denied') {
+          if (isNativeAndroidBridgeAvailable()) {
+            if (typeof window.AndroidNative.openNotificationSettings === 'function') {
+              try { window.AndroidNative.openNotificationSettings(); } catch {}
+            } else if (typeof window.AndroidNative.requestNotificationPermission === 'function') {
+              try { window.AndroidNative.requestNotificationPermission(); } catch {}
+            }
+          } else {
+            await requestSystemNotificationPermission().catch(() => {});
+          }
+          setTimeout(updateRiderAlertHealthBanner, 600);
+        } else if (currentAlertHealthMode === 'sound-blocked') {
+          setSoundEnabled(true);
+          await unlockAudioContext().catch(() => {});
+          playNotificationSound('test');
+          updateRiderAlertHealthBanner();
+          showToast('🔊 Order alarm sound enabled!', 'success');
+        } else if (currentAlertHealthMode === 'battery-opt') {
+          if (isNativeAndroidBridgeAvailable() && typeof window.AndroidNative.openBatteryOptimizationSettings === 'function') {
+            try { window.AndroidNative.openBatteryOptimizationSettings(); } catch {}
+          }
+          setTimeout(updateRiderAlertHealthBanner, 800);
+        }
+      });
+    }
+
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('quickbite_rider_battery_tip_dismissed', '1');
+          }
+        } catch {}
+        updateRiderAlertHealthBanner();
+      });
+    }
+
+    if (typeof window !== 'undefined') {
+      window.__onNativePermissionResult = () => {
+        updateRiderAlertHealthBanner();
+      };
+      window.addEventListener('qb-audio-state-changed', () => {
+        updateRiderAlertHealthBanner();
+      });
+    }
+  }
+
   // Initial render & Live Geolocation tracking start
+  attachAlertHealthListeners();
   initRiderAutoUpdateMonitor();
   checkRiderSession();
   attachBagInputListeners();

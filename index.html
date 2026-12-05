@@ -188,7 +188,7 @@
     <!-- HERO SECTION (Full-Bleed Studio Tandoor & Biryani Wallpaper Background for Desktop & Mobile) -->
     <section class="hero-section get-started-hero" id="hero-section">
       <picture class="hero-bg-picture" aria-hidden="true">
-        <source media="(max-width: 768px)" srcset="/api/r2-image?key=homepage%2F34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp" />
+        <source media="(max-width: 768px)" srcset="/api/r2-image?key=34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp" />
         <img
           src="/api/r2-image?key=homepage%2Fd8431d41-207c-42a7-9404-bf003de5d8f8.webp"
           alt=""
@@ -4146,10 +4146,10 @@
         <span class="capsule-label">Menu</span>
       </button>
 
-      <!-- Corners Button (Auto-hidden when every corner disabled by Kitchen) -->
-      <button class="capsule-nav-btn" id="nav-btn-corners" aria-label="Explore Corners" title="Corners" style="display: none;">
+      <!-- Corners Button -->
+      <button class="capsule-nav-btn" id="nav-btn-corners" aria-label="Explore Corners" title="Corners">
         <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M4 4h16l1.2 4.8A2.2 2.2 0 0 1 19 11.5a2.3 2.3 0 0 1-2-.9 2.3 2.3 0 0 1-3.3 0 2.3 2.3 0 0 1-3.4 0 2.3 2.3 0 0 1-3.3 0 2.3 2.3 0 0 1-2 .9 2.2 2.2 0 0 1-2.2-2.7L4 4zm1 9.5h14V20a1 1 0 0 1-1 1h-4v-5H10v5H6a1 1 0 0 1-1-1v-6.5z"/>
+          <path d="M20 4H4v2h16V4zm1 10v-2l-1-5H4l-1 5v2h1v6h10v-6h4v6h2v-6h1zm-9 4H6v-4h6v4z"/>
         </svg>
         <span class="capsule-label">Corners</span>
       </button>
@@ -4671,6 +4671,7 @@
           <div>
             <div class="eta-label">Estimated Delivery Time</div>
             <div class="eta-time" id="tracker-eta-time">18 - 24 Minutes</div>
+            <div class="eta-breakdown" id="tracker-eta-breakdown" style="display: none; font-size: 0.74rem; color: #6B7280; margin-top: 2px; font-weight: 600;"></div>
           </div>
         </div>
 
@@ -4693,6 +4694,124 @@
       </div> <!-- /order-modal-scroll-body -->
     </div>
   </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: STOREFRONT CORNERS EXPLORER (Live Track Style Dialog)   -->
+  <!-- ============================================================== -->
+  <div class="order-modal-backdrop corners-modal-backdrop" id="corners-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="corners-modal-title">
+    <div class="order-modal-card corners-modal-card" id="corners-modal-card">
+      <button type="button" class="modal-close-btn corners-modal-close" id="corners-modal-close" aria-label="Close Corners">✕</button>
+      <div class="order-modal-scroll-body corners-modal-scroll-body" id="corners-modal-scroll-body">
+        <!-- Directory View: All Enabled Corners with Main Cover Photo & Preparing Time -->
+        <div class="corners-modal-directory" id="corners-modal-directory">
+          <div class="corners-modal-header">
+            <span class="corners-modal-kicker"><i class="fa-solid fa-store"></i> Savera Partner &amp; Inside Counters</span>
+            <h3 class="modal-title corners-modal-title" id="corners-modal-title">Explore Food Corners</h3>
+            <p class="modal-sub corners-modal-sub">Tap any corner to view dishes &amp; order in seconds</p>
+          </div>
+          <div class="corners-modal-list" id="corners-modal-list">
+            <!-- Dynamically rendered Corner showcase cards -->
+          </div>
+          <div class="corners-modal-empty" id="corners-modal-empty" style="display: none;">
+            <div class="corners-modal-empty-icon">🏪</div>
+            <h4>No Corners Open Right Now</h4>
+            <p>All partner counters are currently taking a break. Enjoy fresh dishes from Savera Main Kitchen!</p>
+            <button type="button" class="btn btn-brand-primary corners-modal-browse-main-btn" id="btn-corners-browse-main">
+              <i class="fa-solid fa-utensils"></i> Browse Main Kitchen
+            </button>
+          </div>
+        </div>
+
+        <!-- Detail View: Fast In-Modal Corner Menu -->
+        <div class="corners-modal-detail" id="corners-modal-detail" style="display: none;">
+          <!-- Dynamically rendered selected Corner hero + category pills + dish cards -->
+        </div>
+      </div>
+
+      <!-- Sticky Bottom Mini Cart Strip inside Corners Modal -->
+      <div class="corners-modal-cart-bar" id="corners-modal-cart-bar" style="display: none;">
+        <div class="corners-modal-cart-info">
+          <span class="corners-modal-cart-count" id="corners-modal-cart-count">0 items</span>
+          <strong class="corners-modal-cart-total" id="corners-modal-cart-total">₹0</strong>
+        </div>
+        <button type="button" class="corners-modal-cart-btn" id="btn-corners-view-cart">
+          View Cart <i class="fa-solid fa-arrow-right"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- DEDICATED FULL-SCREEN CORNER STOREFRONT PAGE                   -->
+  <!-- ============================================================== -->
+  <section class="corner-page-view" id="corner-page-view" aria-hidden="true" aria-label="Food Corner Storefront">
+    <header class="corner-page-topbar">
+      <div class="corner-page-topbar-inner">
+        <button type="button" class="corner-page-back-btn" id="btn-corner-page-back" aria-label="Back to Corners">
+          <i class="fa-solid fa-arrow-left"></i>
+          <span>Back</span>
+        </button>
+        <div class="corner-page-topbar-brand">
+          <img src="/savera-logo.png" alt="Corner" class="corner-page-topbar-avatar" id="corner-page-topbar-avatar" />
+          <div class="corner-page-topbar-titles">
+            <span class="corner-page-topbar-name" id="corner-page-topbar-name">Food Corner</span>
+            <span class="corner-page-topbar-sub" id="corner-page-topbar-sub">Open Now</span>
+          </div>
+        </div>
+        <div class="corner-page-topbar-actions">
+          <button type="button" class="corner-page-switch-btn" id="btn-corner-page-switch" title="Switch Corner" aria-label="All Corners">
+            <i class="fa-solid fa-store"></i>
+            <span class="corner-page-switch-label">Corners</span>
+          </button>
+          <button type="button" class="corner-page-cart-pill" id="btn-corner-page-cart" aria-label="Open Cart">
+            <i class="fa-solid fa-bag-shopping"></i>
+            <span id="corner-page-topbar-cart-count">0</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="corner-page-scroll" id="corner-page-scroll">
+      <div class="corner-page-container">
+        <div class="corner-page-hero" id="corner-page-hero">
+          <!-- Populated dynamically with cover image, prep time, open/closed status, delivery & promo pills -->
+        </div>
+
+        <div class="corner-page-controls" id="corner-page-controls">
+          <div class="corner-page-search-wrap">
+            <i class="fa-solid fa-magnifying-glass corner-page-search-icon" aria-hidden="true"></i>
+            <input type="search" class="corner-page-search-input" id="corner-page-search-input" placeholder="Search dishes in this corner..." autocomplete="off" />
+            <button type="button" class="corner-page-search-clear" id="btn-corner-page-clear-search" aria-label="Clear search" style="display: none;">✕</button>
+          </div>
+          <div class="corner-page-cats" id="corner-page-cats" role="tablist" aria-label="Corner Categories">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+
+        <div class="recipe-grid corner-page-grid" id="corner-page-grid">
+          <!-- Dishes rendered with exact main storefront .recipe-card (.corner-recipe-card) tiles -->
+        </div>
+
+        <div class="corner-page-empty" id="corner-page-empty" style="display: none;">
+          <div class="corner-page-empty-icon">🍽️</div>
+          <h4 id="corner-page-empty-title">No dishes available</h4>
+          <p id="corner-page-empty-sub">Try clearing your search or browse another category.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="corner-page-cart-bar" id="corner-page-cart-bar" style="display: none;">
+      <div class="corner-page-cart-bar-inner">
+        <div class="corners-modal-cart-info">
+          <span class="corners-modal-cart-count" id="corner-page-cart-count">0 items</span>
+          <strong class="corners-modal-cart-total" id="corner-page-cart-total">₹0</strong>
+        </div>
+        <button type="button" class="corners-modal-cart-btn" id="btn-corner-page-view-cart">
+          View Cart <i class="fa-solid fa-arrow-right"></i>
+        </button>
+      </div>
+    </div>
+  </section>
 
   <!-- ============================================================== -->
   <!-- MODAL: MY ORDERS (ORDER HISTORY & RECENT ORDERS)               -->
@@ -5286,6 +5405,11 @@
             </div>
           </div>
 
+          <div id="cod-blocked-notice" style="display: none; background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 0.82rem; font-weight: 600; line-height: 1.4;">
+            <i class="fa-solid fa-ban" style="margin-right: 6px;"></i>
+            <span id="cod-blocked-notice-text">Cash on Delivery is unavailable for your account. Please pay online via UPI or Cards to complete your order.</span>
+          </div>
+
           <div class="payment-methods-grid">
             <!-- Option 1: Cash on Delivery (COD) -->
             <label class="payment-method-card selected" id="payment-card-cod">
@@ -5298,7 +5422,7 @@
               <div class="payment-method-details">
                 <div class="payment-title-row">
                   <strong class="payment-title">Cash on Delivery (COD)</strong>
-                  <span class="payment-badge-cod">Pay at Doorstep</span>
+                  <span class="payment-badge-cod" id="payment-badge-cod">Pay at Doorstep</span>
                 </div>
                 <p class="payment-desc">Pay in cash to the delivery partner upon delivery.</p>
               </div>

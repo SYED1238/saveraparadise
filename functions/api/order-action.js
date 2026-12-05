@@ -9,18 +9,37 @@ import { verifyAdminToken, verifySignedPayload } from './_auth.js';
 import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
 import crypto from 'crypto';
 import { verifyPgOrderPayment, initiatePgOrderRefund, reconcilePendingCashfreeOrders } from './_cashfree.js';
-import { invalidateRidersListCache } from './admin-store.js';
+import {
+  invalidateRidersListCache,
+  purgeRidersListEdgeCache,
+  purgeCornerDeliveredOrdersEdgeCache
+} from './admin-store.js';
 import {
   buildOrderCornerRouting,
   extractOrderCornerIds,
   applyCornerLobbyTransition
 } from './_corners.js';
+import {
+  checkCustomerCodBlocked,
+  blockCustomerCod
+} from './_codBlock.js';
+import {
+  sendOrderConfirmedEmail,
+  sendOrderDeliveredInvoiceEmail,
+  dispatchEmailTask
+} from './_resend.js';
 
 const KITCHEN_POLL_CACHE_TTL_MS = 25000;
 const KITCHEN_POLL_CACHE_HEADER = 'public, s-maxage=25, max-age=15';
 const STORE_SETTINGS_CACHE_TTL_MS = 300000; // 5 min fallback cache (edge cache auto-purges immediately on admin settings save)
 const ACTIVE_ORDER_LOOKBACK_MS = 2 * 60 * 60 * 1000;
-const SYNC_ORDERS_CACHE_TTL_MS = 20000;
+const RECENT_ORDERS_LOOKBACK_MS = 52 * 60 * 60 * 1000; // Covers Today + Yesterday + IST shift overlap
+const SYNC_ORDERS_CACHE_TTL_MS = 30000;
+const SYNC_ORDERS_IDLE_CACHE_TTL_MS = 60000;
+const SYNC_ORDERS_HISTORY_CACHE_TTL_MS = 120000;
+const SYNC_ORDERS_ACTIVE_EDGE_CACHE_HEADER = 'public, s-maxage=30, max-age=30';
+const SYNC_ORDERS_IDLE_EDGE_CACHE_HEADER = 'public, s-maxage=60, max-age=60';
+const SYNC_ORDERS_HISTORY_EDGE_CACHE_HEADER = 'public, s-maxage=120, max-age=120';
 const RIDER_PROFILE_CACHE_TTL_MS = 45000;
 const RIDER_DUTY_POLL_CACHE_TTL_MS = 15000;
 const RIDER_DUTY_EDGE_CACHE_HEADER = 'public, s-maxage=60, max-age=60';
@@ -40,10 +59,7 @@ let sharedActiveOrdersSnapshotAt = 0;
 let kitchenPollStoreSettingsCache = null;
 let kitchenPollStoreSettingsCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
-let syncOrdersCache = null;
-let syncOrdersCachedAt = 0;
-let syncOrdersCachedLimit = 0;
-let syncOrdersVersion = '0';
+const syncOrdersCacheByKey = new Map();
 let lastPendingCashfreeSweepAt = 0;
 let pendingCashfreeEmptyUntil = 0;
 
@@ -117,7 +133,7 @@ function computeOrdersVersion(orders) {
     if (!o) continue;
     const stage = o.address_details?.riderPickupStage || o.riderPickupStage || '';
     const waitTs = o.address_details?.waitingStartedAt || '';
-    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
+    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
     for (let j = 0; j < str.length; j++) {
       hash = ((hash << 5) + hash) + str.charCodeAt(j);
       hash = hash & hash;
@@ -136,10 +152,9 @@ export function invalidateOrderActionMemoryCache(options = {}) {
     kitchenPollStoreSettingsCachedAt = 0;
     kitchenPollStoreSettingsCache = null;
   }
-  syncOrdersCachedAt = 0;
-  syncOrdersCache = null;
-  syncOrdersCachedLimit = 0;
-  syncOrdersVersion = '0';
+  if (options?.preserveSyncOrders !== true) {
+    syncOrdersCacheByKey.clear();
+  }
   riderProfileCache.clear();
   if (options?.invalidateRiderDuty === true) {
     riderDutyPollCache.clear();
@@ -171,6 +186,13 @@ export function invalidateRiderDutyCache(riderPin = null) {
 export function invalidatePendingCashfreeSweepMemoryCache() {
   pendingCashfreeEmptyUntil = 0;
   lastPendingCashfreeSweepAt = 0;
+}
+
+function getRiderProfileCacheRequest(request, riderPin) {
+  const cacheUrl = new URL(request?.url || 'https://saveraparadise.com/api/order-action', 'https://saveraparadise.com');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = `?action=_rider_profile_cache&pin=${encodeURIComponent(String(riderPin || '').trim())}`;
+  return new Request(cacheUrl.toString(), { method: 'GET' });
 }
 
 function getRiderDutyCacheRequest(request, riderPin) {
@@ -518,14 +540,76 @@ function getKitchenPollCacheRequest(request, isAuthKey = false) {
   return new Request(cacheUrl.toString(), { method: 'GET' });
 }
 
-export async function purgeKitchenPollEdgeCache(request, context) {
-  invalidateOrderActionMemoryCache();
+const SYNC_ORDERS_CACHE_VARIANTS = [
+  [100, 'full'],
+  [500, 'full'],
+  [100, 'recent'],
+  [500, 'history']
+];
+
+function getSyncOrdersCacheRequest(request, limitBucket = 100, mode = 'full') {
+  const cacheUrl = new URL(request?.url || 'https://saveraparadise.com/api/order-action', 'https://saveraparadise.com');
+  cacheUrl.pathname = '/api/order-action';
+  const bucket = limitBucket === 500 ? 500 : 100;
+  const cleanMode = mode === 'recent' ? 'recent' : (mode === 'history' ? 'history' : 'full');
+  cacheUrl.search = cleanMode === 'full'
+    ? `?action=_sync_orders_cache&limit=${bucket}`
+    : `?action=_sync_orders_cache&limit=${bucket}&mode=${cleanMode}`;
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+export async function purgeSyncOrdersEdgeCache(request, context) {
+  syncOrdersCacheByKey.clear();
+  try {
+    if (typeof caches !== 'undefined' && caches.default && request) {
+      const delPromises = Promise.allSettled(
+        SYNC_ORDERS_CACHE_VARIANTS.map(([b, m]) => caches.default.delete(getSyncOrdersCacheRequest(request, b, m)))
+      );
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromises.catch(() => {}));
+      } else {
+        await delPromises;
+      }
+    }
+  } catch {}
+}
+
+async function putSyncOrdersEdgeCache(request, context, limitBucket, mode, payload, ttlHeader) {
+  try {
+    if (typeof caches !== 'undefined' && caches.default && request) {
+      const cacheReq = getSyncOrdersCacheRequest(request, limitBucket, mode);
+      const cacheRes = new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': ttlHeader || SYNC_ORDERS_ACTIVE_EDGE_CACHE_HEADER,
+          'X-Orders-Version': String(payload?.version || '0')
+        }
+      });
+      const putPromise = caches.default.put(cacheReq, cacheRes);
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(putPromise.catch(() => {}));
+      } else {
+        await putPromise;
+      }
+    }
+  } catch {}
+}
+
+export async function purgeKitchenPollEdgeCache(request, context, options = {}) {
+  invalidateOrderActionMemoryCache(options);
   try {
     if (typeof caches !== 'undefined' && caches.default) {
-      const delPromises = Promise.allSettled([
+      const deletes = [
         caches.default.delete(getKitchenPollCacheRequest(request, false)),
         caches.default.delete(getKitchenPollCacheRequest(request, true))
-      ]);
+      ];
+      if (options?.preserveSyncOrders !== true) {
+        for (const [b, m] of SYNC_ORDERS_CACHE_VARIANTS) {
+          deletes.push(caches.default.delete(getSyncOrdersCacheRequest(request, b, m)));
+        }
+      }
+      const delPromises = Promise.allSettled(deletes);
       if (context && typeof context.waitUntil === 'function') {
         context.waitUntil(delPromises.catch(() => {}));
       } else {
@@ -821,6 +905,11 @@ export async function onRequest(context) {
     if (!auth || !auth.valid) {
       return jsonResponse({ error: auth?.error || 'Unauthorized: Corner or Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
     }
+  } else if (action === 'return_to_kitchen') {
+    const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+    if (!auth || !auth.valid) {
+      return jsonResponse({ error: auth?.error || 'Unauthorized: Kitchen Admin or Owner session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
   } else if (['sync_rider_profile', 'update_status', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
     const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
     if (!auth || !auth.valid) {
@@ -902,6 +991,85 @@ export async function onRequest(context) {
     (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
 
   if (!supabaseUrl || !serviceKey) {
+    if (isTestEnv && action === 'check_cod_eligibility') {
+      const checkRes = await checkCustomerCodBlocked(null, {
+        phone: body.phone || body.customerPhone,
+        userId: body.userId || body.user_id,
+        isTestEnv: true
+      });
+      const noStoreHeaders = Object.fromEntries(corsHeaders.entries());
+      noStoreHeaders['Cache-Control'] = 'private, no-store';
+      return jsonResponse({
+        success: true,
+        codBlocked: Boolean(checkRes.blocked),
+        reason: checkRes.entry?.reason || null
+      }, 200, noStoreHeaders);
+    }
+
+    if (isTestEnv && action === 'return_to_kitchen') {
+      const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+      if (!auth || !auth.valid || !['admin', 'owner'].includes(auth.payload?.role)) {
+        return jsonResponse({ error: auth?.error || 'Forbidden: Kitchen Admin or Owner role required' }, auth?.valid ? 403 : 401, Object.fromEntries(corsHeaders.entries()));
+      }
+      const { orderId } = body;
+      if (!orderId) {
+        return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!cleanId) {
+        return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const ordersList = body.simulateOrders || [];
+      const existing = ordersList.find(o => String(o.id).replace(/^#/, '') === cleanId);
+      if (!existing) {
+        return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+        return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be returned` }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (existing.status !== 'on_the_way') {
+        return jsonResponse({ error: `Order must be out for delivery (on_the_way) to mark Return to Kitchen (current status: ${existing.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const nowTs = Date.now();
+      const reason = String(body.reason || body.cancellationReason || '').trim().slice(0, 240) || 'Returned to kitchen by staff on rider call';
+      const cleanedAddr = { ...(existing.address_details || {}) };
+      delete cleanedAddr.waitingStartedAt;
+      cleanedAddr.riderWaitingAtDoorstep = false;
+      cleanedAddr.returnedByRole = auth.payload.role;
+      cleanedAddr.returnedAt = nowTs;
+      cleanedAddr.undeliveredAt = nowTs;
+      const updatedOrder = {
+        ...existing,
+        status: 'undelivered',
+        step_index: 4,
+        status_label: 'Undelivered',
+        eta: 'Returned to Kitchen',
+        delivered_at: nowTs,
+        cash_collected: 0,
+        cancellation_reason: reason,
+        address_details: cleanedAddr
+      };
+      let codBlockRes = null;
+      if (body.blockCod === true) {
+        codBlockRes = await blockCustomerCod(null, {
+          phone: existing.customer_phone || existing.customerPhone || existing.address_details?.phone || body.customerPhone || '',
+          userId: existing.user_id || existing.userId || body.userId || '',
+          customerName: existing.customer_name || existing.customerName || body.customerName || '',
+          orderId: existing.id,
+          reason: body.blockCodReason || reason,
+          actorRole: auth.payload.role,
+          isTestEnv: true
+        });
+      }
+      return jsonResponse({
+        success: true,
+        order: updatedOrder,
+        codBlocked: Boolean(codBlockRes?.block),
+        codBlock: codBlockRes?.block || null,
+        codBlockError: codBlockRes?.error || null
+      }, 200, Object.fromEntries(corsHeaders.entries()));
+    }
+
     if (isTestEnv && action === 'create_order') {
       const orderData = body.order || {};
       const checkoutToken = body?.checkoutToken || body?.checkoutSignature;
@@ -931,6 +1099,21 @@ export async function onRequest(context) {
       }
       const auth = verifyAdminToken(request, env, ['admin', 'owner']);
       const isStaff = auth && auth.valid;
+
+      if (!isStaff) {
+        const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
+        const orderUserId = orderData.user_id || orderData.userId || '';
+        const codCheck = await checkCustomerCodBlocked(null, { phone: orderPhone, userId: orderUserId, isTestEnv: true });
+        if (decoded?.codBlocked || codCheck.blocked) {
+          const blockReason = codCheck.entry?.reason || decoded?.codBlockedReason || 'COD disabled for this customer';
+          return jsonResponse({
+            error: 'Cash on Delivery Disabled',
+            code: 'COD_BLOCKED',
+            codBlocked: true,
+            message: `Cash on Delivery is disabled for your number (${blockReason}). Please pay online via UPI/Cards to place your order.`
+          }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+      }
 
       // Authoritative payment security: Public customer checkout is strictly Cash on Delivery.
       // Unauthenticated customers must NEVER be able to declare or forge 'Paid' or 'is_paid_online'.
@@ -1144,9 +1327,14 @@ export async function onRequest(context) {
         return jsonResponse({ error: 'corner_id is required' }, 400, Object.fromEntries(corsHeaders.entries()));
       }
       const simOrders = Array.isArray(body?.simulateOrders) ? body.simulateOrders : [];
+      const simPricing = Array.isArray(body?.simulatePricing) ? body.simulatePricing : [];
+      const simPricingMap = new Map();
+      for (const pr of simPricing) {
+        if (pr?.dish_id || pr?.dishId) simPricingMap.set(String(pr.dish_id || pr.dishId), pr);
+      }
       const matching = simOrders
         .filter(o => isOrderWaitingForCorner(o, targetCornerId))
-        .map(o => projectOrderForCorner(o, targetCornerId));
+        .map(o => projectOrderForCorner(o, targetCornerId, simPricingMap.size > 0 ? simPricingMap : null));
       const pollHeaders = Object.fromEntries(corsHeaders.entries());
       pollHeaders['Cache-Control'] = 'private, no-store';
       return jsonResponse(matching, 200, pollHeaders);
@@ -1189,20 +1377,31 @@ export async function onRequest(context) {
       }
 
       if (action === 'sync_orders') {
+        const syncMode = body.mode === 'recent' ? 'recent' : (body.mode === 'history' ? 'history' : 'full');
+        const recentCutoffMs = Date.now() - RECENT_ORDERS_LOOKBACK_MS;
+        let effectiveTestOrders = testOrders;
+        if (syncMode === 'recent') {
+          effectiveTestOrders = testOrders.filter(o => {
+            if (!o || o.status === 'pending_payment') return false;
+            if (isOrderStatusActive(o.status)) return true;
+            const ts = parseOrderCreatedAtMs(o.created_at ?? o.createdAt);
+            return ts === 0 || ts >= recentCutoffMs;
+          });
+        }
         if (auth.payload?.role === 'corner') {
           const cid = String(auth.payload.cornerId || '').trim().toLowerCase();
           if (!cid) {
             return jsonResponse({ error: 'Forbidden: Corner token missing cornerId' }, 403, Object.fromEntries(corsHeaders.entries()));
           }
-          const filtered = testOrders
+          const filtered = effectiveTestOrders
             .filter(o => o && o.status !== 'pending_payment' && extractOrderCornerIds(o).includes(cid))
             .map(o => projectOrderForCorner(o, cid));
-          return jsonResponse({ success: true, orders: filtered, version: 1 }, 200, Object.fromEntries(corsHeaders.entries()));
+          return jsonResponse({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
         }
         if (auth.payload?.role === 'rider') {
           const riderPin = String(auth.payload.riderPin || '').trim();
           const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
-          const filtered = testOrders
+          const filtered = effectiveTestOrders
             .filter(o => {
               const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
               if (assigned) return Boolean(riderPin && assigned === riderPin);
@@ -1214,9 +1413,9 @@ export async function onRequest(context) {
               delete copy.trackingToken;
               return copy;
             });
-          return jsonResponse({ success: true, orders: filtered, version: 1 }, 200, Object.fromEntries(corsHeaders.entries()));
+          return jsonResponse({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
         }
-        return jsonResponse({ success: true, orders: testOrders, version: 1 }, 200, Object.fromEntries(corsHeaders.entries()));
+        return jsonResponse({ success: true, orders: effectiveTestOrders, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       if (action === 'corner_order_action') {
@@ -1807,6 +2006,67 @@ export async function onRequest(context) {
         }
         return jsonResponse({ success: true, order: existing }, 200, Object.fromEntries(corsHeaders.entries()));
       }
+
+      if (action === 'return_to_kitchen') {
+        if (!['admin', 'owner'].includes(auth.payload?.role)) {
+          return jsonResponse({ error: 'Forbidden: Kitchen Admin or Owner role required' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { orderId } = body;
+        if (!orderId) return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        const existing = testOrders.find(o => String(o.id).replace(/^#/, '') === cleanId);
+        if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be returned` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status !== 'on_the_way') {
+          return jsonResponse({ error: `Order must be out for delivery (on_the_way) to mark Return to Kitchen (current status: ${existing.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const nowTs = Date.now();
+        const reason = String(body.reason || body.cancellationReason || '').trim().slice(0, 240) || 'Returned to kitchen by staff on rider call';
+        const cleanedAddr = { ...(existing.address_details || {}) };
+        delete cleanedAddr.waitingStartedAt;
+        cleanedAddr.riderWaitingAtDoorstep = false;
+        cleanedAddr.returnedByRole = auth.payload.role;
+        cleanedAddr.returnedAt = nowTs;
+        cleanedAddr.undeliveredAt = nowTs;
+
+        const updated = {
+          ...existing,
+          status: 'undelivered',
+          step_index: 4,
+          status_label: 'Undelivered',
+          eta: 'Returned to Kitchen',
+          delivered_at: nowTs,
+          undelivered_at: nowTs,
+          cash_collected: 0,
+          cancellation_reason: reason,
+          address_details: cleanedAddr
+        };
+        const tIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
+        if (tIdx !== -1) testOrders[tIdx] = updated;
+
+        let codBlockRes = null;
+        if (body.blockCod === true) {
+          codBlockRes = await blockCustomerCod(null, {
+            phone: existing.customer_phone || existing.address_details?.phone || body.customerPhone || '',
+            userId: existing.user_id || body.userId || '',
+            customerName: existing.customer_name || body.customerName || '',
+            orderId: existing.id,
+            reason: body.blockCodReason || reason,
+            actorRole: auth.payload.role,
+            isTestEnv: true
+          });
+        }
+        return jsonResponse({
+          success: true,
+          order: updated,
+          codBlocked: Boolean(codBlockRes?.block),
+          codBlock: codBlockRes?.block || null,
+          codBlockError: codBlockRes?.error || null
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
     }
     console.warn('[OrderAction] Supabase service credentials missing');
     return jsonResponse({ error: 'Database service credentials not configured on server' }, 503, Object.fromEntries(corsHeaders.entries()));
@@ -1922,6 +2182,7 @@ export async function onRequest(context) {
               sb,
               orders: null,
               env,
+              context,
               maxChecks: 3,
               cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
               maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
@@ -2058,13 +2319,31 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'corner_id is required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
 
+        const loadCornerPricingMapIfNeeded = async (ordersList) => {
+          const needsFallback = (ordersList || []).some(o =>
+            (Array.isArray(o?.items) ? o.items : []).some(it =>
+              String(it?.cornerId ?? it?.corner_id ?? '').trim().toLowerCase() === targetCornerId &&
+              it?.cornerPrice === undefined
+            )
+          );
+          if (!needsFallback) return null;
+          const pricingMap = new Map();
+          try {
+            const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', targetCornerId);
+            for (const pr of (pRows || [])) {
+              if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+            }
+          } catch {}
+          return pricingMap.size > 0 ? pricingMap : null;
+        };
+
         const pollHeaders = Object.fromEntries(corsHeaders.entries());
         pollHeaders['Cache-Control'] = 'private, no-store';
         const now = Date.now();
         if (sharedActiveOrdersSnapshot && (now - sharedActiveOrdersSnapshotAt < KITCHEN_POLL_CACHE_TTL_MS)) {
-          const matching = sharedActiveOrdersSnapshot
-            .filter(o => isOrderWaitingForCorner(o, targetCornerId))
-            .map(o => projectOrderForCorner(o, targetCornerId));
+          const waiting = sharedActiveOrdersSnapshot.filter(o => isOrderWaitingForCorner(o, targetCornerId));
+          const pricingMap = await loadCornerPricingMapIfNeeded(waiting);
+          const matching = waiting.map(o => projectOrderForCorner(o, targetCornerId, pricingMap));
           return jsonResponse(matching, 200, pollHeaders);
         }
 
@@ -2109,29 +2388,79 @@ export async function onRequest(context) {
         kitchenPollCachedAt = now;
         updateActiveOrderTracker(kitchenPollCache, now);
 
-        const matching = combined
-          .filter(o => isOrderWaitingForCorner(o, targetCornerId))
-          .map(o => projectOrderForCorner(o, targetCornerId));
+        const waiting = combined.filter(o => isOrderWaitingForCorner(o, targetCornerId));
+        const pricingMap = await loadCornerPricingMapIfNeeded(waiting);
+        const matching = waiting.map(o => projectOrderForCorner(o, targetCornerId, pricingMap));
         return jsonResponse(matching, 200, pollHeaders);
       }
 
-      // 1. Authenticated Staff Sync (Admin, Delivery, Owner, Corner — 30s Shared In-Memory Cache with Version Deltas)
+      // 1. Authenticated Staff Sync (Admin, Delivery, Owner, Corner — Edge Cached 2-Day Live Window + On-Demand History)
       case 'sync_orders': {
         const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider', 'corner']);
         if (!auth || !auth.valid) {
           return jsonResponse({ error: auth?.error || 'Unauthorized: Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
         }
-        const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 500);
+        const syncMode = body.mode === 'recent' ? 'recent' : (body.mode === 'history' ? 'history' : 'full');
+        const defaultLimit = syncMode === 'history' ? 500 : 100;
+        const limit = Math.min(Math.max(Number(body.limit) || defaultLimit, 1), 500);
+        const cacheBucket = syncMode === 'history' ? 500 : (limit <= 100 ? 100 : 500);
+        const cacheKey = `${syncMode}:${cacheBucket}`;
         const clientVersion = String(body.sinceVersion || '').trim();
         const now = Date.now();
+        const recentCutoffMs = now - RECENT_ORDERS_LOOKBACK_MS;
+        const hasEdgeCache = Boolean(request && typeof caches !== 'undefined' && caches.default);
+        const syncTtlMs = syncMode === 'history'
+          ? SYNC_ORDERS_HISTORY_CACHE_TTL_MS
+          : (hasRecentActiveOrderInMemory(now) ? SYNC_ORDERS_CACHE_TTL_MS : SYNC_ORDERS_IDLE_CACHE_TTL_MS);
 
         let sourceOrders = null;
-        if (syncOrdersCache && (now - syncOrdersCachedAt < SYNC_ORDERS_CACHE_TTL_MS) && limit <= syncOrdersCachedLimit) {
-          if (clientVersion && clientVersion === String(syncOrdersVersion)) {
-            return jsonResponse({ success: true, unchanged: true, version: syncOrdersVersion }, 200, Object.fromEntries(corsHeaders.entries()));
-          }
-          sourceOrders = syncOrdersCache.slice(0, limit);
+        let resolvedVersion = '0';
+
+        if (hasEdgeCache) {
+          try {
+            let edgeHit = await caches.default.match(getSyncOrdersCacheRequest(request, cacheBucket, syncMode));
+            if (!edgeHit && syncMode === 'full' && cacheBucket < 500) {
+              edgeHit = await caches.default.match(getSyncOrdersCacheRequest(request, 500, 'full'));
+            }
+            if (edgeHit) {
+              const headerVersion = String(edgeHit.headers?.get('X-Orders-Version') || '').trim();
+              if (clientVersion && headerVersion && clientVersion === headerVersion) {
+                try { await edgeHit.body?.cancel?.(); } catch {}
+                return jsonResponse({ success: true, unchanged: true, version: headerVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+              }
+              const edgePayload = await edgeHit.json().catch(() => null);
+              if (edgePayload && Array.isArray(edgePayload.orders)) {
+                resolvedVersion = String(edgePayload.version || computeOrdersVersion(edgePayload.orders));
+                syncOrdersCacheByKey.set(cacheKey, {
+                  orders: edgePayload.orders,
+                  cachedAt: now,
+                  limit: Math.max(edgePayload.orders.length > 100 ? 500 : 100, cacheBucket),
+                  version: resolvedVersion
+                });
+                updateActiveOrderTracker(edgePayload.orders, now);
+                if (clientVersion && clientVersion === resolvedVersion) {
+                  return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+                }
+                sourceOrders = (syncMode === 'history' && limit >= cacheBucket && edgePayload.orders.length > limit)
+                  ? edgePayload.orders
+                  : edgePayload.orders.slice(0, limit);
+              }
+            }
+          } catch {}
         } else {
+          const ramHit = syncOrdersCacheByKey.get(cacheKey);
+          if (ramHit && (now - ramHit.cachedAt < syncTtlMs) && limit <= ramHit.limit) {
+            resolvedVersion = String(ramHit.version);
+            if (clientVersion && clientVersion === resolvedVersion) {
+              return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+            }
+            sourceOrders = (syncMode === 'history' && limit >= cacheBucket && ramHit.orders.length > limit)
+              ? ramHit.orders
+              : ramHit.orders.slice(0, limit);
+          }
+        }
+
+        if (!sourceOrders) {
           if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS && !(await shouldSkipPendingCashfreeSweep(request, now))) {
             lastPendingCashfreeSweepAt = now;
             try {
@@ -2139,34 +2468,82 @@ export async function onRequest(context) {
                 sb,
                 orders: null,
                 env,
+                context,
                 maxChecks: 3,
                 cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
                 maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
               });
               await recordPendingCashfreeSweepOutcome(request, context, sweep, now);
               if (sweep?.promotedIds?.length > 0) {
-                invalidateOrderActionMemoryCache();
+                await purgeKitchenPollEdgeCache(request, context);
               }
             } catch {}
           }
-          const fetchLimit = limit;
-          const { data, error } = await sb
+          const fetchLimit = cacheBucket;
+          let ordersQuery = sb
             .from('orders')
             .select('*')
-            .neq('status', 'pending_payment')
+            .neq('status', 'pending_payment');
+          if (syncMode === 'recent') {
+            ordersQuery = ordersQuery.or(`created_at.gte.${recentCutoffMs},delivered_at.gte.${recentCutoffMs},status.in.(pending,accepted,cooking,ready_for_pickup,on_the_way)`);
+          }
+          const { data, error } = await ordersQuery
             .order('created_at', { ascending: false })
             .limit(fetchLimit);
           if (error) throw error;
-          syncOrdersCache = data || [];
-          syncOrdersCachedAt = now;
-          syncOrdersCachedLimit = fetchLimit;
-          syncOrdersVersion = computeOrdersVersion(syncOrdersCache);
-          updateActiveOrderTracker(syncOrdersCache, now);
-
-          if (clientVersion && clientVersion === String(syncOrdersVersion)) {
-            return jsonResponse({ success: true, unchanged: true, version: syncOrdersVersion }, 200, Object.fromEntries(corsHeaders.entries()));
+          const rows = data || [];
+          let supplementalHistoryFetched = false;
+          if (syncMode === 'history' && rows.length >= fetchLimit) {
+            let minCreatedAt = Infinity;
+            for (let i = 0; i < rows.length; i++) {
+              const ts = Number(rows[i]?.created_at);
+              if (Number.isFinite(ts) && ts > 0 && ts < minCreatedAt) minCreatedAt = ts;
+            }
+            if (Number.isFinite(minCreatedAt) && minCreatedAt < Infinity) {
+              try {
+                const { data: extraRows, error: extraErr } = await sb
+                  .from('orders')
+                  .select('*')
+                  .in('status', ['delivered', 'undelivered'])
+                  .lt('created_at', minCreatedAt)
+                  .order('created_at', { ascending: false })
+                  .limit(500);
+                if (!extraErr && Array.isArray(extraRows) && extraRows.length > 0) {
+                  const seenIds = new Set(rows.map(r => String(r?.id || '')));
+                  for (const er of extraRows) {
+                    const eid = String(er?.id || '');
+                    if (eid && !seenIds.has(eid)) {
+                      seenIds.add(eid);
+                      rows.push(er);
+                    }
+                  }
+                  supplementalHistoryFetched = true;
+                }
+              } catch (_) {}
+            }
           }
-          sourceOrders = syncOrdersCache.slice(0, limit);
+          resolvedVersion = String(computeOrdersVersion(rows));
+          syncOrdersCacheByKey.set(cacheKey, {
+            orders: rows,
+            cachedAt: now,
+            limit: fetchLimit,
+            version: resolvedVersion
+          });
+          updateActiveOrderTracker(rows, now);
+
+          const isActiveNow = hasRecentActiveOrderInMemory(now);
+          const edgeHeader = syncMode === 'history'
+            ? SYNC_ORDERS_HISTORY_EDGE_CACHE_HEADER
+            : (isActiveNow ? SYNC_ORDERS_ACTIVE_EDGE_CACHE_HEADER : SYNC_ORDERS_IDLE_EDGE_CACHE_HEADER);
+          await putSyncOrdersEdgeCache(request, context, cacheBucket, syncMode, {
+            version: resolvedVersion,
+            orders: rows
+          }, edgeHeader);
+
+          if (clientVersion && clientVersion === resolvedVersion) {
+            return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+          }
+          sourceOrders = supplementalHistoryFetched ? rows : rows.slice(0, limit);
         }
 
         if (auth.payload?.role === 'corner') {
@@ -2184,15 +2561,39 @@ export async function onRequest(context) {
           const filteredCornerOrders = (sourceOrders || [])
             .filter(o => o && o.status !== 'pending_payment' && extractOrderCornerIds(o).includes(tokenCid))
             .map(o => projectOrderForCorner(o, tokenCid, pricingMap));
-          return jsonResponse({ success: true, orders: filteredCornerOrders, version: syncOrdersVersion }, 200, Object.fromEntries(corsHeaders.entries()));
+          return jsonResponse({ success: true, orders: filteredCornerOrders, version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
         }
 
         if (auth.payload?.role === 'rider') {
           const riderPin = String(auth.payload.riderPin || '').trim();
-          return jsonResponse({ success: true, orders: filterOrdersForRider(sourceOrders, riderPin), version: syncOrdersVersion }, 200, Object.fromEntries(corsHeaders.entries()));
+          let riderOrdersSource = sourceOrders;
+          if (syncMode === 'history' && riderPin && /^[A-Za-z0-9_-]+$/.test(riderPin) && sourceOrders.length >= limit) {
+            try {
+              const { data: riderExtra, error: riderExtraErr } = await sb
+                .from('orders')
+                .select('*')
+                .eq('assigned_rider_pin', riderPin)
+                .neq('status', 'pending_payment')
+                .order('created_at', { ascending: false })
+                .limit(500);
+              if (!riderExtraErr && Array.isArray(riderExtra) && riderExtra.length > 0) {
+                const merged = [...sourceOrders];
+                const seen = new Set(merged.map(r => String(r?.id || '')));
+                for (const r of riderExtra) {
+                  const id = String(r?.id || '');
+                  if (id && !seen.has(id)) {
+                    seen.add(id);
+                    merged.push(r);
+                  }
+                }
+                riderOrdersSource = merged;
+              }
+            } catch (_) {}
+          }
+          return jsonResponse({ success: true, orders: filterOrdersForRider(riderOrdersSource, riderPin), version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
         }
 
-        return jsonResponse({ success: true, orders: sourceOrders, version: syncOrdersVersion }, 200, Object.fromEntries(corsHeaders.entries()));
+        return jsonResponse({ success: true, orders: sourceOrders, version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'sync_rider_profile': {
@@ -2209,7 +2610,26 @@ export async function onRequest(context) {
         }
 
         const cacheKey = `${auth.payload?.role || 'staff'}:${riderPin || 'all'}`;
-        const cachedEntry = !body.force && riderProfileCache.get(cacheKey);
+        const hasEdgeCache = Boolean(
+          auth.payload?.role === 'rider' &&
+          riderPin &&
+          !body.force &&
+          request &&
+          typeof caches !== 'undefined' &&
+          caches.default
+        );
+        if (hasEdgeCache) {
+          try {
+            const edgeHit = await caches.default.match(getRiderProfileCacheRequest(request, riderPin));
+            if (edgeHit) {
+              const edgeBody = await edgeHit.json().catch(() => null);
+              if (edgeBody && Array.isArray(edgeBody.riders)) {
+                return jsonResponse({ success: true, riders: edgeBody.riders, cached: true }, 200, Object.fromEntries(corsHeaders.entries()));
+              }
+            }
+          } catch {}
+        }
+        const cachedEntry = !hasEdgeCache && !body.force && riderProfileCache.get(cacheKey);
         const nowProfile = Date.now();
         if (cachedEntry && (nowProfile - cachedEntry.ts < RIDER_PROFILE_CACHE_TTL_MS)) {
           return jsonResponse({ success: true, riders: cachedEntry.rows }, 200, Object.fromEntries(corsHeaders.entries()));
@@ -2227,6 +2647,23 @@ export async function onRequest(context) {
           return { ...rest, pin_masked: true };
         });
         riderProfileCache.set(cacheKey, { ts: nowProfile, rows: safeRows });
+        if (auth.payload?.role === 'rider' && riderPin && request && typeof caches !== 'undefined' && caches.default) {
+          try {
+            const cacheRes = new Response(JSON.stringify({ riders: safeRows }), {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'public, s-maxage=45, max-age=45'
+              }
+            });
+            const putPromise = caches.default.put(getRiderProfileCacheRequest(request, riderPin), cacheRes);
+            if (context && typeof context.waitUntil === 'function') {
+              context.waitUntil(putPromise.catch(() => {}));
+            } else {
+              await putPromise;
+            }
+          } catch {}
+        }
         return jsonResponse({ success: true, riders: safeRows }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -2270,6 +2707,7 @@ export async function onRequest(context) {
               sb,
               orders: verifiedOrders,
               env,
+              context,
               maxChecks: 3,
               cooldownMs: 15000,
               maxAgeMs: 24 * 60 * 60 * 1000
@@ -2278,7 +2716,7 @@ export async function onRequest(context) {
               finalTrackedOrders = rec.orders;
             }
             if (rec?.promotedIds?.length > 0) {
-              invalidateOrderActionMemoryCache();
+              await purgeKitchenPollEdgeCache(request, context);
             }
           } catch {}
         }
@@ -2551,7 +2989,112 @@ export async function onRequest(context) {
 
         const updated = updatedList && updatedList.length > 0 ? updatedList[0] : null;
         await purgeKitchenPollEdgeCache(request, context);
+        if (status === 'delivered') {
+          await purgeCornerDeliveredOrdersEdgeCache(request, context);
+          if (updated && updated.customer_email) {
+            await dispatchEmailTask(context, sendOrderDeliveredInvoiceEmail({ order: updated, env, sb }));
+          }
+        }
         return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      case 'check_cod_eligibility': {
+        const res = await checkCustomerCodBlocked(sb, {
+          phone: body.phone || body.customerPhone,
+          userId: body.userId || body.user_id,
+          isTestEnv
+        });
+        const noStoreHeaders = Object.fromEntries(corsHeaders.entries());
+        noStoreHeaders['Cache-Control'] = 'private, no-store';
+        return jsonResponse({
+          success: true,
+          codBlocked: Boolean(res.blocked),
+          reason: res.entry?.reason || null
+        }, 200, noStoreHeaders);
+      }
+
+      case 'return_to_kitchen': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+        if (!auth || !auth.valid || !['admin', 'owner'].includes(auth.payload?.role)) {
+          return jsonResponse({ error: auth?.error || 'Forbidden: Kitchen Admin or Owner role required' }, auth?.valid ? 403 : 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { orderId } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data: existing, error: fetchErr } = await sb
+          .from('orders')
+          .select('*')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+
+        if (fetchErr) throw fetchErr;
+        if (!existing) {
+          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be returned` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status !== 'on_the_way') {
+          return jsonResponse({ error: `Order must be out for delivery (on_the_way) to mark Return to Kitchen (current status: ${existing.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const nowTs = Date.now();
+        const reason = String(body.reason || body.cancellationReason || '').trim().slice(0, 240) || 'Returned to kitchen by staff on rider call';
+        const cleanedAddr = { ...(existing.address_details || {}) };
+        delete cleanedAddr.waitingStartedAt;
+        cleanedAddr.riderWaitingAtDoorstep = false;
+        cleanedAddr.returnedByRole = auth.payload.role;
+        cleanedAddr.returnedAt = nowTs;
+        cleanedAddr.undeliveredAt = nowTs;
+
+        const { data: updatedList, error: updateErr } = await sb
+          .from('orders')
+          .update({
+            status: 'undelivered',
+            step_index: 4,
+            status_label: 'Undelivered',
+            eta: 'Returned to Kitchen',
+            delivered_at: nowTs,
+            cash_collected: 0,
+            cancellation_reason: reason,
+            address_details: cleanedAddr
+          })
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .eq('status', 'on_the_way')
+          .select();
+
+        if (updateErr) throw updateErr;
+        if (!updatedList || updatedList.length === 0) {
+          return jsonResponse({ error: 'Order status changed concurrently. Return to kitchen rejected.' }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        let codBlockRes = null;
+        if (body.blockCod === true) {
+          codBlockRes = await blockCustomerCod(sb, {
+            phone: existing.customer_phone || existing.address_details?.phone || body.customerPhone || '',
+            userId: existing.user_id || body.userId || '',
+            customerName: existing.customer_name || body.customerName || '',
+            orderId: existing.id,
+            reason: body.blockCodReason || reason,
+            actorRole: auth.payload.role,
+            isTestEnv
+          });
+        }
+
+        await purgeKitchenPollEdgeCache(request, context);
+        return jsonResponse({
+          success: true,
+          order: updatedList[0],
+          codBlocked: Boolean(codBlockRes?.block),
+          codBlock: codBlockRes?.block || null,
+          codBlockError: codBlockRes?.error || null
+        }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'corner_order_action': {
@@ -3418,6 +3961,7 @@ export async function onRequest(context) {
         if (error) throw error;
         invalidateOrderActionMemoryCache();
         invalidateRidersListCache();
+        await purgeRidersListEdgeCache(request, context, pin);
         return jsonResponse({ success: true, rider: data && data.length > 0 ? data[0] : null }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -3478,6 +4022,7 @@ export async function onRequest(context) {
         riderDutyPollCache.set(targetPin, { status: nextStatus, cachedAt: Date.now() });
         await putRiderDutyEdgeCache(request, context, targetPin, nextStatus);
         invalidateRidersListCache();
+        await purgeRidersListEdgeCache(request, context, targetPin);
         const updatedRider = data && data.length > 0 ? data[0] : { ...existingRider, status: nextStatus };
         return jsonResponse({ success: true, status: nextStatus, rider: updatedRider }, 200, Object.fromEntries(corsHeaders.entries()));
       }
@@ -3515,6 +4060,7 @@ export async function onRequest(context) {
 
         riderProfileCache.clear();
         invalidateRidersListCache();
+        await purgeRidersListEdgeCache(request, context, parsed.targetPin);
         const updatedRider = data && data.length > 0 ? data[0] : { ...existingRider, avatar_img: parsed.avatarImg };
         return jsonResponse({ success: true, avatarImg: parsed.avatarImg, rider: updatedRider }, 200, Object.fromEntries(corsHeaders.entries()));
       }
@@ -3534,6 +4080,8 @@ export async function onRequest(context) {
         let enforcedItems = orderData.items || [];
         let enforcedRouting = null;
         let enforcedCornerAccounting = null;
+        let enforcedEta = orderData.eta ? String(orderData.eta).trim().slice(0, 60) : '';
+        let decoded = null;
 
         if (!isStaff) {
           if (!checkoutToken) {
@@ -3543,7 +4091,7 @@ export async function onRequest(context) {
             }, 400, Object.fromEntries(corsHeaders.entries()));
           }
 
-          const decoded = verifySignedPayload(checkoutToken, env);
+          decoded = verifySignedPayload(checkoutToken, env);
           if (!decoded || typeof decoded.numericTotal !== 'number' || decoded.numericTotal < 0) {
             return jsonResponse({
               error: 'Invalid Token',
@@ -3573,6 +4121,9 @@ export async function onRequest(context) {
           enforcedPlatformFee = typeof decoded.platformFee === 'number' ? decoded.platformFee : 0;
           enforcedRouting = decoded.routing || null;
           enforcedCornerAccounting = decoded.cornerAccounting || null;
+          if (decoded.eta) {
+            enforcedEta = String(decoded.eta).trim().slice(0, 60);
+          }
 
           // Enforce signed items: Cart items strictly sourced from verified checkout token
           if (!Array.isArray(decoded.items) || decoded.items.length === 0) {
@@ -3582,6 +4133,19 @@ export async function onRequest(context) {
             }, 400, Object.fromEntries(corsHeaders.entries()));
           }
           enforcedItems = decoded.items;
+
+          const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
+          const orderUserId = orderData.user_id || orderData.userId || '';
+          const codCheck = await checkCustomerCodBlocked(sb, { phone: orderPhone, userId: orderUserId, isTestEnv });
+          if (decoded.codBlocked || codCheck.blocked) {
+            const blockReason = codCheck.entry?.reason || decoded.codBlockedReason || 'COD disabled for this customer';
+            return jsonResponse({
+              error: 'Cash on Delivery Disabled',
+              code: 'COD_BLOCKED',
+              codBlocked: true,
+              message: `Cash on Delivery is disabled for your number (${blockReason}). Please pay online via UPI/Cards to place your order.`
+            }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
         }
 
         if (!enforcedRouting) {
@@ -3640,6 +4204,12 @@ export async function onRequest(context) {
         if (enforcedCornerAccounting && Object.keys(enforcedCornerAccounting).length > 0) {
           addressDetails.cornerAccounting = enforcedCornerAccounting;
         }
+        if (typeof decoded?.kitchenPrepMinMins === 'number') {
+          addressDetails.kitchenPrepMinMins = decoded.kitchenPrepMinMins;
+          addressDetails.kitchenPrepMaxMins = typeof decoded.kitchenPrepMaxMins === 'number'
+            ? decoded.kitchenPrepMaxMins
+            : decoded.kitchenPrepMinMins;
+        }
         if (enforcedRouting && enforcedRouting.orderScope !== 'main_only') {
           addressDetails.orderScope = enforcedRouting.orderScope;
           addressDetails.cornerStatuses = enforcedRouting.cornerStatuses;
@@ -3664,7 +4234,7 @@ export async function onRequest(context) {
           step_index: isStaff ? (typeof orderData.step_index === 'number' ? orderData.step_index : (typeof orderData.stepIndex === 'number' ? orderData.stepIndex : 0)) : 0,
           status: targetStatus,
           status_label: isStaff ? (orderData.status_label || orderData.statusLabel || targetStatusLabel) : targetStatusLabel,
-          eta: orderData.eta || '25 - 35 Minutes',
+          eta: enforcedEta || '25 - 35 Minutes',
           items_summary: itemsSummary,
           items: enforcedItems,
           total: enforcedTotal || '₹0',
@@ -3747,40 +4317,64 @@ export async function onRequest(context) {
               lastActiveOrderSeenAt = Date.now();
             }
 
+            const resolvedOrderPayload = {
+              ...insertPayload,
+              ...resolvedOrder,
+              discount: enforcedDiscount,
+              discountAmount: enforcedDiscount,
+              deliveryFee: enforcedDeliveryFee,
+              delivery_fee: enforcedDeliveryFee,
+              platformFee: enforcedPlatformFee,
+              platform_fee: enforcedPlatformFee
+            };
+            if (resolvedOrderPayload.customer_email) {
+              await dispatchEmailTask(context, sendOrderConfirmedEmail({
+                order: typeof decoded?.subtotal === 'number'
+                  ? { ...resolvedOrderPayload, subtotal: decoded.subtotal }
+                  : resolvedOrderPayload,
+                isCashfreePaidReceipt: Boolean(isPaidOnline && resolvedOrderPayload.cf_payment_id),
+                env,
+                sb
+              }));
+            }
+
             return jsonResponse({
               success: true,
               orderId: resolvedOrder.id,
               trackingToken: resolvedOrder.tracking_token || freshTrackingToken,
-              order: {
-                ...insertPayload,
-                ...resolvedOrder,
-                discount: enforcedDiscount,
-                discountAmount: enforcedDiscount,
-                deliveryFee: enforcedDeliveryFee,
-                delivery_fee: enforcedDeliveryFee,
-                platformFee: enforcedPlatformFee,
-                platform_fee: enforcedPlatformFee
-              },
+              order: resolvedOrderPayload,
               resolvedCollision: true
             }, 200, Object.fromEntries(corsHeaders.entries()));
           }
           throw insertErr;
         }
 
+        const createdOrderPayload = {
+          ...insertPayload,
+          ...inserted,
+          discount: enforcedDiscount,
+          discountAmount: enforcedDiscount,
+          deliveryFee: enforcedDeliveryFee,
+          delivery_fee: enforcedDeliveryFee,
+          platformFee: enforcedPlatformFee,
+          platform_fee: enforcedPlatformFee
+        };
+        if (createdOrderPayload.customer_email) {
+          await dispatchEmailTask(context, sendOrderConfirmedEmail({
+            order: typeof decoded?.subtotal === 'number'
+              ? { ...createdOrderPayload, subtotal: decoded.subtotal }
+              : createdOrderPayload,
+            isCashfreePaidReceipt: Boolean(isPaidOnline && createdOrderPayload.cf_payment_id),
+            env,
+            sb
+          }));
+        }
+
         return jsonResponse({
           success: true,
           orderId: inserted.id,
           trackingToken: inserted.tracking_token || trackingToken,
-          order: {
-            ...insertPayload,
-            ...inserted,
-            discount: enforcedDiscount,
-            discountAmount: enforcedDiscount,
-            deliveryFee: enforcedDeliveryFee,
-            delivery_fee: enforcedDeliveryFee,
-            platformFee: enforcedPlatformFee,
-            platform_fee: enforcedPlatformFee
-          }
+          order: createdOrderPayload
         }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 

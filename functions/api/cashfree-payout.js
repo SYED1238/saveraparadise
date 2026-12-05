@@ -4,6 +4,7 @@
  */
 import { verifyAdminToken } from './_auth.js';
 import { initiateRiderPayout } from './_cashfree.js';
+import { purgeRidersListEdgeCache } from './admin-store.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
 
 export async function onRequest(context) {
@@ -123,6 +124,8 @@ export async function onRequest(context) {
           .eq('pin', cleanPin);
         if (paidAtErr) {
           console.error('[Cashfree Payout] Failed to persist payout_paid_at:', paidAtErr.message);
+        } else {
+          await purgeRidersListEdgeCache(request, context, cleanPin);
         }
       } catch (saveErr) {
         console.warn('[Cashfree Payout] Rider payout timestamp update warning:', saveErr?.message);

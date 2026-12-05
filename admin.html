@@ -369,7 +369,12 @@
               <h2 id="global-results-title">Menu Search Results</h2>
               <span class="count-pill" id="global-search-count-badge">0 Dishes</span>
             </div>
-            <span class="section-hint" id="global-results-hint">Instant 1-tap in-stock toggle or edit dish</span>
+            <div class="section-title-actions">
+              <span class="section-hint" id="global-results-hint">Instant 1-tap in-stock toggle or edit dish</span>
+              <button type="button" class="btn-reorder-mode-toggle" id="btn-reorder-global-dishes-toggle" style="display: none;" title="Toggle drag-anywhere reorder mode">
+                <i class="fa-solid fa-grip-vertical"></i> <span>Reorder</span>
+              </button>
+            </div>
           </div>
           <div class="dishes-admin-grid" id="global-dishes-results-grid"></div>
         </div>
@@ -380,7 +385,12 @@
             <h2>Active Categories</h2>
             <span class="count-pill" id="categories-count-badge">0 Categories</span>
           </div>
-          <span class="section-hint">Touch or click any category to view, add, or remove food dishes</span>
+          <div class="section-title-actions">
+            <span class="section-hint">Grab ⋮⋮ (or hold any card) to place at any # &bull; Tap card to open</span>
+            <button type="button" class="btn-reorder-mode-toggle" id="btn-reorder-categories-toggle" title="Toggle drag-anywhere reorder mode">
+              <i class="fa-solid fa-grip-vertical"></i> <span>Reorder</span>
+            </button>
+          </div>
         </div>
 
         <!-- Categories Cards Grid -->
@@ -424,6 +434,9 @@
             <input type="text" id="cat-dish-search-input" placeholder="Search dishes in this category...">
             <button class="clear-btn" id="btn-clear-cat-dish-search" style="display: none;">✕</button>
           </div>
+          <button type="button" class="btn-reorder-mode-toggle" id="btn-reorder-cat-dishes-toggle" title="Toggle drag-anywhere reorder mode">
+            <i class="fa-solid fa-grip-vertical"></i> <span>Reorder</span>
+          </button>
         </div>
 
         <!-- Dishes Grid Inside This Category -->
@@ -529,13 +542,16 @@
             <span class="revenue-overview-label">TODAY'S SHIFT REVENUE</span>
             <div style="display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;">
               <span class="revenue-overview-value" id="kpi-total-revenue">₹0</span>
-              <span id="kpi-alltime-revenue" style="font-size: 0.78rem; color: var(--admin-text-muted); font-weight: 600;" title="Cumulative all-time revenue">(All-time: ₹0)</span>
+              <span id="kpi-alltime-revenue" style="font-size: 0.78rem; color: var(--admin-text-muted); font-weight: 600;" title="Orders synced from last 2 days and live active queue">(Last 2 days: ₹0)</span>
             </div>
           </div>
         </div>
         <div class="revenue-overview-right">
           <button type="button" class="btn-all-orders-pill" id="btn-filter-all-orders" data-filter="all">
             All Orders (<span id="kpi-total-orders">0</span>)
+          </button>
+          <button type="button" class="btn-refresh-orders" id="btn-load-older-orders" title="Download older order history from server on demand">
+            <i class="fa-solid fa-clock-rotate-left"></i> Older History
           </button>
           <button type="button" class="btn-refresh-orders" id="btn-refresh-orders-pill" title="Sync live orders from server">
             <i class="fa-solid fa-arrows-rotate" id="refresh-orders-icon"></i> Refresh
@@ -888,6 +904,77 @@
                 <i class="fa-solid fa-floppy-disk"></i> Save Dispatch Mode Settings
               </button>
               <button type="button" class="btn btn-secondary btn-close-hours-panel" data-target="hours-card-dispatch" style="margin-left: 8px;">
+                <i class="fa-solid fa-chevron-up"></i> Close Settings
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- 4. KITCHEN PREPARING TIME & CUSTOMER ETA SETTINGS (ACCORDION CARD) -->
+      <div class="admin-card-section offer-settings-section prep-time-section" id="hours-card-prep" style="margin-top: 24px;">
+        <div class="section-title-bar offer-collapsible-header" id="hours-header-prep" role="button" tabindex="0" aria-expanded="false" aria-controls="hours-body-prep">
+          <div class="offer-header-main">
+            <div class="title-with-count">
+              <span class="section-icon">⏱️</span>
+              <h2>Kitchen Preparing Time &amp; Delivery ETA</h2>
+              <span class="count-pill offer-status-pill" id="prep-time-status-badge">15–20 Mins</span>
+            </div>
+            <div class="offer-collapsed-summary" id="prep-collapsed-summary">
+              <span class="offer-summary-chip"><i class="fa-solid fa-kitchen-set"></i> Prep: <strong id="summary-prep-range">15–20 Mins</strong></span>
+              <span class="offer-summary-chip"><i class="fa-solid fa-motorcycle"></i> Storefront ETA: <strong id="summary-prep-eta">Prep + Rider Travel</strong></span>
+            </div>
+            <span class="section-hint">Set the kitchen preparation time range added onto rider road travel time on the Storefront ETA badge and Live Order Tracker.</span>
+          </div>
+          <div class="offer-header-actions">
+            <button type="button" class="btn-toggle-offer-accordion" id="btn-toggle-prep" aria-expanded="false" aria-controls="hours-body-prep">
+              <span class="toggle-btn-text">Edit Settings</span>
+              <i class="fa-solid fa-chevron-down toggle-chevron"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="offer-collapsible-body" id="hours-body-prep" style="display: none;">
+          <form id="form-kitchen-prep" class="admin-form kitchen-prep-form" novalidate>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="input-prep-min-mins"><i class="fa-solid fa-hourglass-start"></i> Preparing Time From (Min Mins)</label>
+                <input type="number" id="input-prep-min-mins" min="0" max="180" step="1" value="15" placeholder="e.g. 0 for Instant or 15">
+              </div>
+
+              <div class="form-group">
+                <label for="input-prep-max-mins"><i class="fa-solid fa-hourglass-end"></i> Preparing Time To (Max Mins)</label>
+                <input type="number" id="input-prep-max-mins" min="0" max="240" step="1" value="20" placeholder="e.g. 20">
+              </div>
+            </div>
+
+            <div class="offer-discount-presets" style="margin-bottom: 14px;">
+              <span class="preset-label">Quick Kitchen Prep Presets:</span>
+              <div class="rush-preset-pills" id="prep-time-presets">
+                <button type="button" class="rush-preset-btn btn-prep-preset" data-min="0" data-max="5">⚡ Instant (0–5m)</button>
+                <button type="button" class="rush-preset-btn btn-prep-preset" data-min="5" data-max="10">5–10m</button>
+                <button type="button" class="rush-preset-btn btn-prep-preset" data-min="10" data-max="15">10–15m</button>
+                <button type="button" class="rush-preset-btn btn-prep-preset active" data-min="15" data-max="20">15–20m</button>
+                <button type="button" class="rush-preset-btn btn-prep-preset" data-min="20" data-max="25">20–25m</button>
+                <button type="button" class="rush-preset-btn btn-prep-preset" data-min="25" data-max="35">25–35m</button>
+                <button type="button" class="rush-preset-btn btn-prep-preset" data-min="30" data-max="45">30–45m</button>
+              </div>
+            </div>
+
+            <div class="form-group" style="background: rgba(234, 88, 12, 0.08); border: 1px solid rgba(234, 88, 12, 0.25); border-radius: 12px; padding: 12px 14px; margin-bottom: 16px;">
+              <div style="font-size: 0.84rem; font-weight: 700; color: #9A3412;">
+                <i class="fa-solid fa-eye"></i> Customer ETA Preview: <span id="kitchen-prep-live-preview">15–20 mins prep + ~6 mins ride = 21–26 mins total ETA</span>
+              </div>
+              <small style="display: block; color: var(--admin-text-muted); font-size: 0.77rem; margin-top: 4px;">
+                Updates both the Storefront delivery ETA badge and pre-dispatch Live Order Tracker automatically.
+              </small>
+            </div>
+
+            <div class="hours-card-actions">
+              <button type="submit" class="btn btn-brand-primary" id="btn-save-kitchen-prep">
+                <i class="fa-solid fa-floppy-disk"></i> Save Kitchen Preparing Time
+              </button>
+              <button type="button" class="btn btn-secondary btn-close-hours-panel" data-target="hours-card-prep" style="margin-left: 8px;">
                 <i class="fa-solid fa-chevron-up"></i> Close Settings
               </button>
             </div>
@@ -1489,71 +1576,143 @@
     <!-- VIEW 6: FOOD CORNERS & INSIDE COUNTERS MANAGEMENT              -->
     <!-- ============================================================== -->
     <section class="admin-view" id="view-corners">
-      <div class="section-title-bar" style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
-        <div>
-          <div class="title-with-count">
-            <span class="section-icon">🏪</span>
-            <h2>Food Corners &amp; Inside Counters</h2>
-            <span class="count-badge" id="corners-count-badge">0 Corners</span>
+      <div id="corners-overview-panel">
+        <div class="section-title-bar" style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
+          <div>
+            <div class="title-with-count">
+              <span class="section-icon">🏪</span>
+              <h2>Food Corners &amp; Inside Counters</h2>
+              <span class="count-badge" id="corners-count-badge">0 Corners</span>
+            </div>
+            <span class="section-hint">Create &amp; control Personal (Inside Savera) counters and independent Outside Corner partner shops, and manage each corner's menu &amp; commission pricing. If ALL corners are locked OFF, Corners hides on the customer menu automatically.</span>
           </div>
-          <span class="section-hint">Create &amp; control Personal (Inside Savera) counters and independent Outside Corner partner shops. If ALL corners are locked OFF, Corners hides on the customer menu automatically.</span>
+          <button type="button" class="btn btn-brand-primary" id="btn-open-add-corner">
+            <i class="fa-solid fa-plus"></i> + Add Corner
+          </button>
         </div>
-        <button type="button" class="btn btn-brand-primary" id="btn-open-add-corner">
-          <i class="fa-solid fa-plus"></i> + Add Corner
-        </button>
+
+        <!-- Savera Main Outlet Storefront Cover Image (R2) -->
+        <div class="admin-card-section" id="admin-main-corner-img-card" style="margin-bottom:16px; padding:14px 18px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <div style="width:56px; height:56px; border-radius:50%; overflow:hidden; border:2.5px solid #EA580C; background:#FFF7ED; flex-shrink:0;">
+                <img id="admin-main-corner-img-preview" src="/savera-logo.png" alt="Savera Main Storefront" style="width:100%; height:100%; object-fit:cover;">
+              </div>
+              <div>
+                <h3 style="margin:0 0 3px 0; font-size:0.96rem;">Savera Main Kitchen Cover Image (R2)</h3>
+                <p style="margin:0; font-size:0.8rem; color:var(--admin-text-muted);">Shown as the Savera Main image circle on Customer Storefront next to active Corners (not an emoji).</p>
+                <div id="admin-main-corner-upload-status" style="display:none; font-size:0.75rem; color:#EA580C; margin-top:4px; align-items:center; gap:6px;">
+                  <i class="fa-solid fa-circle-notch fa-spin"></i> <span>Uploading Savera Main image to R2...</span>
+                </div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <label for="admin-main-corner-file-upload" class="btn btn-brand-primary" style="margin:0; padding:8px 14px; cursor:pointer; display:inline-flex; align-items:center; gap:6px;">
+                <i class="fa-solid fa-cloud-arrow-up"></i> Upload to R2
+              </label>
+              <input type="file" id="admin-main-corner-file-upload" accept="image/*" style="display:none;">
+              <button type="button" class="btn btn-secondary" id="btn-reset-main-corner-img" style="padding:8px 12px;">Reset Logo</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Global Multi-Corner Dispatch Settings -->
+        <div class="admin-card-section" style="margin-bottom:20px; padding:16px 18px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
+            <div>
+              <h3 style="margin:0 0 4px 0; font-size:0.98rem;">🎮 Multi-Corner Pickup Mode (When Order Has 2+ Outside Corners Only)</h3>
+              <p style="margin:0; font-size:0.82rem; color:var(--admin-text-muted);">Choose whether Outside Corners bring food to Savera Main Counter (simple for riders) or riders collect from each corner directly.</p>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <select id="admin-multi-corner-mode" style="padding:8px 12px; border-radius:10px; border:1px solid var(--admin-border); font-weight:600; font-size:0.86rem;">
+                <option value="bring_to_savera">🏃 Corners Bring to Savera Main (Default)</option>
+                <option value="rider_direct">🛵 Rider Visits Each Corner Directly</option>
+              </select>
+              <button type="button" class="btn btn-brand-primary" id="btn-save-multi-corner-mode" style="padding:8px 14px;">Save Rule</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Corners Directory Grid -->
+        <div class="admin-corners-grid" id="admin-corners-grid">
+          <!-- Populated dynamically via admin.js -->
+        </div>
+        <div class="admin-empty-state" id="corners-empty-state" style="display:none; text-align:center; padding:36px 16px;">
+          <div style="font-size:2.4rem; margin-bottom:8px;">🏪</div>
+          <h3 style="margin:0 0 6px 0;">No Food Corners Configured Yet</h3>
+          <p style="margin:0 0 14px 0; color:var(--admin-text-muted);">Add a Personal Inside Counter (e.g. Ice Cream) or an Outside Corner shop (e.g. Fast Food / Juice).</p>
+          <button type="button" class="btn btn-brand-primary" id="btn-empty-add-corner">+ Create First Corner</button>
+        </div>
       </div>
 
-      <!-- Savera Main Outlet Storefront Cover Image (R2) -->
-      <div class="admin-card-section" id="admin-main-corner-img-card" style="margin-bottom:16px; padding:14px 18px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
-          <div style="display:flex; align-items:center; gap:12px;">
-            <div style="width:56px; height:56px; border-radius:50%; overflow:hidden; border:2.5px solid #EA580C; background:#FFF7ED; flex-shrink:0;">
-              <img id="admin-main-corner-img-preview" src="/savera-logo.png" alt="Savera Main Storefront" style="width:100%; height:100%; object-fit:cover;">
-            </div>
-            <div>
-              <h3 style="margin:0 0 3px 0; font-size:0.96rem;">Savera Main Kitchen Cover Image (R2)</h3>
-              <p style="margin:0; font-size:0.8rem; color:var(--admin-text-muted);">Shown as the Savera Main image circle on Customer Storefront next to active Corners (not an emoji).</p>
-              <div id="admin-main-corner-upload-status" style="display:none; font-size:0.75rem; color:#EA580C; margin-top:4px; align-items:center; gap:6px;">
-                <i class="fa-solid fa-circle-notch fa-spin"></i> <span>Uploading Savera Main image to R2...</span>
+      <!-- CORNER MENU MANAGEMENT PANEL (OPENED FROM ANY CORNER CARD) -->
+      <div class="admin-card-section category-detail-panel" id="corner-menu-panel" style="display: none;">
+        <div class="category-detail-header-bar">
+          <div class="cat-detail-header-left">
+            <button type="button" class="btn-cat-back" id="btn-back-to-corners" title="Back to All Corners">
+              <i class="fa-solid fa-arrow-left"></i> <span>All Corners</span>
+            </button>
+            <div class="cat-detail-heading-info">
+              <div class="corner-emoji-circle" style="overflow:hidden; padding:0; background:#FFF7ED; border:2px solid #FDBA74;">
+                <img id="corner-menu-avatar" src="/savera-logo.png" alt="Corner" style="width:100%; height:100%; object-fit:cover;">
+              </div>
+              <div>
+                <div class="cat-detail-title-row" style="flex-wrap:wrap;">
+                  <h2 class="cat-detail-name" id="corner-menu-title">Corner Menu</h2>
+                  <span class="corner-type-pill-badge type-outside" id="corner-menu-type-badge">🏪 Outside Corner</span>
+                  <span class="count-pill" id="corner-menu-dish-count">0 Dishes</span>
+                </div>
+                <p class="cat-detail-hint" id="corner-menu-hint">Add categories and dishes for this corner. Customers see Main Price + Commission; Corner sees Main Price only.</p>
               </div>
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <label for="admin-main-corner-file-upload" class="btn btn-brand-primary" style="margin:0; padding:8px 14px; cursor:pointer; display:inline-flex; align-items:center; gap:6px;">
-              <i class="fa-solid fa-cloud-arrow-up"></i> Upload to R2
-            </label>
-            <input type="file" id="admin-main-corner-file-upload" accept="image/*" style="display:none;">
-            <button type="button" class="btn btn-secondary" id="btn-reset-main-corner-img" style="padding:8px 12px;">Reset Logo</button>
+
+          <div class="cat-detail-header-right" style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" id="btn-corner-add-cat">
+              <i class="fa-solid fa-folder-plus"></i> + Add Category
+            </button>
+            <button type="button" class="btn btn-secondary" id="btn-corner-add-combo">
+              <i class="fa-solid fa-layer-group"></i> + Add Combo
+            </button>
+            <button type="button" class="btn btn-brand-primary" id="btn-corner-add-dish">
+              <i class="fa-solid fa-burger"></i> + Add Food Dish
+            </button>
           </div>
         </div>
-      </div>
 
-      <!-- Global Multi-Corner Dispatch Settings -->
-      <div class="admin-card-section" style="margin-bottom:20px; padding:16px 18px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
-          <div>
-            <h3 style="margin:0 0 4px 0; font-size:0.98rem;">🎮 Multi-Corner Pickup Mode (When Order Has 2+ Outside Corners Only)</h3>
-            <p style="margin:0; font-size:0.82rem; color:var(--admin-text-muted);">Choose whether Outside Corners bring food to Savera Main Counter (simple for riders) or riders collect from each corner directly.</p>
+        <!-- Corner Categories Strip -->
+        <div class="corner-menu-categories-box" id="corner-menu-categories-box">
+          <div class="corner-menu-cats-head">
+            <span><i class="fa-solid fa-folder-tree"></i> Corner Categories (<span id="corner-menu-cat-count">0</span>)</span>
+            <small>Filter dishes by category or manage corner categories</small>
           </div>
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <select id="admin-multi-corner-mode" style="padding:8px 12px; border-radius:10px; border:1px solid var(--admin-border); font-weight:600; font-size:0.86rem;">
-              <option value="bring_to_savera">🏃 Corners Bring to Savera Main (Default)</option>
-              <option value="rider_direct">🛵 Rider Visits Each Corner Directly</option>
-            </select>
-            <button type="button" class="btn btn-brand-primary" id="btn-save-multi-corner-mode" style="padding:8px 14px;">Save Rule</button>
-          </div>
+          <div class="corner-menu-cats-pills" id="corner-menu-categories-list"></div>
         </div>
-      </div>
 
-      <!-- Corners Directory Grid -->
-      <div class="admin-corners-grid" id="admin-corners-grid">
-        <!-- Populated dynamically via admin.js -->
-      </div>
-      <div class="admin-empty-state" id="corners-empty-state" style="display:none; text-align:center; padding:36px 16px;">
-        <div style="font-size:2.4rem; margin-bottom:8px;">🏪</div>
-        <h3 style="margin:0 0 6px 0;">No Food Corners Configured Yet</h3>
-        <p style="margin:0 0 14px 0; color:var(--admin-text-muted);">Add a Personal Inside Counter (e.g. Ice Cream) or an Outside Corner shop (e.g. Fast Food / Juice).</p>
-        <button type="button" class="btn btn-brand-primary" id="btn-empty-add-corner">+ Create First Corner</button>
+        <!-- Search toolbar inside Corner Menu -->
+        <div class="cat-dishes-toolbar">
+          <div class="search-box-wrap cat-search-wrap">
+            <i class="fa-solid fa-magnifying-glass search-icon"></i>
+            <input type="text" id="corner-dish-search-input" placeholder="Search dishes in this corner...">
+            <button type="button" class="clear-btn" id="btn-clear-corner-dish-search" style="display: none;">✕</button>
+          </div>
+          <button type="button" class="btn-reorder-mode-toggle" id="btn-reorder-corner-dishes-toggle" title="Toggle drag-anywhere reorder mode">
+            <i class="fa-solid fa-grip-vertical"></i> <span>Reorder</span>
+          </button>
+        </div>
+
+        <!-- Dishes Grid Inside This Corner -->
+        <div class="dishes-admin-grid" id="corner-dishes-grid"></div>
+
+        <!-- Empty State -->
+        <div class="cat-dishes-empty-state" id="corner-dishes-empty-state" style="display: none;">
+          <div class="empty-icon">🍽️</div>
+          <h3 id="corner-dishes-empty-title">No menu items added to this corner yet</h3>
+          <p id="corner-dishes-empty-desc">Add your first dish for this corner with Main Price and Commission.</p>
+          <button type="button" class="btn btn-brand-primary" id="btn-corner-empty-add-dish">
+            <i class="fa-solid fa-burger"></i> + Add Food Dish
+          </button>
+        </div>
       </div>
     </section>
 
@@ -1672,7 +1831,7 @@
         </div>
 
         <div class="form-group" id="cat-sort-order-group">
-          <label for="cat-sort-order-input">Category Display Number <small style="font-weight:500; color:#6B7280;">(1 = shows first after "All")</small></label>
+          <label for="cat-sort-order-input">Category Display Number <small style="font-weight:500; color:#6B7280;">(Auto-shifts others down — or drag cards on the grid)</small></label>
           <div class="order-input-with-presets">
             <input type="number" id="cat-sort-order-input" min="1" max="999" step="1" placeholder="Auto">
             <div class="order-preset-pills">
@@ -1799,21 +1958,28 @@
           </select>
         </div>
 
-        <div class="form-row-2" id="dish-two-price-row" style="display:none; background:rgba(245, 158, 11, 0.08); border:1px solid rgba(245, 158, 11, 0.3); padding:10px 12px; border-radius:10px; margin-bottom:12px;">
-          <div class="form-group" style="margin:0;">
-            <label for="dish-corner-price-input">🏪 Corner Price (₹) <small>(Shown to Corner)</small></label>
-            <input type="number" id="dish-corner-price-input" step="1" min="0" placeholder="80">
+        <div id="dish-two-price-row" style="display:none; background:rgba(245, 158, 11, 0.08); border:1.5px solid rgba(245, 158, 11, 0.35); padding:12px; border-radius:12px; margin-bottom:12px;">
+          <div class="form-row-2" style="margin-bottom:8px;">
+            <div class="form-group" style="margin:0;">
+              <label for="dish-corner-price-input">🏪 Main Price (₹) * <small style="font-weight:500; color:#92400E;">(Shown to Corner &amp; Payout)</small></label>
+              <input type="number" id="dish-corner-price-input" step="1" min="1" placeholder="80">
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label for="dish-owner-markup-input">👑 Commission (₹) <small style="font-weight:500; color:#92400E;">(Added for Customer)</small></label>
+              <input type="number" id="dish-owner-markup-input" step="1" min="0" placeholder="20">
+            </div>
           </div>
-          <div class="form-group" style="margin:0;">
-            <label for="dish-owner-markup-input">👑 Owner Cut / Markup (₹)</label>
-            <input type="number" id="dish-owner-markup-input" step="1" min="0" placeholder="20">
+          <div id="dish-two-price-summary" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; padding:7px 10px; border-radius:8px; background:#FFFFFF; border:1px solid rgba(245, 158, 11, 0.3); font-size:0.78rem; font-weight:700; color:#78350F;">
+            <span>Customer Sees: <strong id="dish-summary-customer-price">₹0</strong></span>
+            <span>Corner Sees (Main): <strong id="dish-summary-corner-price">₹0</strong></span>
+            <span>Commission: <strong id="dish-summary-commission">₹0</strong></span>
           </div>
         </div>
 
         <div class="form-row-2">
           <div class="form-group">
-            <label for="dish-price-input">Price (₹) * <small id="dish-price-hint" style="font-weight:500; color:#6B7280;"></small></label>
-            <input type="number" id="dish-price-input" step="any" min="10" placeholder="240" required>
+            <label for="dish-price-input"><span id="dish-price-label-text">Price (₹) *</span> <small id="dish-price-hint" style="font-weight:500; color:#6B7280;"></small></label>
+            <input type="number" id="dish-price-input" step="any" min="1" placeholder="240" required>
           </div>
 
           <div class="form-group">
@@ -1840,14 +2006,21 @@
             <input type="text" id="dish-badge-custom-input" placeholder="Enter custom badge text (e.g. ⭐ Value Combo)" style="display:none; margin-top: 8px;" maxlength="40">
           </div>
 
-          <div class="form-group">
+          <div class="form-group" id="dish-time-group">
             <label for="dish-time-input">Prep Time</label>
             <input type="text" id="dish-time-input" placeholder="e.g. 10 - 15 mins" value="12 - 15 mins">
+            <small class="form-hint" id="dish-time-hint" style="display:block; margin-top:4px; font-size:0.75rem; color:var(--text-muted);">Main Kitchen uses each dish's prep time (longest item in bag determines ETA).</small>
+          </div>
+          <div class="form-group" id="dish-corner-prep-note" style="display:none;">
+            <label>Prep Time (Managed by Corner)</label>
+            <div style="font-size:0.8rem; color:var(--text-secondary); background:rgba(14,165,233,0.08); border:1px solid rgba(14,165,233,0.22); border-radius:10px; padding:8px 11px;">
+              ⏱️ Corner items automatically use the Corner's Preparing Time setting (set in Corner Settings, not per dish).
+            </div>
           </div>
         </div>
 
         <div class="form-group" id="dish-sort-order-group">
-          <label for="dish-sort-order-input">Menu Top Position # <small style="font-weight:500; color:#6B7280;">(Optional — 1 = shows on top in "All" &amp; category)</small></label>
+          <label for="dish-sort-order-input">Menu Top Position # <small style="font-weight:500; color:#6B7280;">(Optional — auto-shifts others down, or drag cards directly)</small></label>
           <div class="order-input-with-presets">
             <input type="number" id="dish-sort-order-input" min="1" max="999" step="1" placeholder="Auto">
             <div class="order-preset-pills">
@@ -2087,6 +2260,11 @@
                 <i class="fa-brands fa-whatsapp"></i> WhatsApp
               </a>
             </div>
+            <div id="order-detail-cod-actions" style="margin-top: 8px; display: none; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="btn-admin-cod-block" id="btn-modal-toggle-cod-block">
+                <i class="fa-solid fa-ban"></i> Block COD
+              </button>
+            </div>
           </div>
           <div class="order-readonly-card">
             <div class="readonly-card-label"><i class="fa-regular fa-clock"></i> Delivery ETA</div>
@@ -2143,6 +2321,11 @@
             <line x1="9" y1="9" x2="15" y2="15"></line>
           </svg>
           <span>Cancel Order</span>
+        </button>
+
+        <button type="button" class="btn btn-return-kitchen-modal" id="btn-modal-return-kitchen" style="display: none;" title="Mark dispatched order as Returned to Kitchen when rider calls">
+          <i class="fa-solid fa-rotate-left"></i>
+          <span>Return to Kitchen</span>
         </button>
 
         <button type="button" class="btn btn-brand-primary" id="btn-modal-advance-status">
@@ -2204,6 +2387,100 @@
           <button type="button" class="btn btn-modal-cancel" id="btn-dismiss-cancel-modal">Keep Order</button>
           <button type="button" class="btn btn-danger-action" id="btn-confirm-cancel-order" style="background: #DC2626; color: #FFFFFF; font-weight: 700;">
             Confirm & Cancel Order
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: RETURN TO KITCHEN (ON RIDER CALL / DOORSTEP FAILURE)    -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-return-kitchen-backdrop" style="display: none;">
+    <div class="admin-modal-card" style="max-width: 520px;">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="modal-return-kitchen-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon" style="background: #FFF7ED; color: #EA580C;">↩️</div>
+        <div>
+          <h3 class="modal-card-title">Return Order to Kitchen <span id="return-kitchen-order-id-label">#QB-0000</span></h3>
+          <p class="modal-card-sub" id="return-kitchen-customer-sub">Mark dispatched order as Undelivered when rider calls back.</p>
+        </div>
+      </div>
+
+      <div class="admin-form" style="padding: 16px 0;">
+        <div class="form-group">
+          <label style="font-weight: 700; margin-bottom: 8px; display: block; font-size: 0.9rem;">Select Return Reason *</label>
+          <div class="cancel-reason-pill-grid">
+            <button type="button" class="return-reason-pill active" data-reason="Rider called: Customer did not answer calls">📞 Did Not Answer Call</button>
+            <button type="button" class="return-reason-pill" data-reason="Rider called: Customer refused to accept order">✋ Customer Refused Order</button>
+            <button type="button" class="return-reason-pill" data-reason="Customer phone switched off / unreachable">📵 Phone Switched Off</button>
+            <button type="button" class="return-reason-pill" data-reason="House/flat locked, nobody at premises">🔒 House / Gate Locked</button>
+            <button type="button" class="return-reason-pill" data-reason="Incorrect address provided & unreachable">📍 Wrong Address</button>
+            <button type="button" class="return-reason-pill" data-reason="Other return reason">✏️ Other Reason</button>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top: 14px;">
+          <label for="return-kitchen-note" style="font-weight: 600; font-size: 0.85rem; display: block; margin-bottom: 6px;">Additional Note (Optional):</label>
+          <input type="text" id="return-kitchen-note" placeholder="e.g. Rider called from gate, customer declined COD parcel" class="admin-text-input" style="width: 100%; height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--admin-border); font-size: 0.9rem;" />
+        </div>
+
+        <div id="return-kitchen-block-cod-wrap" style="margin-top: 14px; padding: 12px 14px; background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px;">
+          <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-size: 0.85rem; color: #991B1B; font-weight: 600;">
+            <input type="checkbox" id="return-kitchen-block-cod" style="width: 17px; height: 17px; margin-top: 2px; accent-color: #DC2626;" />
+            <span>
+              <strong>Also Block Cash on Delivery (COD) for this customer</strong><br>
+              <small style="font-weight: 500; color: #B91C1C;">Customer will only be able to place Prepaid Online orders next time.</small>
+            </span>
+          </label>
+        </div>
+
+        <div class="modal-card-actions" style="margin-top: 20px;">
+          <button type="button" class="btn btn-modal-cancel" id="btn-dismiss-return-kitchen">Keep Dispatched</button>
+          <button type="button" class="btn btn-return-kitchen-confirm" id="btn-confirm-return-kitchen">
+            <i class="fa-solid fa-box-archive"></i> Confirm Return to Kitchen
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: BLOCK COD FOR CUSTOMER                                  -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-cod-block-backdrop" style="display: none;">
+    <div class="admin-modal-card" style="max-width: 480px;">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="modal-cod-block-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon" style="background: #FEF2F2; color: #DC2626;">🚫</div>
+        <div>
+          <h3 class="modal-card-title">Block Cash on Delivery (COD)</h3>
+          <p class="modal-card-sub" id="cod-block-customer-summary">Disable COD for this customer (Online UPI/Cards stays enabled).</p>
+        </div>
+      </div>
+
+      <div class="admin-form" style="padding: 16px 0;">
+        <div class="form-group">
+          <label style="font-weight: 700; margin-bottom: 8px; display: block; font-size: 0.9rem;">Select Reason *</label>
+          <div class="cancel-reason-pill-grid">
+            <button type="button" class="cod-block-reason-pill active" data-reason="Customer refused COD order at doorstep">✋ Refused COD Order</button>
+            <button type="button" class="cod-block-reason-pill" data-reason="Customer did not answer calls / returned parcel">📵 Unreachable / No Answer</button>
+            <button type="button" class="cod-block-reason-pill" data-reason="Repeated fake / prank COD orders">⚠️ Repeated Fake Orders</button>
+            <button type="button" class="cod-block-reason-pill" data-reason="Blocked by restaurant management">🔒 Staff Decision</button>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top: 14px;">
+          <label for="cod-block-note" style="font-weight: 600; font-size: 0.85rem; display: block; margin-bottom: 6px;">Note (Optional):</label>
+          <input type="text" id="cod-block-note" placeholder="e.g. Refused #QB-1234 after rider reached gate" class="admin-text-input" style="width: 100%; height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--admin-border); font-size: 0.9rem;" />
+        </div>
+
+        <div class="modal-card-actions" style="margin-top: 20px;">
+          <button type="button" class="btn btn-modal-cancel" id="btn-dismiss-cod-block">Cancel</button>
+          <button type="button" class="btn btn-danger-action" id="btn-confirm-cod-block" style="background: #DC2626; color: #FFFFFF; font-weight: 700;">
+            <i class="fa-solid fa-ban"></i> Confirm Block COD
           </button>
         </div>
       </div>
@@ -2276,6 +2553,32 @@
         </div>
 
         <input type="hidden" id="corner-emoji-input" value="🏪">
+
+        <!-- Corner Preparing Time Setting -->
+        <div class="modal-combo-feature-row" style="flex-direction:column; align-items:stretch; gap:8px; margin-bottom:14px;">
+          <div class="combo-feature-info">
+            <span class="combo-feature-title">⏱️ Corner Preparing Time (Minutes)</span>
+            <span class="combo-feature-sub">Applies to every dish in this Corner (no per-dish prep time needed). Set 0 for Instant counters, or leave blank to use Main Kitchen Hours.</span>
+          </div>
+          <div class="form-row" style="margin:0;">
+            <div class="form-group" style="flex:1; margin:0;">
+              <label for="corner-prep-min-input" style="font-size:0.78rem;">From (Mins)</label>
+              <input type="number" id="corner-prep-min-input" min="0" max="180" step="1" placeholder="Default">
+            </div>
+            <div class="form-group" style="flex:1; margin:0;">
+              <label for="corner-prep-max-input" style="font-size:0.78rem;">To (Mins)</label>
+              <input type="number" id="corner-prep-max-input" min="0" max="240" step="1" placeholder="Default">
+            </div>
+          </div>
+          <div class="rush-preset-pills" id="corner-prep-presets" style="margin-top:2px;">
+            <button type="button" class="rush-preset-btn btn-corner-prep-preset" data-min="0" data-max="0">⚡ Instant</button>
+            <button type="button" class="rush-preset-btn btn-corner-prep-preset" data-min="0" data-max="5">0–5m</button>
+            <button type="button" class="rush-preset-btn btn-corner-prep-preset" data-min="10" data-max="15">10–15m</button>
+            <button type="button" class="rush-preset-btn btn-corner-prep-preset" data-min="20" data-max="25">20–25m</button>
+            <button type="button" class="rush-preset-btn btn-corner-prep-preset" data-min="25" data-max="25">25m</button>
+            <button type="button" class="rush-preset-btn btn-corner-prep-preset" data-min="" data-max="">Default</button>
+          </div>
+        </div>
 
         <!-- Hard Kitchen Lock Switch -->
         <div class="modal-combo-feature-row" style="margin-bottom:14px;">
@@ -2466,6 +2769,41 @@
         <div class="modal-card-actions" style="margin-top:18px;">
           <button type="button" class="btn btn-modal-cancel" id="btn-cancel-corner">Cancel</button>
           <button type="submit" class="btn btn-brand-primary" id="btn-save-corner">Save Corner</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: QUICK PLACE AT POSITION # (1-TAP JUMP / ACCESSIBLE MOVE)-->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-quick-place-backdrop">
+    <div class="admin-modal-card quick-place-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="modal-quick-place-close" aria-label="Close position picker">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">↕️</div>
+        <div>
+          <h3 class="modal-card-title" id="quick-place-title">Move to Position #</h3>
+          <p class="modal-card-sub" id="quick-place-sub">Pick a number — items from that slot onward automatically shift one number higher.</p>
+        </div>
+      </div>
+
+      <form id="form-quick-place" class="admin-form" novalidate>
+        <div class="quick-place-numbers-grid" id="quick-place-grid"></div>
+
+        <div class="form-group" style="margin-top: 14px;">
+          <label for="quick-place-input">Or enter any position #</label>
+          <div class="quick-place-custom-row">
+            <input type="number" id="quick-place-input" min="1" step="1" placeholder="e.g. 2">
+            <button type="submit" class="btn btn-brand-primary" id="btn-quick-place-submit">
+              <i class="fa-solid fa-check"></i> Place Here
+            </button>
+          </div>
+        </div>
+
+        <div class="modal-card-actions">
+          <button type="button" class="btn btn-modal-cancel" id="btn-quick-place-cancel">Cancel</button>
         </div>
       </form>
     </div>

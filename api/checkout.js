@@ -10,8 +10,11 @@ import {
   resolveEffectiveDishInStock,
   normalizeCornerRecord,
   evaluateCornerAwareCheckout,
-  computeRoadDistanceKm
+  computeRoadDistanceKm,
+  applyCornerPrepTimesMap,
+  computeBagPrepTimeRange
 } from './_corners.js';
+import { checkCustomerCodBlockedRest } from './_codBlock.js';
 
 const ALLOWED_ORIGINS = [
   'https://foodbliz.in',
@@ -318,7 +321,9 @@ export default async function handler(req, res) {
     offerCode: 'SAVERA20',
     offerPromoCode: 'SAVERA20',
     offerMinOrder: 199,
-    offerDiscountPercent: 20
+    offerDiscountPercent: 20,
+    kitchenPrepMinMins: 15,
+    kitchenPrepMaxMins: 20
   };
   const [dishesRes, serverSettings, serverCorners, serverCornerPricing] = await Promise.all([
     fetchAuthoritativeDishes().catch(() => null),
@@ -346,7 +351,7 @@ export default async function handler(req, res) {
   const cornerSource = Array.isArray(serverCorners) && serverCorners.length > 0
     ? serverCorners
     : (allowTestOverrides && Array.isArray(body?.simulateCorners) ? body.simulateCorners : []);
-  for (const rawCorner of cornerSource) {
+  for (const rawCorner of applyCornerPrepTimesMap(cornerSource, settings?.cornerPrepTimes)) {
     const normalized = normalizeCornerRecord(rawCorner);
     if (normalized) cornersMap.set(normalized.id, normalized);
   }
@@ -631,6 +636,29 @@ export default async function handler(req, res) {
   const calculatedTotal = Math.max(0, computedSubtotal - effectiveDiscount + deliveryFee + platformFee);
   const authoritativeTotal = `₹${Math.round(calculatedTotal)}`;
 
+  const catalogDishesForPrep = Array.from(new Set(catalogMap.values()));
+  const itemsForPrep = (hasAuthoritativeCatalog || !allowTestOverrides) ? verifiedItems : items;
+  const bagPrep = computeBagPrepTimeRange(itemsForPrep, catalogDishesForPrep, cornersMap, settings);
+  const prepMinMins = bagPrep.minMins;
+  const prepMaxMins = bagPrep.maxMins;
+  const estRideMin = (roadDist !== null && Number.isFinite(roadDist))
+    ? (roadDist <= 1.2 ? 4 : Math.max(3, Math.round(roadDist * 2.8)))
+    : 5;
+  const estRideMax = (roadDist !== null && Number.isFinite(roadDist)) ? estRideMin : 8;
+  const etaTotalMin = prepMinMins + estRideMin;
+  const etaTotalMax = Math.max(etaTotalMin, prepMaxMins + estRideMax);
+  const authoritativeEta = etaTotalMin === etaTotalMax ? `${etaTotalMin} Minutes` : `${etaTotalMin} - ${etaTotalMax} Minutes`;
+
+  const supabaseUrlCod = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || FALLBACK_SUPABASE_URL;
+  const serviceKeyCod = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  const codBlockStatus = await checkCustomerCodBlockedRest({
+    supabaseUrl: supabaseUrlCod,
+    serviceKey: serviceKeyCod,
+    phone: phoneDigits,
+    userId: body?.userId || body?.user_id || '',
+    isTestEnv
+  });
+
   // Generate tamper-proof HMAC verification token
   const checkoutPayload = {
     subtotal: computedSubtotal,
@@ -642,6 +670,10 @@ export default async function handler(req, res) {
     appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
     total: authoritativeTotal,
     numericTotal: calculatedTotal,
+    eta: authoritativeEta,
+    kitchenPrepMinMins: prepMinMins,
+    kitchenPrepMaxMins: prepMaxMins,
+    prepSource: bagPrep.source,
     items: verifiedItems,
     itemCount: verifiedItems.length,
     routing: cornerEval.routing,
@@ -651,6 +683,8 @@ export default async function handler(req, res) {
     pickupCornerId: cornerEval.routing.pickupCornerId,
     cornerAccounting: cornerEval.cornerAccounting,
     userPhone: phoneDigits ? String(phoneDigits).slice(-10) : null,
+    codBlocked: Boolean(codBlockStatus.blocked),
+    codBlockedReason: codBlockStatus.entry?.reason || null,
     verifiedAt: Date.now(),
     timestamp: Date.now()
   };
@@ -680,6 +714,12 @@ export default async function handler(req, res) {
     cornerAccounting: cornerEval.cornerAccounting,
     total: authoritativeTotal,
     numericTotal: calculatedTotal,
+    eta: authoritativeEta,
+    kitchenPrepMinMins: prepMinMins,
+    kitchenPrepMaxMins: prepMaxMins,
+    prepSource: bagPrep.source,
+    codBlocked: Boolean(codBlockStatus.blocked),
+    codBlockedReason: codBlockStatus.entry?.reason || null,
     signature: checkoutToken,
     checkoutToken,
     items: verifiedItems

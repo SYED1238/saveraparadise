@@ -582,4 +582,357 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
       else process.env.SUPABASE_SERVICE_ROLE_KEY = origKey;
     }
   });
+
+  await t.test('8. Concurrent recent sync + loadOrderHistory(true) awaits real history load and keeps >2-day unpaid orders', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = globalThis.window;
+    const origSessionStorage = globalThis.sessionStorage;
+    const origPortalType = dataService.portalType;
+    const origHasHist = dataService._hasLoadedFullOrderHistory;
+    const origSync = dataService._isSyncingOrders;
+    const origSyncMode = dataService._isSyncingOrderMode;
+    const origPendingHist = dataService._pendingHistoryResync;
+    const origPendingHistPromise = dataService._pendingHistoryResyncPromise;
+    const origPendingOrders = dataService._pendingOrdersResync;
+    const origLastSync = dataService._lastOrdersSyncTime;
+    const origLastVer = dataService._lastOrdersSyncVersion;
+    const origLastHistVer = dataService._lastHistoryOrdersSyncVersion;
+    const origGetOrders = dataService.getOrders.bind(dataService);
+    const origGetRiders = dataService.getRiders.bind(dataService);
+    const origIsAuth = dataService.isStaffAuthorized.bind(dataService);
+    const prevOrders = JSON.parse(JSON.stringify(dataService.getOrders() || []));
+    const prevRiders = JSON.parse(JSON.stringify(dataService.getRiders() || []));
+    const prevToken = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('quickbite_owner_token') : null;
+
+    try {
+      const sessMap = new Map();
+      if (typeof globalThis.sessionStorage === 'undefined') {
+        globalThis.sessionStorage = {
+          getItem: (k) => sessMap.has(k) ? sessMap.get(k) : null,
+          setItem: (k, v) => sessMap.set(k, String(v)),
+          removeItem: (k) => sessMap.delete(k)
+        };
+      }
+      globalThis.window = { location: { origin: 'https://saveraparadise.foodbliz.in', hostname: 'saveraparadise.foodbliz.in' }, sessionStorage: globalThis.sessionStorage };
+      dataService.portalType = 'owner';
+      dataService._hasLoadedFullOrderHistory = false;
+      dataService._isSyncingOrders = null;
+      dataService._isSyncingOrderMode = null;
+      dataService._pendingHistoryResync = false;
+      dataService._pendingHistoryResyncPromise = null;
+      dataService._pendingOrdersResync = false;
+      dataService._lastOrdersSyncTime = 0;
+      dataService._lastOrdersSyncVersion = null;
+      dataService._lastHistoryOrdersSyncVersion = null;
+      dataService.isStaffAuthorized = () => true;
+      sessionStorage.setItem('quickbite_owner_token', 'test-owner-token');
+
+      const now = Date.now();
+      const fiveDaysAgo = now - 5 * 24 * 60 * 60 * 1000;
+      const riderPin = '1748';
+      dataService.saveRiders([
+        { pin: riderPin, name: 'Kiran N', status: 'offline', payoutPaidAt: null, cashSettledAt: null, cashTakenAt: null }
+      ]);
+      dataService.saveOrders([]);
+
+      let resolveRecent;
+      const recentGate = new Promise(r => { resolveRecent = r; });
+      const callModes = [];
+
+      globalThis.fetch = async (url, init = {}) => {
+        const u = String(url || '');
+        if (u.includes('/api/order-action')) {
+          const body = JSON.parse(init.body || '{}');
+          callModes.push(body.mode || 'unknown');
+          if (body.mode === 'recent') {
+            await recentGate;
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                success: true,
+                mode: 'recent',
+                version: '1_abc',
+                cutoffMs: now - 52 * 60 * 60 * 1000,
+                orders: [{
+                  id: '#QB-REC-1',
+                  status: 'delivered',
+                  created_at: now - 60 * 60 * 1000,
+                  delivered_at: now - 30 * 60 * 1000,
+                  assigned_rider_pin: riderPin,
+                  assigned_rider_name: 'Kiran N',
+                  payment_method: 'online',
+                  is_paid_online: true,
+                  total: 250,
+                  address_details: { distanceKm: 3.5 }
+                }]
+              })
+            };
+          }
+          if (body.mode === 'history') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                success: true,
+                mode: 'history',
+                version: '2_def',
+                cutoffMs: null,
+                orders: [
+                  {
+                    id: '#QB-REC-1',
+                    status: 'delivered',
+                    created_at: now - 60 * 60 * 1000,
+                    delivered_at: now - 30 * 60 * 1000,
+                    assigned_rider_pin: riderPin,
+                    assigned_rider_name: 'Kiran N',
+                    payment_method: 'online',
+                    is_paid_online: true,
+                    total: 250,
+                    address_details: { distanceKm: 3.5 }
+                  },
+                  {
+                    id: '#QB-HIST-5D',
+                    status: 'delivered',
+                    created_at: fiveDaysAgo,
+                    delivered_at: fiveDaysAgo + 30 * 60 * 1000,
+                    assigned_rider_pin: riderPin,
+                    assigned_rider_name: 'Kiran N',
+                    payment_method: 'cod',
+                    is_paid_online: false,
+                    total: 420,
+                    address_details: { distanceKm: 5.0 }
+                  }
+                ]
+              })
+            };
+          }
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true, orders: [] }) };
+      };
+
+      const pRecent = dataService.syncOrdersFromSupabase(true);
+      const pHistory = dataService.loadOrderHistory(true);
+      let historyResolvedEarly = false;
+      pHistory.then(() => { historyResolvedEarly = true; });
+      await new Promise(r => setTimeout(r, 20));
+      assert.equal(historyResolvedEarly, false, 'loadOrderHistory must wait until queued history request finishes');
+
+      resolveRecent();
+      const [recentRes, historyRes] = await Promise.all([pRecent, pHistory]);
+      assert.ok(Array.isArray(recentRes));
+      assert.ok(Array.isArray(historyRes));
+      assert.deepEqual(callModes, ['recent', 'history']);
+      assert.equal(dataService._hasLoadedFullOrderHistory, true);
+      assert.ok(historyRes.some(o => o.id === '#QB-HIST-5D'), '5-day-old unpaid order must be in awaited history result');
+
+      const payout = dataService.getRiderPayoutSummary(riderPin);
+      assert.equal(payout.deliveredCount, 2, 'Both recent and 5-day-old unpaid orders must count toward rider payout');
+      const cash = dataService.getRiderCashSummary(riderPin);
+      assert.equal(cash.cashInHand, 420, '5-day-old unsettled COD must remain in rider cash-in-hand');
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origWindow === undefined) delete globalThis.window;
+      else globalThis.window = origWindow;
+      if (origSessionStorage === undefined) delete globalThis.sessionStorage;
+      else globalThis.sessionStorage = origSessionStorage;
+      dataService.portalType = origPortalType;
+      dataService._hasLoadedFullOrderHistory = origHasHist;
+      dataService._isSyncingOrders = origSync;
+      dataService._isSyncingOrderMode = origSyncMode;
+      dataService._pendingHistoryResync = origPendingHist;
+      dataService._pendingHistoryResyncPromise = origPendingHistPromise;
+      dataService._pendingOrdersResync = origPendingOrders;
+      dataService._lastOrdersSyncTime = origLastSync;
+      dataService._lastOrdersSyncVersion = origLastVer;
+      dataService._lastHistoryOrdersSyncVersion = origLastHistVer;
+      dataService.getOrders = origGetOrders;
+      dataService.getRiders = origGetRiders;
+      dataService.isStaffAuthorized = origIsAuth;
+      dataService.saveOrders(prevOrders);
+      dataService.saveRiders(prevRiders);
+      if (typeof sessionStorage !== 'undefined') {
+        if (prevToken === null) sessionStorage.removeItem('quickbite_owner_token');
+        else sessionStorage.setItem('quickbite_owner_token', prevToken);
+      }
+    }
+  });
+
+  await t.test('9. Recent poll retains unsettled >2-day rider payout & COD orders across reloads until owner settles', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = globalThis.window;
+    const origSessionStorage = globalThis.sessionStorage;
+    const origPortalType = dataService.portalType;
+    const origHasHist = dataService._hasLoadedFullOrderHistory;
+    const origLastSync = dataService._lastOrdersSyncTime;
+    const origLastVer = dataService._lastOrdersSyncVersion;
+    const origIsAuth = dataService.isStaffAuthorized.bind(dataService);
+    const prevOrders = JSON.parse(JSON.stringify(dataService.getOrders() || []));
+    const prevRiders = JSON.parse(JSON.stringify(dataService.getRiders() || []));
+    const prevToken = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('quickbite_owner_token') : null;
+
+    try {
+      const sessMap = new Map();
+      if (typeof globalThis.sessionStorage === 'undefined') {
+        globalThis.sessionStorage = {
+          getItem: (k) => sessMap.has(k) ? sessMap.get(k) : null,
+          setItem: (k, v) => sessMap.set(k, String(v)),
+          removeItem: (k) => sessMap.delete(k)
+        };
+      }
+      globalThis.window = { location: { origin: 'https://saveraparadise.foodbliz.in', hostname: 'saveraparadise.foodbliz.in' }, sessionStorage: globalThis.sessionStorage };
+      const now = Date.now();
+      const fiveDaysAgo = now - 5 * 24 * 60 * 60 * 1000;
+      const sixDaysAgo = now - 6 * 24 * 60 * 60 * 1000;
+      const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
+      const fourDaysAgo = now - 4 * 24 * 60 * 60 * 1000;
+
+      dataService.portalType = 'owner';
+      dataService._hasLoadedFullOrderHistory = false; // simulates page reload before loadOrderHistory completes
+      dataService._lastOrdersSyncTime = 0;
+      dataService._lastOrdersSyncVersion = null;
+      dataService.isStaffAuthorized = () => true;
+      sessionStorage.setItem('quickbite_owner_token', 'test-owner-token');
+
+      dataService.saveRiders([
+        { pin: '1748', name: 'Kiran N', status: 'offline', payoutPaidAt: null, cashSettledAt: null, cashTakenAt: null },
+        { pin: '4041', name: 'Seenu', status: 'online', payoutPaidAt: fourDaysAgo, cashSettledAt: fourDaysAgo, cashTakenAt: fourDaysAgo }
+      ]);
+
+      dataService.saveOrders([
+        {
+          id: '#QB-UNPAID-COD-5D',
+          status: 'delivered',
+          createdAt: fiveDaysAgo,
+          deliveredAt: fiveDaysAgo + 600000,
+          assignedRiderPin: '1748',
+          assignedRiderName: 'Kiran N',
+          paymentMethod: 'cod',
+          isPaidOnline: false,
+          total: 350,
+          addressDetails: { distanceKm: 4.0 }
+        },
+        {
+          id: '#QB-UNPAID-PAY-6D',
+          status: 'delivered',
+          createdAt: sixDaysAgo,
+          deliveredAt: sixDaysAgo + 600000,
+          assignedRiderPin: '1748',
+          assignedRiderName: 'Kiran N',
+          paymentMethod: 'online',
+          isPaidOnline: true,
+          total: 200,
+          addressDetails: { distanceKm: 3.0 }
+        },
+        {
+          id: '#QB-SETTLED-7D',
+          status: 'delivered',
+          createdAt: sevenDaysAgo,
+          deliveredAt: sevenDaysAgo + 600000,
+          assignedRiderPin: '4041',
+          assignedRiderName: 'Seenu',
+          paymentMethod: 'cod',
+          isPaidOnline: false,
+          total: 180,
+          addressDetails: { distanceKm: 2.0 }
+        },
+        {
+          id: '#QB-CANCELLED-5D',
+          status: 'cancelled',
+          createdAt: fiveDaysAgo,
+          assignedRiderPin: '1748',
+          paymentMethod: 'cod',
+          total: 100
+        }
+      ]);
+
+      globalThis.fetch = async (url) => {
+        if (String(url).includes('/api/order-action')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              mode: 'recent',
+              version: '1_rec',
+              cutoffMs: now - 52 * 60 * 60 * 1000,
+              orders: [{
+                id: '#QB-TODAY-ONLY',
+                status: 'delivered',
+                created_at: now - 600000,
+                delivered_at: now - 300000,
+                assigned_rider_pin: '4041',
+                assigned_rider_name: 'Seenu',
+                payment_method: 'online',
+                is_paid_online: true,
+                total: 150,
+                address_details: { distanceKm: 2.5 }
+              }]
+            })
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      };
+
+      const merged = await dataService.syncOrdersFromSupabase(true);
+      const ids = new Set(merged.map(o => o.id));
+      assert.ok(ids.has('#QB-TODAY-ONLY'), 'Recent order from server should be included');
+      assert.ok(ids.has('#QB-UNPAID-COD-5D'), '5-day-old unsettled COD order MUST NOT be wiped by recent poll');
+      assert.ok(ids.has('#QB-UNPAID-PAY-6D'), '6-day-old unpaid payout order MUST NOT be wiped by recent poll');
+      assert.equal(ids.has('#QB-SETTLED-7D'), false, 'Already-settled 7-day-old order can be pruned after 52h window');
+      assert.equal(ids.has('#QB-CANCELLED-5D'), false, 'Old cancelled order should be pruned');
+
+      // String epoch timestamps on payoutPaidAt / cashSettledAt must still work cleanly
+      dataService.saveRiders([
+        { pin: '1748', name: 'Kiran N', status: 'offline', payoutPaidAt: String(sixDaysAgo - 10000), cashSettledAt: String(fourDaysAgo), cashTakenAt: String(fourDaysAgo) }
+      ]);
+      const cashAfterTaken = dataService.getRiderCashSummary('1748');
+      assert.equal(cashAfterTaken.cashInHand, 0, 'CashTaken numeric string timestamp older-than-check settles COD cleanly');
+      const payoutStillDue = dataService.getRiderPayoutSummary('1748');
+      assert.equal(payoutStillDue.deliveredCount, 2, 'Orders delivered AFTER string payoutPaidAt remain unpaid regardless of age');
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origWindow === undefined) delete globalThis.window;
+      else globalThis.window = origWindow;
+      if (origSessionStorage === undefined) delete globalThis.sessionStorage;
+      else globalThis.sessionStorage = origSessionStorage;
+      dataService.portalType = origPortalType;
+      dataService._hasLoadedFullOrderHistory = origHasHist;
+      dataService._lastOrdersSyncTime = origLastSync;
+      dataService._lastOrdersSyncVersion = origLastVer;
+      dataService.isStaffAuthorized = origIsAuth;
+      dataService.saveOrders(prevOrders);
+      dataService.saveRiders(prevRiders);
+      if (typeof sessionStorage !== 'undefined') {
+        if (prevToken === null) sessionStorage.removeItem('quickbite_owner_token');
+        else sessionStorage.setItem('quickbite_owner_token', prevToken);
+      }
+    }
+  });
+
+  await t.test('10. Dual API order-action recent filter covers delivered_at and Owner/Rider code checks prevent false Settled', async () => {
+    const apiOrderActionSrc = fs.readFileSync(path.resolve(rootDir, 'api/order-action.js'), 'utf8');
+    const cfOrderActionSrc = fs.readFileSync(path.resolve(rootDir, 'functions/api/order-action.js'), 'utf8');
+    const ownerJsSrc = fs.readFileSync(path.resolve(rootDir, 'owner.js'), 'utf8');
+    const deliveryJsSrc = fs.readFileSync(path.resolve(rootDir, 'delivery.js'), 'utf8');
+
+    for (const src of [apiOrderActionSrc, cfOrderActionSrc]) {
+      assert.match(src, /created_at\.gte\.\$\{recentCutoffMs\},delivered_at\.gte\.\$\{recentCutoffMs\}/);
+      assert.match(src, /o\.delivered_at \|\| ''/);
+      assert.match(src, /supplementalHistoryFetched/);
+      assert.match(src, /eq\('assigned_rider_pin', riderPin\)/);
+    }
+
+    assert.match(ownerJsSrc, /parseOrderTimestampMs\(r\.payoutPaidAt \?\? r\.payout_paid_at\)/);
+    assert.match(ownerJsSrc, /\(!maxPeriodOrderTs \|\| paidTs >= maxPeriodOrderTs\)/);
+    assert.match(ownerJsSrc, /const actuallyLoaded = hasTrackableFlag \? Boolean\(dataService\._hasLoadedFullOrderHistory\) : true;/);
+    assert.match(ownerJsSrc, /Prior shifts unsynced/);
+
+    assert.doesNotMatch(
+      deliveryJsSrc.slice(deliveryJsSrc.indexOf('function maybeSyncRiderSettlementHistory'), deliveryJsSrc.indexOf('async function syncRiderSettlementModalData')),
+      /!dataService\.isRiderOnBreakIdle\(\)/
+    );
+    assert.match(deliveryJsSrc, /async function syncRiderPortalDataWithHistory\(/);
+    assert.match(deliveryJsSrc, /if \(target === 'earnings'\) \{\s*maybeSyncRiderSettlementHistory\(\);\s*\}/);
+  });
 });

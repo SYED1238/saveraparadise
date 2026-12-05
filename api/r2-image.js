@@ -10,6 +10,10 @@ const R2_CONFIG = {
   SERVICE: 's3'
 };
 
+const ALLOWED_EXPLICIT_KEYS = new Set([
+  '34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp'
+]);
+
 function hmac(key, string) {
   return crypto.createHmac('sha256', key).update(string).digest();
 }
@@ -52,9 +56,11 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Missing image key parameter' });
   }
 
-  // Security: Prevent directory traversal or URI manipulation - only serve public dish, category, corner, profile & homepage images
+  // Security: Prevent directory traversal or URI manipulation - only serve public dish, category, corner, profile, homepage & explicitly allowlisted images
   const cleanKey = key.replace(/^\/+/, '');
-  if ((!cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/') && !cleanKey.startsWith('profile/') && !cleanKey.startsWith('homepage/')) || cleanKey.includes('..') || !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)) {
+  const isAllowedFolder = cleanKey.startsWith('dishes/') || cleanKey.startsWith('categories/') || cleanKey.startsWith('corners/') || cleanKey.startsWith('profile/') || cleanKey.startsWith('homepage/');
+  const isAllowedExplicit = ALLOWED_EXPLICIT_KEYS.has(cleanKey);
+  if ((!isAllowedFolder && !isAllowedExplicit) || cleanKey.includes('..') || !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)) {
     return res.status(400).json({ error: 'Invalid image key' });
   }
 

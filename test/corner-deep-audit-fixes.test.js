@@ -664,6 +664,147 @@ test('DEEP AUDIT REGRESSION SUITE: CORNERS MULTI-COUNTER & DUAL-API FIXES', asyn
       assert.ok(orderMonitorJava.includes('Corner Monitor') && orderMonitorJava.includes('my_corner_status') && orderMonitorJava.includes('isMultiTenantFoodBlizApp'), 'OrderMonitorService must track corner status, label Corner notifications, and guard FSI on multi-tenant Play variants');
       assert.ok(webAppJava.includes('isPlayStoreFlavor') && webAppJava.includes('com.foodbliz.'), 'WebAppInterface must guard setFullScreenIntent on com.foodbliz.* Play Store variants');
     });
+
+    await t.test('6. Admin Portal Corner DOM declarations & Add Corner button bindings precede initial renderCategories/renderDishes', () => {
+      const root = process.cwd();
+      const adminJs = fs.readFileSync(path.join(root, 'admin.js'), 'utf8');
+      const adminHtml = fs.readFileSync(path.join(root, 'admin.html'), 'utf8');
+
+      // Verify Add Corner buttons & modal exist in admin.html
+      assert.ok(adminHtml.includes('id="btn-open-add-corner"'), 'admin.html must expose #btn-open-add-corner');
+      assert.ok(adminHtml.includes('id="btn-empty-add-corner"'), 'admin.html must expose #btn-empty-add-corner');
+      assert.ok(adminHtml.includes('id="modal-corner-backdrop"'), 'admin.html must expose #modal-corner-backdrop');
+      assert.ok(adminHtml.includes('id="form-corner"'), 'admin.html must expose #form-corner');
+
+      // Guard against Temporal Dead Zone crash: Corner DOM refs and event bindings must execute
+      // BEFORE the initial top-level renderCategories() / renderDishes() calls in initAdminApp().
+      const mainPreviewDeclIdx = adminJs.indexOf("const mainCornerImgPreview = document.getElementById('admin-main-corner-img-preview');");
+      const btnAddCornerBindIdx = adminJs.indexOf("if (btnOpenAddCorner) btnOpenAddCorner.addEventListener('click', openAddCornerModal);");
+      const btnEmptyBindIdx = adminJs.indexOf("if (btnEmptyAddCorner) btnEmptyAddCorner.addEventListener('click', openAddCornerModal);");
+      const formCornerBindIdx = adminJs.indexOf("if (formCorner) {");
+      const initSectionIdx = adminJs.indexOf('// INITIALIZATION & TAB RESTORATION');
+      const initialRenderDishesIdx = adminJs.indexOf('renderDishes();', initSectionIdx);
+
+      assert.ok(mainPreviewDeclIdx > 0, 'mainCornerImgPreview declaration must exist');
+      assert.ok(btnAddCornerBindIdx > 0, 'btnOpenAddCorner click listener must exist');
+      assert.ok(btnEmptyBindIdx > 0, 'btnEmptyAddCorner click listener must exist');
+      assert.ok(formCornerBindIdx > 0, 'formCorner submit listener must exist');
+      assert.ok(initSectionIdx > 0, 'INITIALIZATION & TAB RESTORATION block must exist');
+      assert.ok(initialRenderDishesIdx > initSectionIdx, 'initial renderDishes() call must exist inside initialization block');
+
+      assert.ok(
+        mainPreviewDeclIdx < initSectionIdx,
+        'Corner DOM const declarations must precede INITIALIZATION & TAB RESTORATION so renderDishes()->renderCorners() cannot throw ReferenceError'
+      );
+      assert.ok(
+        btnAddCornerBindIdx < initSectionIdx && btnEmptyBindIdx < initSectionIdx && formCornerBindIdx < initSectionIdx,
+        'Add Corner button & form listeners must be wired before initial render calls'
+      );
+    });
+
+    await t.test('7. Circular corner photo pixel cleanup eliminates black borders & padding gaps without affecting dish photos', async () => {
+      const {
+        inspectImagePixels,
+        stripCircularBlackBorder,
+        computeTrimmedSquareRect
+      } = await import('../imagePixelUtils.js');
+
+      // 7a. Transparent round PNG with outer padding & subtle 252 alpha edge detects alpha and crops edge-to-edge (pad = 0)
+      const size = 64;
+      const transPixels = new Uint8ClampedArray(size * size * 4);
+      const cx = 31.5;
+      const cy = 31.5;
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const dist = Math.hypot(x - cx, y - cy);
+          const idx = (y * size + x) * 4;
+          if (dist <= 20) {
+            transPixels[idx] = 250;
+            transPixels[idx + 1] = 240;
+            transPixels[idx + 2] = 230;
+            transPixels[idx + 3] = dist > 19.2 ? 252 : 255;
+          } else {
+            transPixels[idx] = 0;
+            transPixels[idx + 1] = 0;
+            transPixels[idx + 2] = 0;
+            transPixels[idx + 3] = 0;
+          }
+        }
+      }
+      const alphaInfo = inspectImagePixels(transPixels, size, size, { circularIcon: true });
+      assert.equal(alphaInfo.hasAlpha, true, 'Subtle edge alpha < 255 must be detected');
+      const rectCircular = computeTrimmedSquareRect(alphaInfo, 640, true);
+      assert.equal(rectCircular.dx, 0, 'Circular icon crop must have zero horizontal margin gap');
+      assert.equal(rectCircular.dy, 0, 'Circular icon crop must have zero vertical margin gap');
+      assert.equal(rectCircular.drawW, rectCircular.outSize, 'Circular icon must span full container diameter');
+
+      // 7b. Opaque square JPEG with black outer ring + charcoal JPEG halo around a centered round circle
+      const opaqueRoundPixels = new Uint8ClampedArray(size * size * 4);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const dist = Math.hypot(x - cx, y - cy);
+          const idx = (y * size + x) * 4;
+          opaqueRoundPixels[idx + 3] = 255;
+          if (dist <= 19) {
+            opaqueRoundPixels[idx] = 246;
+            opaqueRoundPixels[idx + 1] = 236;
+            opaqueRoundPixels[idx + 2] = 228;
+          } else if (dist <= 20.4) {
+            // Simulate charcoal JPEG anti-alias halo
+            opaqueRoundPixels[idx] = 68;
+            opaqueRoundPixels[idx + 1] = 66;
+            opaqueRoundPixels[idx + 2] = 64;
+          } else {
+            opaqueRoundPixels[idx] = 0;
+            opaqueRoundPixels[idx + 1] = 0;
+            opaqueRoundPixels[idx + 2] = 0;
+          }
+        }
+      }
+      const stripRes = stripCircularBlackBorder(opaqueRoundPixels, size, size);
+      assert.equal(stripRes.modified, true, 'Black outer corners + halo around circular graphic must be stripped');
+      assert.equal(opaqueRoundPixels[3], 0, 'Top-left black corner pixel must become transparent');
+      assert.equal(opaqueRoundPixels[((size - 1) * size + (size - 1)) * 4 + 3], 0, 'Bottom-right black corner pixel must become transparent');
+      const centerIdx = (32 * size + 32) * 4;
+      assert.equal(opaqueRoundPixels[centerIdx + 3], 255, 'Center bright subject must remain fully opaque');
+      assert.ok(stripRes.minX >= 11 && stripRes.maxX <= 52, 'Trimmed bounding box must hug inner circular disc');
+
+      // 7c. Normal bright photo must NOT be altered
+      const photoPixels = new Uint8ClampedArray(size * size * 4);
+      for (let i = 0; i < photoPixels.length; i += 4) {
+        photoPixels[i] = 220;
+        photoPixels[i + 1] = 160;
+        photoPixels[i + 2] = 110;
+        photoPixels[i + 3] = 255;
+      }
+      const photoStrip = stripCircularBlackBorder(photoPixels, size, size);
+      assert.equal(photoStrip.modified, false, 'Regular non-black-corner photo must remain untouched');
+
+      // 7d. Intentional dark-mode circular badge already on transparent corners must NOT be eaten
+      const darkBadgePixels = new Uint8ClampedArray(size * size * 4);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const dist = Math.hypot(x - cx, y - cy);
+          const idx = (y * size + x) * 4;
+          if (dist <= 20) {
+            darkBadgePixels[idx] = 15;
+            darkBadgePixels[idx + 1] = 15;
+            darkBadgePixels[idx + 2] = 15;
+            darkBadgePixels[idx + 3] = 255;
+          }
+        }
+      }
+      const darkBadgeStrip = stripCircularBlackBorder(darkBadgePixels, size, size);
+      assert.equal(darkBadgeStrip.modified, false, 'Intentional dark circular badge with transparent corners must not be stripped');
+
+      // 7e. admin.js & corner.css wiring checks
+      const root = process.cwd();
+      const adminJs = fs.readFileSync(path.join(root, 'admin.js'), 'utf8');
+      const cornerCss = fs.readFileSync(path.join(root, 'corner.css'), 'utf8');
+      assert.match(adminJs, /fillStyle\s*=\s*'#FFFFFF'[\s\S]*?toDataURL\('image\/jpeg',\s*quality\)/, 'JPEG fallback must composite over white to prevent black fill');
+      assert.match(adminJs, /compressImageFile\(file,\s*640,\s*0\.72,\s*\{\s*circularIcon:\s*true\s*\}\)/, 'Corner circular uploaders must enable circularIcon mode');
+      assert.match(cornerCss, /\.corner-emoji-badge:has\(>\s*\.corner-brand-img/, 'corner.css must clear dark gradient behind corner brand images');
+    });
   } finally {
     if (prevSecret === undefined) delete process.env.SESSION_SECRET;
     else process.env.SESSION_SECRET = prevSecret;

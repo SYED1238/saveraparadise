@@ -468,4 +468,75 @@ test('CATEGORY VIEW ALL & KINETIC ROTATION INTEGRATION SUITE', async (t) => {
     );
   });
 
+  // =========================================================================
+  // 15. Category Upload Transparency Preservation & Black Border Removal
+  // =========================================================================
+  await t.test('18. Category image upload preserves transparent cutouts without black/round backgrounds', async () => {
+    const adminJs = fs.readFileSync('admin.js', 'utf8');
+    const mainJs = fs.readFileSync('main.js', 'utf8');
+    const styleCss = fs.readFileSync('style.css', 'utf8');
+    const {
+      inspectImagePixels,
+      stripCircularBlackBorder,
+      computeTrimmedSquareRect
+    } = await import('../imagePixelUtils.js');
+
+    // 1. catFileUpload runs cleanCategoryIconDataUrl after compressImageFile
+    const catUploadStart = adminJs.indexOf('if (catFileUpload)');
+    const catUploadEnd = adminJs.indexOf('formCategory.addEventListener');
+    const catUploadBlock = adminJs.slice(catUploadStart, catUploadEnd);
+    assert.match(
+      catUploadBlock,
+      /cleanCategoryIconDataUrl\(dataUrl,\s*640,\s*0\.72\)/,
+      'catFileUpload must run cleanCategoryIconDataUrl to strip accidental black backgrounds'
+    );
+
+    // 2. main.js does not add is-round-photo to transparent PNG/WebP category cutouts
+    assert.ok(
+      mainJs.includes('function isRoundPhotoCategoryUrl(url)') &&
+      mainJs.includes('return !/\\.(png|webp|gif|svg)$/i.test(target.trim());'),
+      'isRoundPhotoCategoryUrl must leave PNG/WebP transparent cutouts uncaged without .is-round-photo'
+    );
+    const cuisineImgBlock = styleCss.match(/\.cuisine-circle-img\s*\{[^}]*\}/s)?.[0] || '';
+    assert.ok(
+      cuisineImgBlock.includes('background: transparent !important;') &&
+      cuisineImgBlock.includes('object-fit: contain !important;'),
+      '.cuisine-circle-img must render transparent cutouts cleanly with transparent background'
+    );
+
+    // 3. Rectangular black-background plate (e.g., 58x44 representing 578x432 JPEG) is stripped cleanly to transparent plate bounds
+    const w = 58;
+    const h = 44;
+    const pixels = new Uint8ClampedArray(w * h * 4);
+    const cx = 28.5;
+    const cy = 21.5;
+    const r = 19;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const dist = Math.hypot(x - cx, y - cy);
+        pixels[idx + 3] = 255;
+        if (dist <= r) {
+          pixels[idx] = 235;
+          pixels[idx + 1] = 195;
+          pixels[idx + 2] = 140;
+        } else {
+          pixels[idx] = 0;
+          pixels[idx + 1] = 0;
+          pixels[idx + 2] = 0;
+        }
+      }
+    }
+    const info = inspectImagePixels(pixels, w, h, { circularIcon: true });
+    assert.equal(info.hasAlpha, false);
+    const stripped = stripCircularBlackBorder(pixels, w, h, null);
+    assert.equal(stripped.modified, true, 'Rectangular black outer background around circular plate must be stripped');
+    assert.equal(pixels[3], 0, 'Black outer corner pixel must become transparent');
+    const centerIdx = (22 * w + 29) * 4;
+    assert.equal(pixels[centerIdx + 3], 255, 'Food plate interior must remain opaque');
+    const rect = computeTrimmedSquareRect(stripped, 640, true);
+    assert.equal(rect.dx, 0, 'Stripped category icon must trim horizontally edge-to-edge');
+    assert.equal(rect.dy, 0, 'Stripped category icon must trim vertically edge-to-edge');
+  });
+
 });

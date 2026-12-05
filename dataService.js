@@ -13,10 +13,22 @@ import {
   normalizeCornerRecord,
   evaluateCornerAwareCheckout,
   computeRoadDistanceKm,
-  computeCornerRiderDistanceFee
+  computeCornerRiderDistanceFee,
+  formatPrepTimeLabels,
+  normalizeKitchenPrepRange,
+  parseDishPrepTimeRange,
+  resolveCornerPrepTimeRange,
+  computeBagPrepTimeRange
 } from './api/_corners.js';
 
-export { getOperationalDayKey, normalizeOperationalDayKey, resolveEffectiveDishInStock };
+export {
+  getOperationalDayKey,
+  normalizeOperationalDayKey,
+  resolveEffectiveDishInStock,
+  parseDishPrepTimeRange,
+  resolveCornerPrepTimeRange,
+  computeBagPrepTimeRange
+};
 
 const STORAGE_KEYS = {
   CATEGORIES: 'quickbite_categories',
@@ -28,7 +40,8 @@ const STORAGE_KEYS = {
   USER: 'quickbite_custom_user',
   UPLOADED_IMAGES: 'quickbite_uploaded_images',
   CORNERS: 'quickbite_corners',
-  CORNER_PRICING: 'quickbite_corner_dish_pricing'
+  CORNER_PRICING: 'quickbite_corner_dish_pricing',
+  COD_BLOCKS: 'quickbite_cod_blocks'
 };
 
 export const ORDER_STATUS_RANKS = {
@@ -241,6 +254,9 @@ export const DEFAULT_SETTINGS = {
   kitchenAlarmMode: 'r2_custom',
   // Kitchen Dispatch Mode: true = 'accepted' orders directly advance to 'ready_for_pickup' and alarm riders; false = 2-step (accepted -> cooking -> ready_for_pickup)
   directDispatchOnPrep: false,
+  // Kitchen Preparing Time window (minutes added to rider transit for storefront & live tracker ETA)
+  kitchenPrepMinMins: 15,
+  kitchenPrepMaxMins: 20,
   // Daily Stock Auto-Return: true = dishes marked Out of Stock today automatically return In Stock the next day (1:00 AM IST)
   returnStockEveryDay: false,
   returnStockEnabledDate: null,
@@ -375,6 +391,86 @@ export function normalizeSortOrder(val) {
   const num = Number(val);
   if (!Number.isFinite(num) || num < 1) return null;
   return Math.floor(num);
+}
+
+/**
+ * Moves `movedId` inside `orderedIds` to 1-based position `targetPos1Based`,
+ * pushing intervening items one slot higher (when moving up) or lower (when moving down).
+ */
+export function moveIdInOrderedList(orderedIds, movedId, targetPos1Based) {
+  if (!Array.isArray(orderedIds)) return [];
+  const seen = new Set();
+  const cleanIds = [];
+  for (const raw of orderedIds) {
+    const id = String(raw || '').trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      cleanIds.push(id);
+    }
+  }
+  const cleanMoved = String(movedId || '').trim();
+  if (!cleanMoved || cleanIds.length <= 1) return cleanIds;
+  const fromIdx = cleanIds.indexOf(cleanMoved);
+  if (fromIdx === -1) return cleanIds;
+  const parsedPos = Number(targetPos1Based);
+  const clampedPos = Number.isFinite(parsedPos)
+    ? Math.max(1, Math.min(cleanIds.length, Math.floor(parsedPos)))
+    : (fromIdx + 1);
+  const targetIdx = clampedPos - 1;
+  if (targetIdx === fromIdx) return cleanIds;
+  const next = cleanIds.slice();
+  const [item] = next.splice(fromIdx, 1);
+  next.splice(targetIdx, 0, item);
+  return next;
+}
+
+/**
+ * Slot-preserving permutation: places `reorderedSubsetIds` back into the exact
+ * indices they occupied within `fullList`, then assigns contiguous 1-based `sortOrder` (`1..N`).
+ * Preserves relative positions of all items outside the reordered subset (e.g., other categories).
+ */
+export function applySubsetSlotOrder(fullList, reorderedSubsetIds) {
+  if (!Array.isArray(fullList)) return [];
+  const cloned = fullList.map(item => (item && typeof item === 'object' ? { ...item } : item));
+  if (!Array.isArray(reorderedSubsetIds) || reorderedSubsetIds.length === 0) {
+    return cloned.map((item, idx) => (item && typeof item === 'object' ? { ...item, sortOrder: idx + 1 } : item));
+  }
+
+  const itemById = new Map();
+  for (const item of cloned) {
+    if (item && item.id !== undefined && item.id !== null) {
+      itemById.set(String(item.id), item);
+    }
+  }
+
+  const cleanSubsetIds = [];
+  const seenSubset = new Set();
+  for (const rawId of reorderedSubsetIds) {
+    const id = String(rawId || '').trim();
+    if (id && !seenSubset.has(id) && itemById.has(id)) {
+      seenSubset.add(id);
+      cleanSubsetIds.push(id);
+    }
+  }
+
+  if (cleanSubsetIds.length === 0) {
+    return cloned.map((item, idx) => (item && typeof item === 'object' ? { ...item, sortOrder: idx + 1 } : item));
+  }
+
+  const slotIndices = [];
+  for (let i = 0; i < cloned.length; i++) {
+    const id = cloned[i]?.id !== undefined && cloned[i]?.id !== null ? String(cloned[i].id) : '';
+    if (id && seenSubset.has(id)) {
+      slotIndices.push(i);
+    }
+  }
+
+  const nextList = cloned.slice();
+  for (let k = 0; k < slotIndices.length && k < cleanSubsetIds.length; k++) {
+    nextList[slotIndices[k]] = itemById.get(cleanSubsetIds[k]);
+  }
+
+  return nextList.map((item, idx) => (item && typeof item === 'object' ? { ...item, sortOrder: idx + 1 } : item));
 }
 
 export function isComboDish(dish) {
@@ -2733,12 +2829,18 @@ class QuickBiteDataService {
     this._lastSettingsSyncTime = 0;
     this._pendingSettingsResync = false;
     this._isSyncingOrders = null;
+    this._isSyncingOrderMode = null;
     this._lastOrdersSyncTime = 0;
     this._pendingOrdersResync = false;
+    this._pendingHistoryResync = false;
+    this._pendingHistoryResyncPromise = null;
     this._isSyncingCustomerOrders = null;
     this._lastCustomerOrdersSyncTime = 0;
     this._pendingCustomerOrdersResync = false;
     this._pendingCustomerSyncArgs = null;
+    this.codBlocksCache = null;
+    this._isSyncingCodBlocks = null;
+    this._lastCodBlocksSyncTime = 0;
     this._processedNonces = new Set();
     this._realtimeRetryTimer = null;
 
@@ -2767,6 +2869,12 @@ class QuickBiteDataService {
               this.ordersCache = null;
             } else if (data.type === 'dishes') {
               this.dishesCache = null;
+            } else if (data.type === 'corners') {
+              this.cornersCache = null;
+              this._lastCornersFetchAt = 0;
+            } else if (data.type === 'cod_blocks') {
+              this.codBlocksCache = null;
+              this._lastCodBlocksSyncTime = 0;
             } else if (data.type === 'rider_duty_updated') {
               const nextSt = data.status === 'offline' ? 'offline' : (data.status === 'online' ? 'online' : null);
               const tId = String(data.riderId || '').trim();
@@ -2836,6 +2944,10 @@ class QuickBiteDataService {
           if (!e.key || e.key === STORAGE_KEYS.DISHES) {
             this.dishesCache = null;
           }
+          if (!e.key || e.key === STORAGE_KEYS.CORNERS || e.key === 'quickbite_corners_sync') {
+            this.cornersCache = null;
+            this._lastCornersFetchAt = 0;
+          }
         });
 
         window.addEventListener('online', () => {
@@ -2859,6 +2971,9 @@ class QuickBiteDataService {
               this.syncOrdersFromSupabase(true);
               if (this.portalType === 'delivery') {
                 this.syncPendingRiderDutyStatus().catch(() => {});
+              }
+              if (this.portalType === 'admin' || this.portalType === 'owner') {
+                this.syncCodBlocksFromSupabase(true).catch(() => {});
               }
               this.syncRidersFromSupabase(true).catch(() => {});
             }
@@ -3172,22 +3287,66 @@ class QuickBiteDataService {
     }
   }
 
+  async _fetchPublicMenuBundle() {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+    const now = Date.now();
+    if (this._publicMenuBundleCache && (now - (this._publicMenuBundleCachedAt || 0) < 10000)) {
+      return this._publicMenuBundleCache;
+    }
+    if (this._isFetchingPublicMenu) {
+      return this._isFetchingPublicMenu;
+    }
+    const useFresh = Boolean(this._forceFreshPublicMenuOnce);
+    this._forceFreshPublicMenuOnce = false;
+    this._isFetchingPublicMenu = (async () => {
+      try {
+        const url = useFresh ? '/api/admin-store?action=public_menu&fresh=1' : '/api/admin-store?action=public_menu';
+        const res = await fetch(url, {
+          method: 'GET',
+          ...(useFresh ? { cache: 'no-store' } : {}),
+          headers: { 'Accept': 'application/json' }
+        });
+        if (!res || !res.ok) return null;
+        const body = await res.json().catch(() => null);
+        if (body && body.success === true && Array.isArray(body.dishes) && Array.isArray(body.categories)) {
+          this._publicMenuBundleCache = body;
+          this._publicMenuBundleCachedAt = Date.now();
+          return body;
+        }
+      } catch {}
+      return null;
+    })().finally(() => {
+      this._isFetchingPublicMenu = null;
+    });
+    return this._isFetchingPublicMenu;
+  }
+
   async syncCategoryImagesFromSupabase(force = false) {
     if (!force && Date.now() - (this._lastCategoryImagesSyncTime || 0) < 120000 && Object.keys(this.getCategoryImages()).length > 0) {
       return this.getCategoryImages();
     }
     try {
-      if (!supabase) return this.getCategoryImages();
+      let rawImages = null;
+      const menuBundle = await this._fetchPublicMenuBundle();
+      if (menuBundle && menuBundle.categoryImages && typeof menuBundle.categoryImages === 'object') {
+        rawImages = menuBundle.categoryImages;
+      }
+      if (!rawImages) {
+        if (!supabase) return this.getCategoryImages();
+        const { data, error } = await supabase
+          .from('store_settings')
+          .select('*')
+          .eq('id', 'category_images')
+          .maybeSingle();
+        if (!error && data && data.settings && typeof data.settings === 'object') {
+          rawImages = data.settings;
+        }
+      }
       this._lastCategoryImagesSyncTime = Date.now();
-      const { data, error } = await supabase
-        .from('store_settings')
-        .select('*')
-        .eq('id', 'category_images')
-        .maybeSingle();
 
-      if (!error && data && data.settings && typeof data.settings === 'object') {
+      if (rawImages && typeof rawImages === 'object') {
         const sanitizedRemote = {};
-        for (const [k, v] of Object.entries(data.settings)) {
+        for (const [k, v] of Object.entries(rawImages)) {
           if (v && typeof v === 'string' && !v.includes('unsplash.com')) {
             sanitizedRemote[k] = sanitizeCategoryImageUrl(v);
           }
@@ -3216,6 +3375,9 @@ class QuickBiteDataService {
       if (this.isStaffAuthorized()) {
         syncTasks.push(this.syncOrdersFromSupabase());
         syncTasks.push(this.syncRidersFromSupabase());
+        if (this.portalType === 'admin' || this.portalType === 'owner') {
+          syncTasks.push(this.syncCodBlocksFromSupabase());
+        }
       }
     }
     await Promise.allSettled(syncTasks);
@@ -3234,10 +3396,19 @@ class QuickBiteDataService {
     this._isSyncingCategories = (async () => {
       try {
         await this.syncCategoryImagesFromSupabase();
-        const { data, error } = await supabase
-          .from('categories')
-          .select('*')
-          .order('created_at', { ascending: true });
+        let data = null;
+        let error = null;
+        const menuBundle = await this._fetchPublicMenuBundle();
+        if (menuBundle && Array.isArray(menuBundle.categories)) {
+          data = menuBundle.categories;
+        } else {
+          const res = await supabase
+            .from('categories')
+            .select('*')
+            .order('created_at', { ascending: true });
+          data = res?.data || null;
+          error = res?.error || null;
+        }
 
         if (!error && data && data.length > 0) {
           const hasLegacy = data.some(c => c.id === 'cat-chicken' || c.id === 'cat-strips' || c.id === 'cat-burger');
@@ -3280,10 +3451,19 @@ class QuickBiteDataService {
 
     this._isSyncingDishes = (async () => {
       try {
-        const { data, error } = await supabase
-          .from('dishes')
-          .select('*')
-          .order('created_at', { ascending: true });
+        let data = null;
+        let error = null;
+        const menuBundle = await this._fetchPublicMenuBundle();
+        if (menuBundle && Array.isArray(menuBundle.dishes)) {
+          data = menuBundle.dishes;
+        } else {
+          const res = await supabase
+            .from('dishes')
+            .select('*')
+            .order('created_at', { ascending: true });
+          data = res?.data || null;
+          error = res?.error || null;
+        }
 
         if (!error && data && data.length > 0) {
           const hasLegacy = data.some(d => d.id && (d.id.startsWith('dish-chicken-1pc') || d.id.startsWith('dish-strips-') || d.id.startsWith('dish-burger-')));
@@ -3298,6 +3478,13 @@ class QuickBiteDataService {
           const localDishes = this.getDishes();
           const localMap = new Map(localDishes.map(d => [String(d.id), d]));
           const currentSettings = this.getSettings();
+          const staffAuthorized = this.isStaffAuthorized();
+          const pricingList = staffAuthorized ? this.getCornerPricing() : [];
+          const pricingMap = new Map();
+          for (const pr of (Array.isArray(pricingList) ? pricingList : [])) {
+            const pDishId = String(pr?.dish_id || pr?.dishId || '').trim();
+            if (pDishId) pricingMap.set(pDishId, pr);
+          }
           const mapped = data.map(d => {
             const localMatch = localMap.get(String(d.id));
             const finalImage = sanitizeDishImageUrl(d.image) || 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=500&auto=format&fit=crop&q=80';
@@ -3305,6 +3492,7 @@ class QuickBiteDataService {
             const stockOutDate = normalizeOperationalDayKey(d.stock_out_date !== undefined ? d.stock_out_date : localMatch?.stockOutDate) || null;
             const stockOutMode = (d.stock_out_mode !== undefined ? d.stock_out_mode : (d.stockOutMode ?? localMatch?.stockOutMode)) || null;
             const cornerId = (d.corner_id !== undefined ? d.corner_id : (d.cornerId ?? localMatch?.cornerId)) || null;
+            const cleanCornerId = cornerId ? String(cornerId).trim().toLowerCase() : null;
             const effectiveInStock = resolveEffectiveDishInStock(
               { inStock: rawInStock, stockOutDate, stockOutMode },
               currentSettings
@@ -3314,13 +3502,29 @@ class QuickBiteDataService {
               : (d.comboItems !== undefined
                   ? normalizeComboItems(d.comboItems)
                   : normalizeComboItems(localMatch?.comboItems));
+            const pRow = staffAuthorized ? pricingMap.get(String(d.id)) : null;
+            const parsedPrice = parseFloat(d.price) || 0;
+            const canKeepLocalTwoPrice = Boolean(
+              staffAuthorized &&
+              localMatch &&
+              localMatch.cornerId === cleanCornerId &&
+              localMatch.cornerPrice !== undefined &&
+              Math.round(Number(localMatch.price) || 0) === Math.round(parsedPrice)
+            );
             const mappedItem = {
               id: d.id,
               name: d.name,
               category: d.category,
               categoryName: d.category_name,
-              cornerId: cornerId ? String(cornerId).trim().toLowerCase() : null,
-              price: parseFloat(d.price) || 0,
+              cornerId: cleanCornerId,
+              ...(pRow ? {
+                cornerPrice: Math.max(0, Number(pRow.corner_price ?? pRow.cornerPrice ?? parsedPrice) || 0),
+                ownerMarkup: Math.max(0, Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0) || 0)
+              } : (canKeepLocalTwoPrice ? {
+                cornerPrice: Math.max(0, Number(localMatch.cornerPrice) || 0),
+                ownerMarkup: Math.max(0, Number(localMatch.ownerMarkup) || 0)
+              } : {})),
+              price: parsedPrice,
               originalPrice: (d.original_price !== null && d.original_price !== undefined)
                 ? (parseFloat(d.original_price) || null)
                 : (localMatch?.originalPrice ?? null),
@@ -3377,20 +3581,52 @@ class QuickBiteDataService {
     return this._isSyncingDishes;
   }
 
-  async syncOrdersFromSupabase(force = false) {
+  async loadOrderHistory(force = true) {
+    return this.syncOrdersFromSupabase(force, { mode: 'history' });
+  }
+
+  async syncOrdersFromSupabase(force = false, options = {}) {
     if (this.portalType === 'admin' || this.portalType === 'delivery' || this.portalType === 'owner') {
       if (!this.isStaffAuthorized()) {
         return this.getOrders();
       }
     }
-    if (!force && Date.now() - this._lastOrdersSyncTime < 4000) {
+    const syncMode = options?.mode === 'history' ? 'history' : 'recent';
+    if (!force && syncMode !== 'history' && Date.now() - this._lastOrdersSyncTime < 4000) {
       return this.getOrders();
     }
     if (this._isSyncingOrders) {
+      if (syncMode === 'history') {
+        if (this._isSyncingOrderMode === 'history') {
+          return this._isSyncingOrders;
+        }
+        this._pendingHistoryResync = true;
+        if (!this._pendingHistoryResyncPromise) {
+          const inFlightSync = this._isSyncingOrders;
+          this._pendingHistoryResyncPromise = Promise.resolve(inFlightSync)
+            .catch(() => {})
+            .then(() => {
+              this._pendingHistoryResync = false;
+              if (this._isSyncingOrders === inFlightSync) {
+                this._isSyncingOrders = null;
+                this._isSyncingOrderMode = null;
+              }
+              if (this._isSyncingOrderMode === 'history' && this._isSyncingOrders) {
+                return this._isSyncingOrders;
+              }
+              return this.syncOrdersFromSupabase(true, { mode: 'history' });
+            })
+            .finally(() => {
+              this._pendingHistoryResyncPromise = null;
+            });
+        }
+        return this._pendingHistoryResyncPromise;
+      }
       this._pendingOrdersResync = true;
       return this._isSyncingOrders;
     }
 
+    this._isSyncingOrderMode = syncMode;
     this._isSyncingOrders = (async () => {
       try {
         // Drain pending offline orders to Supabase first so remote query reflects them
@@ -3399,19 +3635,36 @@ class QuickBiteDataService {
         let data = null;
         let error = null;
         let fromAuthoritativeApi = false;
+        let serverCutoffMs = Date.now() - 52 * 60 * 60 * 1000;
         try {
-          const reqLimit = this.portalType === 'owner' ? 500 : 100;
+          const reqLimit = syncMode === 'history' ? 500 : 100;
+          const clientSinceVersion = syncMode === 'history'
+            ? (this._lastHistoryOrdersSyncVersion || 0)
+            : (this._lastOrdersSyncVersion || 0);
           const actionRes = await this._orderAction('sync_orders', {
             limit: reqLimit,
-            sinceVersion: this._lastOrdersSyncVersion || 0
+            mode: syncMode,
+            sinceVersion: clientSinceVersion
           });
-          if (actionRes && actionRes.unchanged && this.getOrders().length > 0) {
+          if (actionRes && Number.isFinite(Number(actionRes.cutoffMs))) {
+            serverCutoffMs = Number(actionRes.cutoffMs);
+          }
+          if (actionRes && actionRes.unchanged && this.getOrders().length > 0 && (syncMode !== 'history' || this._hasLoadedFullOrderHistory)) {
             this._lastOrdersSyncTime = Date.now();
             return this.getOrders();
           }
           if (actionRes && Array.isArray(actionRes.orders)) {
             data = actionRes.orders;
-            if (actionRes.version) this._lastOrdersSyncVersion = actionRes.version;
+            if (actionRes.version) {
+              if (syncMode === 'history') {
+                this._lastHistoryOrdersSyncVersion = actionRes.version;
+              } else {
+                this._lastOrdersSyncVersion = actionRes.version;
+              }
+            }
+            if (syncMode === 'history') {
+              this._hasLoadedFullOrderHistory = true;
+            }
             fromAuthoritativeApi = true;
           }
         } catch {}
@@ -3425,8 +3678,15 @@ class QuickBiteDataService {
         if (!error && Array.isArray(data)) {
           this._lastOrdersSyncTime = Date.now();
           if (data.length === 0) {
-            this._lastOrdersSyncVersion = 0;
+            if (syncMode === 'history') {
+              this._lastHistoryOrdersSyncVersion = 0;
+            } else {
+              this._lastOrdersSyncVersion = 0;
+            }
             this.isSupabaseConnected = true;
+            if (syncMode === 'recent' && this._hasLoadedFullOrderHistory) {
+              return this.getOrders();
+            }
             const localList = this.getOrders();
             const pendingOrders = localList.filter(o => o && o.pendingRemoteSync && (Date.now() - (Number(o.createdAt) || 0)) < 24 * 60 * 60 * 1000);
             if (pendingOrders.length !== localList.length) {
@@ -3517,8 +3777,8 @@ class QuickBiteDataService {
             const mergedOrder = {
               ...(local || {}),
               id: remote.id || local?.id,
-              createdAt: parseTimestampMs(remote.created_at) || local?.createdAt || Date.now(),
-              updatedAt: parseTimestampMs(remote.updated_at) || local?.updatedAt || parseTimestampMs(remote.created_at) || Date.now(),
+              createdAt: remote.created_at ? parseTimestampMs(remote.created_at) : (local?.createdAt || Date.now()),
+              updatedAt: remote.updated_at ? parseTimestampMs(remote.updated_at) : (local?.updatedAt || (remote.created_at ? parseTimestampMs(remote.created_at) : Date.now())),
               userId: remote.user_id || local?.userId || null,
               customerName: remote.customer_name || local?.customerName || 'Online Guest',
               customerEmail: remote.customer_email || local?.customerEmail || '',
@@ -3637,10 +3897,14 @@ class QuickBiteDataService {
             if (!o || !o.id) return false;
             const cId = normalizeId(o.id);
             if (remoteCleanIds.has(cId)) return true;
-            // Safely preserve Owner historical completed orders up to 30 days
-            if (this.portalType === 'owner' && ['delivered', 'cancelled', 'undelivered'].includes(o.status)) {
-              const orderAge = Date.now() - (Number(o.createdAt) || 0);
-              if (orderAge < 30 * 24 * 60 * 60 * 1000) return true;
+            // When historical orders were explicitly loaded on demand, preserve older completed orders
+            // across subsequent 2-day live polls so Reports/Analytics stay intact
+            if (syncMode === 'recent' && this._hasLoadedFullOrderHistory && ['delivered', 'cancelled', 'undelivered'].includes(o.status)) {
+              const orderCreatedMs = Number(o.createdAt) || 0;
+              if (orderCreatedMs > 0 && orderCreatedMs < serverCutoffMs) {
+                const maxHistoryRetentionMs = (this.portalType === 'owner' ? 365 : 30) * 24 * 60 * 60 * 1000;
+                if ((Date.now() - orderCreatedMs) < maxHistoryRetentionMs) return true;
+              }
             }
             // Safely preserve any active in-flight orders (< 24 hours)
             // Exception: In Delivery portal, filterOrdersForRider() on the server intentionally omits orders
@@ -3661,6 +3925,57 @@ class QuickBiteDataService {
               if (isUnsettledCod) {
                 const codAge = Date.now() - (Number(o.createdAt) || 0);
                 if (codAge < 48 * 60 * 60 * 1000) return true;
+              }
+            }
+            // Never auto-prune older delivered/undelivered orders that still owe a rider payout or COD settlement
+            // when a 2-day live ('recent') poll omits orders older than 52h.
+            if (syncMode === 'recent' && ['delivered', 'undelivered'].includes(String(o.status || '').toLowerCase()) &&
+                (this.portalType === 'owner' || this.portalType === 'delivery' || this.portalType === 'admin')) {
+              const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+              const oName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
+              const activeRiderPin = this.portalType === 'delivery' ? String(this.getActiveRider()?.pin || '').trim() : '';
+              const isOwnedByActiveRider = !activeRiderPin || !oPin || oPin === activeRiderPin;
+              if (isOwnedByActiveRider && (oPin || oName)) {
+                const ridersList = this.getRiders() || [];
+                const riderObj = ridersList.find(r => {
+                  if (!r) return false;
+                  const rPin = String(r.pin || '').trim();
+                  const rName = String(r.name || '').trim().toLowerCase();
+                  if (oPin && rPin) return oPin === rPin;
+                  return !oPin && oName && rName && oName === rName;
+                });
+                const parseOrderTsSafe = (val) => {
+                  if (!val && val !== 0) return 0;
+                  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+                  const str = String(val).trim();
+                  if (!str) return 0;
+                  if (/^-?\d+(\.\d+)?$/.test(str)) {
+                    const n = Number(str);
+                    return Number.isFinite(n) ? n : 0;
+                  }
+                  const parsed = Date.parse(str);
+                  return Number.isNaN(parsed) ? (Number(str) || 0) : parsed;
+                };
+                const orderTs = parseOrderTsSafe(
+                  o.deliveredAt || o.delivered_at || o.undeliveredAt || o.undelivered_at ||
+                  o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at
+                );
+                if (orderTs > 0 && (Date.now() - orderTs) < 180 * 24 * 60 * 60 * 1000) {
+                  if (!riderObj) {
+                    if (ridersList.length === 0) return true;
+                  } else {
+                    const payTs = parseOrderTsSafe(riderObj.payoutPaidAt ?? riderObj.payout_paid_at);
+                    if (!payTs || orderTs > payTs) return true;
+                    if (String(o.status || '').toLowerCase() === 'delivered') {
+                      const isCodOrder = !o.isPaidOnline && !o.is_paid_online && !o.doorstepUpi && !o.doorstep_upi &&
+                        /cash|cod/i.test(String(o.paymentMethod || o.payment_method || 'cod'));
+                      if (isCodOrder && !o.cashSettled && !o.cash_settled) {
+                        const cashTs = parseOrderTsSafe(riderObj.cashSettledAt ?? riderObj.cash_settled_at ?? riderObj.cashTakenAt);
+                        if (!cashTs || orderTs > cashTs) return true;
+                      }
+                    }
+                  }
+                }
               }
             }
             // Safely preserve pending offline orders queued for cloud synchronization
@@ -3703,9 +4018,16 @@ class QuickBiteDataService {
       } catch (e) {
         // Tables may not be created yet
       }
+      return this.getOrders();
     })().finally(() => {
       this._isSyncingOrders = null;
-      if (this._pendingOrdersResync) {
+      this._isSyncingOrderMode = null;
+      if (this._pendingHistoryResync) {
+        if (!this._pendingHistoryResyncPromise) {
+          this._pendingHistoryResync = false;
+          this.syncOrdersFromSupabase(true, { mode: 'history' });
+        }
+      } else if (this._pendingOrdersResync) {
         this._pendingOrdersResync = false;
         this.syncOrdersFromSupabase(true);
       }
@@ -3739,12 +4061,24 @@ class QuickBiteDataService {
       const channel = supabase
         .channel(channelName)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'categories' }, () => {
+          if (Date.now() < (this._muteCategoriesRealtimeUntil || 0)) return;
           if (_categoriesDebounceTimer) clearTimeout(_categoriesDebounceTimer);
-          _categoriesDebounceTimer = setTimeout(() => this.syncCategoriesFromSupabase(true), 500);
+          _categoriesDebounceTimer = setTimeout(() => {
+            this._publicMenuBundleCache = null;
+            this._publicMenuBundleCachedAt = 0;
+            this._forceFreshPublicMenuOnce = true;
+            this.syncCategoriesFromSupabase(true);
+          }, 500);
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'dishes' }, () => {
+          if (Date.now() < (this._muteDishesRealtimeUntil || 0)) return;
           if (_dishesDebounceTimer) clearTimeout(_dishesDebounceTimer);
-          _dishesDebounceTimer = setTimeout(() => this.syncDishesFromSupabase(true), 500);
+          _dishesDebounceTimer = setTimeout(() => {
+            this._publicMenuBundleCache = null;
+            this._publicMenuBundleCachedAt = 0;
+            this._forceFreshPublicMenuOnce = true;
+            this.syncDishesFromSupabase(true);
+          }, 500);
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, (payload) => {
           if (payload && (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
@@ -4179,6 +4513,11 @@ class QuickBiteDataService {
             } catch {}
             this.notifyChange('payout_config_updated', payload.payoutConfig);
             this.notifyChange('km_rate_updated', { rate: payload.kmPayoutRate || payload.payoutConfig?.flatLinear?.ratePerKm });
+          }
+        })
+        .on('broadcast', { event: 'cod_blocks_updated' }, () => {
+          if ((this.portalType === 'admin' || this.portalType === 'owner') && this.isStaffAuthorized()) {
+            this.syncCodBlocksFromSupabase(true).catch(() => {});
           }
         })
         .subscribe((status) => {
@@ -4769,6 +5108,9 @@ class QuickBiteDataService {
             if (!isOpen && !hasActiveOrders && this.portalType !== 'owner') {
               if (this.portalType === 'admin') {
                 await this.syncSettingsFromSupabase().catch(() => {});
+              } else if (this.portalType === 'delivery' && (Date.now() - (this._lastClosedDeliverySettingsAt || 0) >= 300000)) {
+                this._lastClosedDeliverySettingsAt = Date.now();
+                await this.syncSettingsFromSupabase().catch(() => {});
               }
               return;
             }
@@ -4799,6 +5141,12 @@ class QuickBiteDataService {
                 await this.syncPendingRiderDutyStatus().catch(() => {});
               }
               await this.syncRidersFromSupabase().catch(() => {});
+              if (!this._hasLoadedFullOrderHistory && (
+                (this.portalType === 'owner' && this.needsRiderSettlementHistory(this.getRiders())) ||
+                (this.portalType === 'delivery' && this.needsRiderSettlementHistory(this.getActiveRider()))
+              )) {
+                await this.loadOrderHistory(true).catch(() => {});
+              }
             }
           }
         } else {
@@ -4844,8 +5192,14 @@ class QuickBiteDataService {
         if (now - (this._lastSettingsSyncTime || 0) > 15000) {
           this.syncSettingsFromSupabase(true);
         }
-        if (now - (this._lastDishesSyncTime || 0) > 20000) {
+        if (now - (this._lastCategoriesSyncTime || 0) > 300000) {
+          this.syncCategoriesFromSupabase(true);
+        }
+        if (now - (this._lastDishesSyncTime || 0) > 300000) {
           this.syncDishesFromSupabase(true);
+        }
+        if (now - (this._lastCornersFetchAt || 0) > 180000) {
+          this.fetchPublicCorners(true);
         }
 
         // If store is closed and no active orders exist, avoid polling orders on tab focus
@@ -5310,6 +5664,8 @@ class QuickBiteDataService {
         localStorage.setItem('quickbite_addresses_sync', JSON.stringify(payloadWithNonce));
       } else if (type === 'categories') {
         localStorage.setItem('quickbite_categories_sync', String(Date.now()));
+      } else if (type === 'corners') {
+        localStorage.setItem('quickbite_corners_sync', String(Date.now()));
       }
     } catch {}
   }
@@ -5635,6 +5991,11 @@ class QuickBiteDataService {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || `Failed to execute ${action}`);
     }
+    if (['save_dish', 'add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'delete_dish', 'reorder_dishes', 'save_category', 'add_category', 'update_category', 'delete_category', 'reorder_categories', 'save_category_images', 'corner_toggle_stock', 'save_corner_item_cuts', 'delete_corner', 'reset_defaults', 'reset_business_data'].includes(action)) {
+      this._publicMenuBundleCache = null;
+      this._publicMenuBundleCachedAt = 0;
+      this._forceFreshPublicMenuOnce = true;
+    }
     return await res.json();
   }
 
@@ -5719,7 +6080,7 @@ class QuickBiteDataService {
           window.dispatchEvent(new CustomEvent('quickbite:auth-expired', { detail: { role: targetRole, action } }));
         }
         const err = await res.json().catch(() => ({}));
-        const httpErr = new Error(err.error || `Failed to execute ${action}`);
+        const httpErr = new Error(err.message || err.error || `Failed to execute ${action}`);
         httpErr.status = res.status;
         httpErr.data = err;
         throw httpErr;
@@ -5747,13 +6108,11 @@ class QuickBiteDataService {
         let raw = null;
         if (typeof window !== 'undefined' && typeof fetch === 'function') {
           try {
-            const url = `/api/admin-store?action=get_settings&force=true&_t=${Date.now()}`;
+            const url = `/api/admin-store?action=get_settings${force === 'fresh' ? '&fresh=1' : ''}`;
             const fetchOpts = {
               method: 'GET',
               headers: {
-                'Accept': 'application/json',
-                'Cache-Control': 'no-cache',
-                'Pragma': 'no-cache'
+                'Accept': 'application/json'
               },
               cache: 'no-store'
             };
@@ -6326,6 +6685,52 @@ class QuickBiteDataService {
     return list[idx];
   }
 
+  async reorderCategories(orderedCategoryIds) {
+    const prevCategories = this.getCategories().map(c => ({ ...c }));
+    const nextList = applySubsetSlotOrder(prevCategories, orderedCategoryIds);
+    const prevOrderById = new Map(prevCategories.map(c => [String(c.id), normalizeSortOrder(c.sortOrder ?? c.sort_order)]));
+    const changedItems = nextList
+      .filter(c => c && c.id && prevOrderById.get(String(c.id)) !== c.sortOrder)
+      .map(c => ({ id: c.id, sort_order: c.sortOrder }));
+
+    if (changedItems.length === 0) {
+      return prevCategories;
+    }
+
+    this._muteCategoriesRealtimeUntil = Date.now() + 3000;
+    this.saveCategories(nextList);
+
+    try {
+      if (this.isStaffAuthorized() && typeof window !== 'undefined') {
+        await this._adminStoreAction('reorder_categories', { items: changedItems });
+      } else if (supabase) {
+        for (const item of changedItems) {
+          const { error } = await supabase.from('categories').update({ sort_order: item.sort_order }).eq('id', item.id);
+          if (error) console.warn('[DataService] Direct supabase reorderCategories error:', error.message);
+        }
+      }
+      this._lastCategoriesSyncTime = Date.now();
+    } catch (err) {
+      console.warn('[DataService] reorderCategories server error:', err?.message || err);
+      if (this.isStaffAuthorized()) {
+        this.saveCategories(prevCategories);
+        throw err;
+      }
+    } finally {
+      this._muteCategoriesRealtimeUntil = Date.now() + 1200;
+    }
+    return nextList;
+  }
+
+  async placeCategoryAtPosition(categoryId, targetPos, baseOrderedIds = null) {
+    const currentList = this.getCategories();
+    const ids = (Array.isArray(baseOrderedIds) && baseOrderedIds.length > 0)
+      ? baseOrderedIds
+      : currentList.map(c => c.id);
+    const nextIds = moveIdInOrderedList(ids, categoryId, targetPos);
+    return this.reorderCategories(nextIds);
+  }
+
   deleteCategory(id) {
     const list = this.getCategories();
     const cat = list.find(c => c.id === id || c.slug === id);
@@ -6712,6 +7117,7 @@ class QuickBiteDataService {
           const { error } = await supabase.from('dishes').insert([dishPayload]);
           if (error) console.warn('[DataService] Direct supabase addDish error:', error.message);
         }
+        this._syncDishCornerPricingCache(newDish);
       } catch (err) {
         console.warn('[DataService] addDish server error:', err?.message || err);
         if (this.isStaffAuthorized()) {
@@ -6814,6 +7220,7 @@ class QuickBiteDataService {
             const { error } = await supabase.from('dishes').update(updatePayload).eq('id', id);
             if (error) console.warn('[DataService] Direct supabase updateDish error:', error.message);
           }
+          this._syncDishCornerPricingCache(list[idx]);
         } catch (err) {
           console.warn('[DataService] updateDish server error:', err?.message || err);
           if (this.isStaffAuthorized()) {
@@ -6831,6 +7238,52 @@ class QuickBiteDataService {
       return result;
     }
     return null;
+  }
+
+  async reorderDishes(reorderedSubsetIds) {
+    const prevDishes = this.getDishes().map(d => ({ ...d }));
+    const nextList = applySubsetSlotOrder(prevDishes, reorderedSubsetIds);
+    const prevOrderById = new Map(prevDishes.map(d => [String(d.id), normalizeSortOrder(d.sortOrder ?? d.sort_order)]));
+    const changedItems = nextList
+      .filter(d => d && d.id && prevOrderById.get(String(d.id)) !== d.sortOrder)
+      .map(d => ({ id: d.id, sort_order: d.sortOrder }));
+
+    if (changedItems.length === 0) {
+      return prevDishes;
+    }
+
+    this._muteDishesRealtimeUntil = Date.now() + 3000;
+    this.saveDishes(nextList);
+
+    try {
+      if (this.isStaffAuthorized() && typeof window !== 'undefined') {
+        await this._adminStoreAction('reorder_dishes', { items: changedItems });
+      } else if (supabase) {
+        for (const item of changedItems) {
+          const { error } = await supabase.from('dishes').update({ sort_order: item.sort_order }).eq('id', item.id);
+          if (error) console.warn('[DataService] Direct supabase reorderDishes error:', error.message);
+        }
+      }
+      this._lastDishesSyncTime = Date.now();
+    } catch (err) {
+      console.warn('[DataService] reorderDishes server error:', err?.message || err);
+      if (this.isStaffAuthorized()) {
+        this.saveDishes(prevDishes);
+        throw err;
+      }
+    } finally {
+      this._muteDishesRealtimeUntil = Date.now() + 1200;
+    }
+    return nextList;
+  }
+
+  async placeDishAtPosition(dishId, targetPos, scopeIds = null) {
+    const currentDishes = this.getDishes();
+    const ids = (Array.isArray(scopeIds) && scopeIds.length > 0)
+      ? scopeIds
+      : currentDishes.map(d => d.id);
+    const nextIds = moveIdInOrderedList(ids, dishId, targetPos);
+    return this.reorderDishes(nextIds);
   }
 
   toggleDishStock(id, stockMode = null) {
@@ -6928,6 +7381,7 @@ class QuickBiteDataService {
           const { error } = await supabase.from('dishes').delete().eq('id', id);
           if (error) console.warn('[DataService] Direct supabase deleteDish error:', error.message);
         }
+        this._syncDishCornerPricingCache({ id, cornerId: null }, true);
       } catch (err) {
         console.warn('[DataService] deleteDish server error:', err?.message || err);
         if (this.isStaffAuthorized() && dish) {
@@ -7296,10 +7750,20 @@ class QuickBiteDataService {
       const corner = cornerId ? cornersMap.get(cornerId) : null;
       const cornerType = corner ? corner.cornerType : (item.cornerType || (cornerId ? 'outside' : null));
       const cornerPrice = cornerType === 'outside'
-        ? (dish?.cornerPrice !== undefined ? Number(dish.cornerPrice) : (item.cornerPrice !== undefined ? Number(item.cornerPrice) : cleanPrice))
+        ? (dish?.cornerPrice !== undefined
+          ? Number(dish.cornerPrice)
+          : (() => {
+              const pr = this.getCornerPricing().find(p => String(p?.dish_id || p?.dishId || '') === String(dish?.id || item.id || ''));
+              return pr ? Number(pr.corner_price ?? pr.cornerPrice ?? cleanPrice) : (item.cornerPrice !== undefined ? Number(item.cornerPrice) : cleanPrice);
+            })())
         : null;
       const ownerMarkup = cornerType === 'outside'
-        ? (dish?.ownerMarkup !== undefined ? Number(dish.ownerMarkup) : (item.ownerMarkup !== undefined ? Number(item.ownerMarkup) : 0))
+        ? (dish?.ownerMarkup !== undefined
+          ? Number(dish.ownerMarkup)
+          : (() => {
+              const pr = this.getCornerPricing().find(p => String(p?.dish_id || p?.dishId || '') === String(dish?.id || item.id || ''));
+              return pr ? Number(pr.owner_markup ?? pr.ownerMarkup ?? 0) : (item.ownerMarkup !== undefined ? Number(item.ownerMarkup) : 0);
+            })())
         : 0;
       return {
         id: item.id || dish?.id,
@@ -7515,7 +7979,12 @@ class QuickBiteDataService {
             localStorage.removeItem('quickbite_latest_incoming_order');
           }
         } catch {}
-        return { success: false, error };
+        return {
+          success: false,
+          error,
+          code: actionErr?.data?.code || actionRes?.code || null,
+          codBlocked: Boolean(actionErr?.data?.codBlocked || actionRes?.codBlocked)
+        };
       }
     } catch (err) {
       console.warn('[Supabase] addOrder exception:', err);
@@ -7544,7 +8013,12 @@ class QuickBiteDataService {
           localStorage.removeItem('quickbite_latest_incoming_order');
         }
       } catch {}
-      return { success: false, error: err };
+      return {
+        success: false,
+        error: err,
+        code: err?.data?.code || null,
+        codBlocked: Boolean(err?.data?.codBlocked)
+      };
     }
 
     return {
@@ -8317,6 +8791,9 @@ class QuickBiteDataService {
       // Minimum order value setting (0 = no minimum order limit)
       parsed.minOrderValue = Math.max(0, Number(parsed.minOrderValue !== undefined ? parsed.minOrderValue : (parsed.minOrder ?? 0)));
       parsed.minOrder = parsed.minOrderValue;
+      const normalizedPrep = getKitchenPrepTimeRange(parsed);
+      parsed.kitchenPrepMinMins = normalizedPrep.minMins;
+      parsed.kitchenPrepMaxMins = normalizedPrep.maxMins;
 
       // Auto-expire rush pause if timer elapsed
       if (parsed.isRushPaused && parsed.pauseUntil && Date.now() >= parsed.pauseUntil) {
@@ -8343,13 +8820,16 @@ class QuickBiteDataService {
       this.mainCornerImageCache = '/savera-logo.png';
     }
     const phone = mergedInput.restaurantPhone || mergedInput.helpline || DEFAULT_SETTINGS.restaurantPhone;
+    const normalizedPrep = getKitchenPrepTimeRange(mergedInput);
     // Preserve fixed backend coordinates
     const toSave = {
       ...mergedInput,
       restaurantLat: RESTAURANT_COORDINATES.lat,
       restaurantLng: RESTAURANT_COORDINATES.lng,
       restaurantPhone: phone,
-      helpline: phone
+      helpline: phone,
+      kitchenPrepMinMins: normalizedPrep.minMins,
+      kitchenPrepMaxMins: normalizedPrep.maxMins
     };
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toSave));
     if (typeof this.refreshDishesEffectiveStock === 'function') {
@@ -9329,7 +9809,7 @@ class QuickBiteDataService {
   }
 
   async syncRidersFromSupabase(force = false) {
-    if (!force && this._lastRidersSyncTime && (Date.now() - this._lastRidersSyncTime < 25000) && this.getRiders().length > 0) {
+    if (!force && this._lastRidersSyncTime && (Date.now() - this._lastRidersSyncTime < 60000) && this.getRiders().length > 0) {
       return this.getRiders();
     }
     try {
@@ -10457,31 +10937,56 @@ class QuickBiteDataService {
     return { success: true, order, rider, serverPromise };
   }
 
+  _parseSettlementTs(val) {
+    if (!val && val !== 0) return 0;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+    const str = String(val).trim();
+    if (!str) return 0;
+    if (/^-?\d+(\.\d+)?$/.test(str)) {
+      const n = Number(str);
+      return Number.isFinite(n) ? n : 0;
+    }
+    const parsed = Date.parse(str);
+    return Number.isNaN(parsed) ? (Number(str) || 0) : parsed;
+  }
+
+  needsRiderSettlementHistory(ridersOrPin = null, lookbackMs = 46 * 60 * 60 * 1000) {
+    if (this._hasLoadedFullOrderHistory) return false;
+    const targetList = Array.isArray(ridersOrPin)
+      ? ridersOrPin
+      : (ridersOrPin && typeof ridersOrPin === 'object'
+          ? [ridersOrPin]
+          : (typeof ridersOrPin === 'string' && ridersOrPin.trim()
+              ? [this.getRiderByPin(ridersOrPin)].filter(Boolean)
+              : (this.getRiders() || [])));
+    if (!Array.isArray(targetList) || targetList.length === 0) return false;
+    const cutoff = Date.now() - Math.max(0, Number(lookbackMs) || (46 * 60 * 60 * 1000));
+    return targetList.some((r) => {
+      if (!r || String(r.status || '').toLowerCase() === 'inactive') return false;
+      const cashTs = this._parseSettlementTs(r.cashSettledAt ?? r.cash_settled_at ?? r.cashTakenAt);
+      const payTs = this._parseSettlementTs(r.payoutPaidAt ?? r.payout_paid_at);
+      return !cashTs || cashTs < cutoff || !payTs || payTs < cutoff;
+    });
+  }
+
   getRiderCashSummary(riderPin) {
     const cleanPin = String(riderPin || '').trim();
     const rider = this.getRiderByPin(cleanPin);
     if (!rider) return { cashInHand: 0, deliveredCount: 0, orders: [], codOrders: [] };
 
-    const parseTs = (val) => {
-      if (!val) return 0;
-      if (typeof val === 'number') return val;
-      const parsed = Date.parse(val);
-      return isNaN(parsed) ? (Number(val) || 0) : parsed;
-    };
-
     const orders = this.getOrders();
-    const settledAt = parseTs(rider.cashSettledAt);
+    const settledAt = this._parseSettlementTs(rider.cashSettledAt ?? rider.cash_settled_at ?? rider.cashTakenAt);
 
     const riderPinStr = String(rider.pin || '').trim();
     const riderNameStr = String(rider.name || '').trim().toLowerCase();
     const riderDelivered = (orders || []).filter(o => {
       if (!o || String(o.status || '').toLowerCase() !== 'delivered') return false;
-      const oPin = String(o.assignedRiderPin || '').trim();
-      const oName = String(o.assignedRiderName || '').trim().toLowerCase();
+      const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      const oName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
       const matchesPin = oPin && oPin === riderPinStr;
       const matchesName = !oPin && oName && riderNameStr && oName === riderNameStr;
       if (!matchesPin && !matchesName) return false;
-      const deliveredTime = parseTs(o.deliveredAt || o.updatedAt || o.claimedAt || o.createdAt);
+      const deliveredTime = this._parseSettlementTs(o.deliveredAt || o.delivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at);
       return deliveredTime > settledAt;
     });
 
@@ -10907,14 +11412,8 @@ class QuickBiteDataService {
       const amount = Math.max(Number(riders[idx].cashHandoverAmount || 0), Number(summary.cashInHand || 0));
 
       // Guard against device clock drift: ensure settledTime is strictly >= all delivered order timestamps
-      const parseTs = (val) => {
-        if (!val) return 0;
-        if (typeof val === 'number') return val;
-        const p = Date.parse(val);
-        return isNaN(p) ? (Number(val) || 0) : p;
-      };
       const maxDeliveredTs = (summary.codOrders || []).reduce((max, o) => {
-        const ts = parseTs(o.deliveredAt || o.updatedAt || o.claimedAt || o.createdAt);
+        const ts = this._parseSettlementTs(o.deliveredAt || o.delivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at);
         return Math.max(max, ts);
       }, 0);
       const settledTime = Math.max(Date.now(), maxDeliveredTs + 1000);
@@ -11303,14 +11802,7 @@ class QuickBiteDataService {
       };
     }
 
-    const parseTs = (val) => {
-      if (!val) return 0;
-      if (typeof val === 'number') return val;
-      const parsed = Date.parse(val);
-      return isNaN(parsed) ? (Number(val) || 0) : parsed;
-    };
-
-    const getOrderTs = (o) => parseTs(o?.deliveredAt || o?.undeliveredAt || o?.updatedAt || o?.claimedAt || o?.createdAt);
+    const getOrderTs = (o) => this._parseSettlementTs(o?.deliveredAt || o?.delivered_at || o?.undeliveredAt || o?.undelivered_at || o?.updatedAt || o?.updated_at || o?.claimedAt || o?.claimed_at || o?.createdAt || o?.created_at);
 
     const orders = this.getOrders();
     const riderPinStr = String(rider.pin || '').trim();
@@ -11319,15 +11811,15 @@ class QuickBiteDataService {
       if (!o) return false;
       const st = String(o.status || '').toLowerCase();
       if (st !== 'delivered' && st !== 'undelivered') return false;
-      const oPin = String(o.assignedRiderPin || '').trim();
-      const oName = String(o.assignedRiderName || '').trim().toLowerCase();
+      const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      const oName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
       const matchesPin = oPin && oPin === riderPinStr;
       const matchesName = !oPin && oName && riderNameStr && oName === riderNameStr;
       return matchesPin || matchesName;
     });
 
     const shiftStartMs = getShiftStartTimeMs();
-    const paidTs = parseTs(rider.payoutPaidAt);
+    const paidTs = this._parseSettlementTs(rider.payoutPaidAt ?? rider.payout_paid_at);
     const paidDate = paidTs ? new Date(paidTs) : null;
     const isPaidToday = Boolean(paidTs && paidTs >= shiftStartMs);
     const paidTime = (paidDate && !isNaN(paidDate.getTime())) ? paidDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
@@ -11478,26 +11970,20 @@ class QuickBiteDataService {
     const riders = this.getRiders();
     const idx = riders.findIndex(r => String(r.pin || '').trim() === cleanPin);
     if (idx >= 0) {
-      const parseTs = (val) => {
-        if (!val) return 0;
-        if (typeof val === 'number') return val;
-        const p = Date.parse(val);
-        return isNaN(p) ? (Number(val) || 0) : p;
-      };
       const riderOrders = (this.getOrders() || []).filter(o => {
         if (!o) return false;
         const st = String(o.status || '').toLowerCase();
         if (st !== 'delivered' && st !== 'undelivered') return false;
-        return String(o.assignedRiderPin || '').trim() === cleanPin;
+        return String(o.assignedRiderPin || o.assigned_rider_pin || '').trim() === cleanPin;
       });
       const maxOrderTs = riderOrders.reduce((max, o) => {
-        const ts = parseTs(o.deliveredAt || o.undeliveredAt || o.updatedAt || o.claimedAt || o.createdAt);
+        const ts = this._parseSettlementTs(o.deliveredAt || o.delivered_at || o.undeliveredAt || o.undelivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at);
         return Math.max(max, ts);
       }, 0);
       // Guard against device clock drift so paidTime strictly covers all completed orders being settled
       const paidTime = Math.max(Date.now(), maxOrderTs + 1000);
       const shiftStartMs = typeof this.getShiftStartTimeMs === 'function' ? this.getShiftStartTimeMs() : 0;
-      const prevPaidTs = Number(riders[idx].payoutPaidAt || 0);
+      const prevPaidTs = this._parseSettlementTs(riders[idx].payoutPaidAt ?? riders[idx].payout_paid_at);
       const isSameShift = Boolean(shiftStartMs && prevPaidTs >= shiftStartMs);
       const prevAmount = isSameShift ? Number(riders[idx].payoutAmountPaid || 0) : 0;
       const settledAmount = (amount !== undefined && amount !== null && amount !== '' && !isNaN(Number(amount)))
@@ -11824,6 +12310,9 @@ class QuickBiteDataService {
       if (data && typeof data.mainCornerImage === 'string' && data.mainCornerImage.trim()) {
         this.mainCornerImageCache = sanitizeCornerImageUrl(data.mainCornerImage, '/savera-logo.png');
         try {
+          if (this.settingsCache && typeof this.settingsCache === 'object') {
+            this.settingsCache.mainCornerImage = this.mainCornerImageCache;
+          }
           const cur = this.getSettings();
           if (cur && cur.mainCornerImage !== this.mainCornerImageCache) {
             cur.mainCornerImage = this.mainCornerImageCache;
@@ -11864,6 +12353,35 @@ class QuickBiteDataService {
     return clean;
   }
 
+  _syncDishCornerPricingCache(dishObj, forceDelete = false) {
+    if (!dishObj || !dishObj.id) return;
+    const pricing = [...this.getCornerPricing()];
+    const cid = dishObj.cornerId ? String(dishObj.cornerId).trim().toLowerCase() : null;
+    const corner = cid ? this.getCornerById(cid) : null;
+    const isOutside = !forceDelete && Boolean(cid && (!corner || corner.cornerType === 'outside') && (dishObj.cornerPrice !== undefined || dishObj.ownerMarkup !== undefined));
+    const idx = pricing.findIndex(p => String(p?.dish_id || p?.dishId || '') === String(dishObj.id));
+
+    if (!isOutside) {
+      if (idx !== -1) {
+        pricing.splice(idx, 1);
+        this.saveCornerPricingCache(pricing);
+      }
+      return;
+    }
+
+    const cornerPrice = Math.max(0, Math.round(Number(dishObj.cornerPrice ?? dishObj.price ?? 0) || 0));
+    const ownerMarkup = Math.max(0, Math.round(Number(dishObj.ownerMarkup ?? 0) || 0));
+    const row = {
+      dish_id: String(dishObj.id),
+      corner_id: cid,
+      corner_price: cornerPrice,
+      owner_markup: ownerMarkup
+    };
+    if (idx !== -1) pricing[idx] = row;
+    else pricing.push(row);
+    this.saveCornerPricingCache(pricing);
+  }
+
   async listCorners() {
     const res = await this._adminStoreAction('list_corners');
     if (res && Array.isArray(res.corners)) {
@@ -11887,6 +12405,20 @@ class QuickBiteDataService {
       list.push(norm);
       this._lastCornersFetchAt = Date.now();
       this.saveCornersCache(list);
+      try {
+        const curSettings = this.getSettings();
+        const nextMap = (curSettings.cornerPrepTimes && typeof curSettings.cornerPrepTimes === 'object')
+          ? { ...curSettings.cornerPrepTimes }
+          : {};
+        if (norm.prepMinMins !== null && norm.prepMinMins !== undefined) {
+          nextMap[norm.id] = { minMins: norm.prepMinMins, maxMins: norm.prepMaxMins ?? norm.prepMinMins };
+        } else {
+          delete nextMap[norm.id];
+        }
+        curSettings.cornerPrepTimes = nextMap;
+        this.settingsCache = curSettings;
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(curSettings));
+      } catch {}
     }
     return res;
   }
@@ -11897,6 +12429,16 @@ class QuickBiteDataService {
     const nextCorners = this.getCorners().filter(c => c.id !== cleanCid);
     this._lastCornersFetchAt = Date.now();
     this.saveCornersCache(nextCorners);
+    try {
+      const curSettings = this.getSettings();
+      if (curSettings.cornerPrepTimes && typeof curSettings.cornerPrepTimes === 'object' && cleanCid in curSettings.cornerPrepTimes) {
+        const nextMap = { ...curSettings.cornerPrepTimes };
+        delete nextMap[cleanCid];
+        curSettings.cornerPrepTimes = nextMap;
+        this.settingsCache = curSettings;
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(curSettings));
+      }
+    } catch {}
     const cats = this.getCategories();
     let catsChanged = false;
     cats.forEach(c => {
@@ -12023,7 +12565,7 @@ class QuickBiteDataService {
     try {
       localStorage.setItem(STORAGE_KEYS.CORNERS, JSON.stringify(normalized));
     } catch {}
-    this.notifyChange('corners', normalized);
+    this.notifyChange('corners', { corners: normalized });
     return normalized;
   }
 
@@ -12045,22 +12587,46 @@ class QuickBiteDataService {
     const dishes = this.getDishes();
     const settings = this.getSettings();
     const cornersMap = this.getCornersMap();
+    const pricingList = this.getCornerPricing();
+    const pricingMap = new Map();
+    for (const pr of (Array.isArray(pricingList) ? pricingList : [])) {
+      const pDishId = String(pr?.dish_id || pr?.dishId || '').trim();
+      if (pDishId) pricingMap.set(pDishId, pr);
+    }
 
     const verifiedItems = (Array.isArray(items) ? items : []).map(item => {
       const dish = dishes.find(d => d.id === item.id || d.name === item.name);
-      const price = dish ? Math.max(1, Number(dish.price) || 0) : Math.max(1, Number(item.price) || 0);
-      const quantity = Math.max(1, Math.min(50, Math.floor(Number(item.quantity ?? item.qty) || 1)));
       const rawCid = dish?.cornerId ?? dish?.corner_id ?? item.cornerId ?? item.corner_id ?? null;
       const cornerId = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
       const corner = cornerId ? cornersMap.get(cornerId) : null;
       const cornerType = corner ? corner.cornerType : (item.cornerType || (cornerId ? 'outside' : null));
+      const quantity = Math.max(1, Math.min(50, Math.floor(Number(item.quantity ?? item.qty) || 1)));
+      let price = dish ? Math.max(1, Number(dish.price) || 0) : Math.max(1, Number(item.price) || 0);
+      let cornerPrice = null;
+      let ownerMarkup = 0;
+      if (cornerType === 'outside') {
+        const pRow = pricingMap.get(String(dish?.id || item.id || ''));
+        if (pRow) {
+          cornerPrice = Math.max(0, Number(pRow.corner_price ?? pRow.cornerPrice ?? 0));
+          ownerMarkup = Math.max(0, Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0));
+          price = Math.max(1, cornerPrice + ownerMarkup);
+        } else if (dish?.cornerPrice !== undefined || dish?.corner_price !== undefined || item.cornerPrice !== undefined) {
+          cornerPrice = Math.max(0, Number(dish?.cornerPrice ?? dish?.corner_price ?? item.cornerPrice ?? price));
+          ownerMarkup = Math.max(0, Number(dish?.ownerMarkup ?? dish?.owner_markup ?? item.ownerMarkup ?? 0));
+          price = Math.max(1, cornerPrice + ownerMarkup);
+        } else {
+          cornerPrice = price;
+          ownerMarkup = 0;
+        }
+      }
       return {
         id: item.id || dish?.id,
         name: item.name || dish?.name || 'Item',
         price,
         quantity,
         total: price * quantity,
-        ...(cornerId ? { cornerId, cornerName: corner?.name || cornerId, cornerType } : {})
+        ...(cornerId ? { cornerId, cornerName: corner?.name || cornerId, cornerType } : {}),
+        ...(cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {})
       };
     });
 
@@ -12079,6 +12645,252 @@ class QuickBiteDataService {
       roadDistFromAnchor: roadDist,
       customerCoords
     });
+  }
+
+  _normalizeCodPhone(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    return digits.length >= 10 ? digits.slice(-10) : '';
+  }
+
+  getCodBlocks() {
+    if (this.portalType !== 'admin' && this.portalType !== 'owner' && !this.isStaffAuthorized()) {
+      return [];
+    }
+    if (Array.isArray(this.codBlocksCache)) {
+      return this.codBlocksCache;
+    }
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.COD_BLOCKS) : null;
+      const parsed = raw ? JSON.parse(raw) : [];
+      this.codBlocksCache = Array.isArray(parsed) ? parsed : [];
+      return this.codBlocksCache;
+    } catch {
+      return [];
+    }
+  }
+
+  saveCodBlocks(blocks, eventDetail = {}) {
+    const clean = Array.isArray(blocks) ? blocks.filter(Boolean) : [];
+    this.codBlocksCache = clean;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(STORAGE_KEYS.COD_BLOCKS, JSON.stringify(clean));
+      } catch {}
+    }
+    this.notifyChange('cod_blocks', { blocks: clean, ...eventDetail });
+    return clean;
+  }
+
+  isCustomerCodBlocked({ phone = '', userId = '' } = {}) {
+    const cleanPhone = this._normalizeCodPhone(phone);
+    const cleanUid = String(userId || '').trim();
+    if (!cleanPhone && !cleanUid) return null;
+    const list = this.getCodBlocks();
+    return list.find(b => {
+      if (!b || b.isActive === false) return false;
+      const bPhone = this._normalizeCodPhone(b.phone || b.blockKey || '');
+      const bUid = String(b.userId || '').trim();
+      if (cleanPhone && bPhone && bPhone === cleanPhone) return true;
+      if (cleanUid && bUid && bUid === cleanUid) return true;
+      if (cleanUid && b.blockKey === `uid:${cleanUid}`) return true;
+      return false;
+    }) || null;
+  }
+
+  async syncCodBlocksFromSupabase(force = false) {
+    if (this.portalType !== 'admin' && this.portalType !== 'owner') return [];
+    if (!this.isStaffAuthorized()) return this.getCodBlocks();
+    if (!force && Date.now() - this._lastCodBlocksSyncTime < 30000 && Array.isArray(this.codBlocksCache)) {
+      return this.codBlocksCache;
+    }
+    if (this._isSyncingCodBlocks) return this._isSyncingCodBlocks;
+
+    this._isSyncingCodBlocks = (async () => {
+      try {
+        const res = await this._adminStoreAction('list_cod_blocks');
+        if (res && res.success && Array.isArray(res.blocks)) {
+          this._lastCodBlocksSyncTime = Date.now();
+          return this.saveCodBlocks(res.blocks, { action: 'synced' });
+        }
+        return this.getCodBlocks();
+      } catch (err) {
+        console.warn('[DataService] syncCodBlocksFromSupabase warning:', err?.message || err);
+        return this.getCodBlocks();
+      }
+    })().finally(() => {
+      this._isSyncingCodBlocks = null;
+    });
+
+    return this._isSyncingCodBlocks;
+  }
+
+  async blockCustomerCod({ phone = '', userId = '', customerName = '', orderId = '', reason = '' } = {}) {
+    const res = await this._adminStoreAction('block_customer_cod', {
+      phone,
+      userId,
+      customerName,
+      orderId,
+      reason
+    });
+    if (res && res.success && res.block) {
+      const current = this.getCodBlocks().filter(b => b && b.blockKey !== res.block.blockKey);
+      this.saveCodBlocks([res.block, ...current], { action: 'blocked', block: res.block });
+      try {
+        this._ensureBroadcastSubscribedAndSend('cod_blocks_updated', {
+          action: 'blocked',
+          block: res.block,
+          timestamp: Date.now()
+        }).catch(() => {});
+      } catch {}
+      return { success: true, block: res.block };
+    }
+    throw new Error(res?.error || 'Could not block COD for this customer');
+  }
+
+  async unblockCustomerCod({ blockKey = '', phone = '', userId = '' } = {}) {
+    const cleanPhone = this._normalizeCodPhone(phone);
+    const cleanUid = String(userId || '').trim();
+    const res = await this._adminStoreAction('unblock_customer_cod', {
+      blockKey,
+      phone: cleanPhone || phone,
+      userId: cleanUid
+    });
+    if (res && res.success) {
+      const remaining = this.getCodBlocks().filter(b => {
+        if (!b) return false;
+        if (blockKey && b.blockKey === blockKey) return false;
+        const bPhone = this._normalizeCodPhone(b.phone || b.blockKey || '');
+        if (cleanPhone && bPhone && bPhone === cleanPhone) return false;
+        if (cleanUid && (b.userId === cleanUid || b.blockKey === `uid:${cleanUid}`)) return false;
+        return true;
+      });
+      this.saveCodBlocks(remaining, { action: 'unblocked', blockKey, phone: cleanPhone, userId: cleanUid });
+      try {
+        this._ensureBroadcastSubscribedAndSend('cod_blocks_updated', {
+          action: 'unblocked',
+          blockKey,
+          phone: cleanPhone,
+          userId: cleanUid,
+          timestamp: Date.now()
+        }).catch(() => {});
+      } catch {}
+      return { success: true, updatedCount: res.updatedCount || 0 };
+    }
+    throw new Error(res?.error || 'Could not unblock COD for this customer');
+  }
+
+  async checkCustomerCodEligibility({ phone = '', userId = '' } = {}) {
+    try {
+      const res = await this._orderAction('check_cod_eligibility', { phone, userId });
+      return {
+        success: true,
+        codBlocked: Boolean(res?.codBlocked),
+        reason: res?.reason || null
+      };
+    } catch (err) {
+      console.warn('[DataService] checkCustomerCodEligibility warning:', err?.message || err);
+      return { success: false, codBlocked: false, reason: null };
+    }
+  }
+
+  async staffReturnOrderToKitchen(orderId, {
+    reason = 'Returned to kitchen by staff on rider call',
+    blockCod = false,
+    blockCodReason = '',
+    customerPhone = '',
+    userId = '',
+    customerName = ''
+  } = {}) {
+    if (!orderId) throw new Error('Order ID is required');
+    const cleanTarget = String(orderId).trim().replace(/^#/, '');
+    const res = await this._orderAction('return_to_kitchen', {
+      orderId,
+      reason,
+      blockCod: Boolean(blockCod),
+      blockCodReason,
+      customerPhone,
+      userId,
+      customerName
+    });
+    if (!res || !res.success) {
+      throw new Error(res?.error || 'Failed to mark order as Returned to Kitchen');
+    }
+
+    const list = this.getOrders();
+    const idx = list.findIndex(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanTarget);
+    const nowTs = res.order?.delivered_at || Date.now();
+    if (idx !== -1) {
+      const ord = list[idx];
+      const prevStatus = ord.status;
+      ord.status = 'undelivered';
+      ord.stepIndex = 4;
+      ord.statusLabel = 'Undelivered (Returned to Kitchen)';
+      ord.eta = 'Returned to Kitchen';
+      ord.undeliveredAt = nowTs;
+      ord.deliveredAt = nowTs;
+      ord.returnToKitchen = true;
+      ord.cashCollected = 0;
+      ord.cash_collected = 0;
+      ord.riderWaitingAtDoorstep = false;
+      delete ord.waitingStartedAt;
+      ord.undeliveredReason = reason;
+      ord.cancellationReason = reason;
+      ord._optimisticTimestamp = Date.now();
+      this.saveOrders(list, {
+        action: 'status_updated',
+        orderId: ord.id,
+        order: ord,
+        prevStatus,
+        source: this.portalType || 'admin',
+        timestamp: Date.now()
+      });
+      try {
+        localStorage.setItem('quickbite_order_status_sync', JSON.stringify({
+          orderId: ord.id,
+          status: 'undelivered',
+          prevStatus,
+          statusLabel: ord.statusLabel,
+          stepIndex: 4,
+          eta: ord.eta,
+          order: ord,
+          source: this.portalType || 'admin',
+          timestamp: Date.now()
+        }));
+      } catch {}
+      try {
+        this._ensureBroadcastSubscribedAndSend('order_status_updated', {
+          orderId: ord.id,
+          status: 'undelivered',
+          prevStatus,
+          statusLabel: ord.statusLabel,
+          stepIndex: 4,
+          eta: ord.eta,
+          order: ord,
+          source: this.portalType || 'admin',
+          timestamp: Date.now()
+        }).catch(() => {});
+      } catch {}
+    }
+
+    if (res.codBlocked && res.codBlock) {
+      const currentBlocks = this.getCodBlocks().filter(b => b && b.blockKey !== res.codBlock.blockKey);
+      this.saveCodBlocks([res.codBlock, ...currentBlocks], { action: 'blocked', block: res.codBlock });
+      try {
+        this._ensureBroadcastSubscribedAndSend('cod_blocks_updated', {
+          action: 'blocked',
+          block: res.codBlock,
+          timestamp: Date.now()
+        }).catch(() => {});
+      } catch {}
+    }
+
+    return {
+      success: true,
+      order: res.order,
+      codBlocked: Boolean(res.codBlocked),
+      codBlock: res.codBlock || null,
+      codBlockError: res.codBlockError || null
+    };
   }
 }
 
@@ -12111,4 +12923,71 @@ export function formatDisplayOrderId(orderId, pickupCode) {
 
 dataService.formatDisplayOrderId = formatDisplayOrderId;
 dataService.getShiftStartTimeMs = getShiftStartTimeMs;
+
+export function getKitchenPrepTimeRange(settings = null) {
+  return normalizeKitchenPrepRange(settings);
+}
+
+export function computeEstimatedDeliveryEta(routeOrDistKm = null, settings = null, prepRangeOverride = null) {
+  const prep = (prepRangeOverride && typeof prepRangeOverride === 'object' && prepRangeOverride.minMins !== null && prepRangeOverride.minMins !== undefined && Number.isFinite(Number(prepRangeOverride.minMins)))
+    ? formatPrepTimeLabels(prepRangeOverride.minMins, prepRangeOverride.maxMins)
+    : getKitchenPrepTimeRange(settings);
+  let rideMinMins = 5;
+  let rideMaxMins = 8;
+
+  if (routeOrDistKm && typeof routeOrDistKm === 'object') {
+    const dur = Number(routeOrDistKm.durationMins ?? routeOrDistKm.duration_mins);
+    const distKm = Number(routeOrDistKm.distanceKm ?? routeOrDistKm.distance_km);
+    if (Number.isFinite(dur) && dur > 0) {
+      rideMinMins = Math.max(2, Math.round(dur));
+      rideMaxMins = rideMinMins;
+    } else if (Number.isFinite(distKm) && distKm >= 0) {
+      rideMinMins = distKm <= 1.2 ? 4 : Math.max(3, Math.round(distKm * 2.8));
+      rideMaxMins = rideMinMins;
+    }
+  } else if (routeOrDistKm !== null && routeOrDistKm !== undefined && routeOrDistKm !== '') {
+    const distKm = Number(routeOrDistKm);
+    if (Number.isFinite(distKm) && distKm >= 0) {
+      rideMinMins = distKm <= 1.2 ? 4 : Math.max(3, Math.round(distKm * 2.8));
+      rideMaxMins = rideMinMins;
+    }
+  }
+
+  const totalMinMins = prep.minMins + rideMinMins;
+  const totalMaxMins = Math.max(totalMinMins, prep.maxMins + rideMaxMins);
+  const totalLabels = formatPrepTimeLabels(totalMinMins, totalMaxMins);
+  const rideLabel = rideMinMins === rideMaxMins ? `~${rideMinMins} mins` : `${rideMinMins}–${rideMaxMins} mins`;
+
+  return {
+    prepMinMins: prep.minMins,
+    prepMaxMins: prep.maxMins,
+    prepLabel: prep.shortLabel,
+    prepSource: prepRangeOverride?.source || 'main_hours',
+    rideMinMins,
+    rideMaxMins,
+    rideLabel,
+    totalMinMins,
+    totalMaxMins,
+    shortLabel: totalLabels.shortLabel,
+    longLabel: totalLabels.longLabel
+  };
+}
+
+dataService.getKitchenPrepTimeRange = function (settingsOverride = null) {
+  return getKitchenPrepTimeRange(settingsOverride || this.getSettings());
+};
+dataService.parseDishPrepTimeRange = parseDishPrepTimeRange;
+dataService.resolveCornerPrepTimeRange = resolveCornerPrepTimeRange;
+dataService.computeBagPrepTimeRange = function (items = null, dishesOverride = null, cornersOverride = null, settingsOverride = null, activeCornerId = '') {
+  return computeBagPrepTimeRange(
+    Array.isArray(items) ? items : [],
+    dishesOverride || this.getDishes(),
+    cornersOverride || this.getCorners(),
+    settingsOverride || this.getSettings(),
+    activeCornerId
+  );
+};
+dataService.computeEstimatedDeliveryEta = function (routeOrDistKm = null, settingsOverride = null, prepRangeOverride = null) {
+  return computeEstimatedDeliveryEta(routeOrDistKm, settingsOverride || this.getSettings(), prepRangeOverride);
+};
 

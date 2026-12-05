@@ -612,6 +612,7 @@
               <button type="button" class="order-filter-pill" data-status="cash"><i class="fa-solid fa-money-bill-wave"></i> Cash</button>
               <button type="button" class="order-filter-pill" data-status="online"><i class="fa-solid fa-credit-card"></i> UPI/Online</button>
               <button type="button" class="order-filter-pill" data-status="cancelled"><i class="fa-solid fa-xmark"></i> Cancelled (<span id="count-cancelled">0</span>)</button>
+              <button type="button" class="order-filter-pill" data-status="cod_blocked"><i class="fa-solid fa-ban"></i> COD Blocked (<span id="count-cod-blocked">0</span>)</button>
             </div>
 
             <!-- View Toggle: Cards vs Table -->
@@ -637,6 +638,24 @@
             <button type="button" id="btn-owner-filter-stale" style="background: #D97706; color: #FFF; border: none; border-radius: 8px; padding: 6px 14px; font-size: 0.82rem; font-weight: 700; cursor: pointer;">
               Review Orders
             </button>
+          </div>
+
+          <!-- COD Blocked Customers Control Panel (shown when COD Blocked pill active) -->
+          <div class="owner-cod-blocked-panel" id="owner-cod-blocked-panel" style="display: none;">
+            <div class="owner-cod-blocked-header">
+              <div>
+                <h4 style="margin: 0; color: #991B1B; font-size: 0.96rem;"><i class="fa-solid fa-ban"></i> COD Blocked Customers</h4>
+                <p style="margin: 2px 0 0; color: #B91C1C; font-size: 0.78rem;">Blocked numbers can still pay Online via Cashfree UPI/Cards, but Cash on Delivery is disabled.</p>
+              </div>
+              <form id="owner-manual-cod-block-form" class="owner-cod-manual-form">
+                <input type="tel" id="owner-manual-cod-phone" placeholder="10-digit phone" maxlength="14" required />
+                <input type="text" id="owner-manual-cod-name" placeholder="Customer name (optional)" maxlength="60" />
+                <button type="submit" class="btn-owner-cod-block" style="padding: 8px 12px; font-size: 0.8rem;">
+                  <i class="fa-solid fa-ban"></i> Block Phone COD
+                </button>
+              </form>
+            </div>
+            <div class="owner-cod-blocked-list" id="owner-cod-blocked-list"></div>
           </div>
 
           <!-- Mobile Orders Cards (Clean & easy to browse on phones) -->
@@ -1739,7 +1758,13 @@
         <!-- Dynamically injected invoice layout -->
       </div>
 
-      <div class="owner-modal-footer">
+      <div class="owner-modal-footer" style="flex-wrap: wrap; gap: 8px;">
+        <button type="button" class="btn-owner-cod-block" id="btn-owner-modal-cod-block" style="display: none;">
+          <i class="fa-solid fa-ban"></i> Block COD
+        </button>
+        <button type="button" class="btn-owner-return-kitchen" id="btn-owner-modal-return-kitchen" style="display: none;">
+          <i class="fa-solid fa-rotate-left"></i> Return to Kitchen
+        </button>
         <button type="button" class="btn-modal-print" id="btn-print-single-invoice">
           <i class="fa-solid fa-print"></i> Print Invoice
         </button>
@@ -1829,6 +1854,84 @@
           </button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- OWNER RETURN TO KITCHEN MODAL                                  -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-return-kitchen-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-return-modal-title">
+    <div class="owner-modal-card" style="max-width: 480px;">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-rotate-left" style="color: #D97706;"></i>
+          <div>
+            <h3 class="modal-order-id" id="owner-return-modal-title">Return Order to Kitchen <span id="owner-return-order-id">#QB-0000</span></h3>
+            <span class="modal-order-time" id="owner-return-customer-sub">Mark dispatched order as Undelivered when rider calls back.</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-owner-return-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="owner-modal-body" style="padding: 14px 18px;">
+        <label style="font-weight: 700; font-size: 0.85rem; display: block;">Select Return Reason *</label>
+        <div class="owner-return-reason-pills">
+          <button type="button" class="owner-return-reason-pill active" data-reason="Rider called: Customer did not answer calls">📞 Did Not Answer Call</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="Rider called: Customer refused to accept order">✋ Customer Refused Order</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="Customer phone switched off / unreachable">📵 Phone Switched Off</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="House/flat locked, nobody at premises">🔒 House Locked</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="Incorrect address provided & unreachable">📍 Wrong Address</button>
+        </div>
+        <label for="owner-return-kitchen-note" style="font-weight: 600; font-size: 0.82rem; display: block; margin-bottom: 5px;">Additional Note (Optional):</label>
+        <input type="text" id="owner-return-kitchen-note" class="owner-form-input" placeholder="e.g. Rider called from customer gate" />
+        <label id="owner-return-kitchen-block-cod-wrap" class="owner-return-block-cod-box">
+          <input type="checkbox" id="owner-return-kitchen-block-cod" style="width: 17px; height: 17px; margin-top: 2px; accent-color: #DC2626;" />
+          <span>
+            <strong>Also Block Cash on Delivery (COD) for this customer</strong><br>
+            <small style="color: #B91C1C;">Only Online Payment (UPI/Card) will be allowed next time.</small>
+          </span>
+        </label>
+      </div>
+      <div class="owner-modal-footer">
+        <button type="button" class="btn-modal-close" id="btn-cancel-owner-return">Keep Dispatched</button>
+        <button type="button" class="btn-owner-return-kitchen" id="btn-confirm-owner-return-kitchen" style="padding: 9px 16px; font-size: 0.85rem;">
+          <i class="fa-solid fa-box-archive"></i> Confirm Return to Kitchen
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- OWNER BLOCK COD CUSTOMER MODAL                                 -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-cod-block-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-cod-block-title">
+    <div class="owner-modal-card" style="max-width: 460px;">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-ban" style="color: #DC2626;"></i>
+          <div>
+            <h3 class="modal-order-id" id="owner-cod-block-title">Block Cash on Delivery (COD)</h3>
+            <span class="modal-order-time" id="owner-cod-block-summary">Disable COD for this customer (Online UPI remains active).</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-owner-cod-block-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="owner-modal-body" style="padding: 14px 18px;">
+        <label style="font-weight: 700; font-size: 0.85rem; display: block;">Select Reason *</label>
+        <div class="owner-cod-block-reason-pills">
+          <button type="button" class="owner-cod-block-reason-pill active" data-reason="Customer refused COD order at doorstep">✋ Refused COD Order</button>
+          <button type="button" class="owner-cod-block-reason-pill" data-reason="Customer did not answer calls / returned parcel">📵 Unreachable / No Answer</button>
+          <button type="button" class="owner-cod-block-reason-pill" data-reason="Repeated fake / prank COD orders">⚠️ Fake / Prank Orders</button>
+          <button type="button" class="owner-cod-block-reason-pill" data-reason="Blocked by restaurant management">🔒 Owner Decision</button>
+        </div>
+        <label for="owner-cod-block-note" style="font-weight: 600; font-size: 0.82rem; display: block; margin-bottom: 5px;">Note (Optional):</label>
+        <input type="text" id="owner-cod-block-note" class="owner-form-input" placeholder="e.g. Refused parcel at doorstep" />
+      </div>
+      <div class="owner-modal-footer">
+        <button type="button" class="btn-modal-close" id="btn-cancel-owner-cod-block">Cancel</button>
+        <button type="button" class="btn-owner-cod-block" id="btn-confirm-owner-cod-block" style="padding: 9px 16px; font-size: 0.85rem; background: #DC2626; color: #FFFFFF; border-color: #DC2626;">
+          <i class="fa-solid fa-ban"></i> Confirm Block COD
+        </button>
+      </div>
     </div>
   </div>
 

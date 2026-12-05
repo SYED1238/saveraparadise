@@ -218,6 +218,18 @@
           <span id="pickup-gps-gate-text">Syncing within 3 km...</span>
         </div>
       </div>
+
+      <!-- Compact Alert Readiness Warning Strip (Visible only when Notifications / Sound / Battery needs attention) -->
+      <div class="rider-alert-health-bar" id="rider-alert-health-banner" style="display: none;" role="status" aria-live="polite">
+        <div class="rider-alert-health-info">
+          <i class="fa-solid fa-bell-slash" id="rider-alert-health-icon" aria-hidden="true"></i>
+          <span id="rider-alert-health-text">Order alerts need attention</span>
+        </div>
+        <div class="rider-alert-health-actions">
+          <button type="button" class="btn-alert-health-fix" id="btn-rider-alert-health-fix">Fix Now</button>
+          <button type="button" class="btn-alert-health-dismiss" id="btn-rider-alert-health-dismiss" aria-label="Dismiss battery tip" style="display: none;">✕</button>
+        </div>
+      </div>
     </section>
 
     <!-- ============================================================== -->
@@ -838,6 +850,53 @@
           </button>
           <button type="button" class="btn-cancel-modal" id="btn-close-unreachable-modal">Still Waiting / Back</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Direct Rider Return to Kitchen (Select Reason) -->
+  <div class="rider-modal-backdrop" id="modal-rider-return-backdrop" role="dialog" aria-modal="true" aria-labelledby="rider-return-modal-title">
+    <div class="rider-modal-card unreachable-modal-card" style="max-width: 460px;">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="rider-modal-close" id="modal-rider-return-close" aria-label="Close Return Modal">✕</button>
+
+      <div class="modal-icon-bubble unreachable-bubble" style="background: #FEF3C7; color: #D97706;">
+        <i class="fa-solid fa-rotate-left"></i>
+      </div>
+      <div class="unreachable-badge-pill" id="rider-return-order-badge" style="background: #FEF3C7; color: #92400E; border-color: #F59E0B;">ORDER #0000</div>
+      <h2 class="modal-title" id="rider-return-modal-title">Return Parcel to Kitchen</h2>
+      <p class="modal-subtitle">Select the reason below to mark this order as Undelivered and return it to the kitchen counter.</p>
+
+      <div class="rider-return-summary-box">
+        <div id="rider-return-customer-info" style="font-weight: 700;">Customer Details</div>
+        <div class="rider-return-zero-liability">
+          <i class="fa-solid fa-shield-check"></i> Cash Collected: ₹0 (Zero Rider Cash Liability)
+        </div>
+      </div>
+
+      <div style="text-align: left; margin-bottom: 12px;">
+        <label for="rider-return-reason" style="display: block; font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; color: var(--rider-text, #1F2937);">Select Reason *</label>
+        <select id="rider-return-reason" class="cnr-select" style="width: 100%; padding: 10px 12px; border-radius: 10px; border: 1.5px solid #D1D5DB; font-size: 0.9rem;">
+          <option value="Customer refused to accept order">✋ Customer refused to accept order</option>
+          <option value="Customer did not answer calls">📞 Customer did not answer calls</option>
+          <option value="Customer phone switched off / unreachable">📵 Customer phone switched off</option>
+          <option value="House / flat locked — nobody at premises">🔒 House / gate locked</option>
+          <option value="Incorrect address provided & unreachable">📍 Wrong address & unreachable</option>
+          <option value="Kitchen / Owner instructed to return parcel">🏪 Kitchen / Owner asked to return</option>
+          <option value="Other delivery issue">✏️ Other issue (add note below)</option>
+        </select>
+      </div>
+
+      <div style="text-align: left; margin-bottom: 16px;">
+        <label for="rider-return-note" style="display: block; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; color: var(--rider-text, #374151);">Optional Note for Kitchen & Owner:</label>
+        <input type="text" id="rider-return-note" placeholder="e.g. Called 4 times, customer rejected COD" maxlength="140" style="width: 100%; height: 42px; padding: 0 12px; border-radius: 10px; border: 1.5px solid #D1D5DB; font-size: 0.88rem; box-sizing: border-box;" />
+      </div>
+
+      <div class="cnr-footer-actions" style="display: flex; gap: 10px;">
+        <button type="button" class="btn-cancel-modal" id="btn-cancel-rider-return" style="flex: 0 0 auto;">Back</button>
+        <button type="button" class="btn-confirm-rider-return" id="btn-confirm-rider-return">
+          <i class="fa-solid fa-rotate-left"></i> Confirm Return to Kitchen
+        </button>
       </div>
     </div>
   </div>

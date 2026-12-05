@@ -16,6 +16,8 @@ globalThis.localStorage = {
 
 let dataService;
 let normalizeSortOrder;
+let moveIdInOrderedList;
+let applySubsetSlotOrder;
 let supabaseClient;
 let originalSupabaseFrom;
 
@@ -53,6 +55,8 @@ describe('Menu Display Ordering & Customer Recently Ordered (Zero DB Log Ingesti
     const mod = await import('../dataService.js');
     dataService = mod.dataService;
     normalizeSortOrder = mod.normalizeSortOrder;
+    moveIdInOrderedList = mod.moveIdInOrderedList;
+    applySubsetSlotOrder = mod.applySubsetSlotOrder;
   });
 
   after(() => {
@@ -362,5 +366,312 @@ describe('Menu Display Ordering & Customer Recently Ordered (Zero DB Log Ingesti
     const loginGuardIdx = fnMatch[0].indexOf('if (!isLoggedInUser)');
     const fetchDishesIdx = fnMatch[0].indexOf('getRecentlyOrderedDishes(');
     assert.ok(loginGuardIdx !== -1 && fetchDishesIdx !== -1 && loginGuardIdx < fetchDishesIdx, 'renderRecentlyOrderedSection must hide & exit when user is not logged in');
+  });
+
+  it('11. moveIdInOrderedList settles moved item at target slot and pushes intervening items one number higher', () => {
+    const ids = ['cat-1', 'cat-2', 'cat-3', 'cat-4', 'cat-5'];
+    // Move #5 onto #2 -> old #2, #3, #4 shift to #3, #4, #5
+    assert.deepEqual(moveIdInOrderedList(ids, 'cat-5', 2), ['cat-1', 'cat-5', 'cat-2', 'cat-3', 'cat-4']);
+    // Move #2 down to #4 -> old #3, #4 shift to #2, #3
+    assert.deepEqual(moveIdInOrderedList(ids, 'cat-2', 4), ['cat-1', 'cat-3', 'cat-4', 'cat-2', 'cat-5']);
+    // Clamp out-of-range positions cleanly
+    assert.deepEqual(moveIdInOrderedList(ids, 'cat-4', 0), ['cat-4', 'cat-1', 'cat-2', 'cat-3', 'cat-5']);
+    assert.deepEqual(moveIdInOrderedList(ids, 'cat-1', 99), ['cat-2', 'cat-3', 'cat-4', 'cat-5', 'cat-1']);
+  });
+
+  it('12. applySubsetSlotOrder reorders dishes within a category into exact global slots while keeping Combos/other categories intact', () => {
+    const allDishes = [
+      { id: 'combo-1', name: 'Combo 1', category: 'combos', sortOrder: null },
+      { id: 'biryani-1', name: 'Biryani 1', category: 'biryani', sortOrder: null },
+      { id: 'kebab-1', name: 'Kebab 1', category: 'kebab', sortOrder: null },
+      { id: 'biryani-2', name: 'Biryani 2', category: 'biryani', sortOrder: null },
+      { id: 'biryani-3', name: 'Biryani 3', category: 'biryani', sortOrder: null }
+    ];
+
+    // Grab biryani-3 (#3 in Biryani) and place at #1 in Biryani -> [biryani-3, biryani-1, biryani-2]
+    const nextBiryaniIds = moveIdInOrderedList(['biryani-1', 'biryani-2', 'biryani-3'], 'biryani-3', 1);
+    const reordered = applySubsetSlotOrder(allDishes, nextBiryaniIds);
+
+    assert.deepEqual(
+      reordered.map(d => [d.id, d.sortOrder]),
+      [
+        ['combo-1', 1],
+        ['biryani-3', 2],
+        ['kebab-1', 3],
+        ['biryani-1', 4],
+        ['biryani-2', 5]
+      ]
+    );
+  });
+
+  it('13. reorderCategories, placeCategoryAtPosition, reorderDishes, and placeDishAtPosition persist order and roll back on server error', async () => {
+    const initialCats = [
+      { id: 'cat-combos', name: 'Combos', slug: 'combos', isCombo: true, sortOrder: null },
+      { id: 'cat-biryani', name: 'Biryani', slug: 'biryani', sortOrder: null },
+      { id: 'cat-kebab', name: 'Kebab', slug: 'kebab', sortOrder: null },
+      { id: 'cat-drinks', name: 'Drinks', slug: 'drinks', sortOrder: null }
+    ];
+    localStorage.setItem('quickbite_categories', JSON.stringify(initialCats));
+
+    const initialDishes = [
+      { id: 'd-combo', name: 'Combo Meal', category: 'combos', isCombo: true, sortOrder: null },
+      { id: 'd-b1', name: 'Veg Biryani', category: 'biryani', sortOrder: null },
+      { id: 'd-b2', name: 'Chicken Biryani', category: 'biryani', sortOrder: null },
+      { id: 'd-b3', name: 'Mutton Biryani', category: 'biryani', sortOrder: null }
+    ];
+    localStorage.setItem('quickbite_dishes', JSON.stringify(initialDishes));
+    dataService.dishesCache = null;
+
+    // Place 'cat-drinks' (#4) onto #2 -> pushes Biryani to #3 and Kebab to #4
+    await dataService.placeCategoryAtPosition('cat-drinks', 2);
+    assert.deepEqual(
+      dataService.getCategories().map(c => [c.id, c.sortOrder]),
+      [
+        ['cat-combos', 1],
+        ['cat-drinks', 2],
+        ['cat-biryani', 3],
+        ['cat-kebab', 4]
+      ]
+    );
+
+    // Place 'd-b3' at #1 inside Biryani subset -> keeps Combo Meal at #1 globally, Biryani order becomes d-b3, d-b1, d-b2
+    await dataService.placeDishAtPosition('d-b3', 1, ['d-b1', 'd-b2', 'd-b3']);
+    assert.deepEqual(
+      dataService.getDishes().map(d => [d.id, d.sortOrder]),
+      [
+        ['d-combo', 1],
+        ['d-b3', 2],
+        ['d-b1', 3],
+        ['d-b2', 4]
+      ]
+    );
+
+    // Verify rollback when staff-authorized batch save fails
+    const origIsStaff = dataService.isStaffAuthorized;
+    const origAdminAction = dataService._adminStoreAction;
+    const hasWindow = typeof globalThis.window !== 'undefined';
+    const prevWindow = globalThis.window;
+    if (!hasWindow) globalThis.window = { dispatchEvent: () => {} };
+    try {
+      dataService.isStaffAuthorized = () => true;
+      dataService._adminStoreAction = async () => { throw new Error('Simulated cloud outage'); };
+      await assert.rejects(
+        () => dataService.placeCategoryAtPosition('cat-kebab', 1),
+        /Simulated cloud outage/
+      );
+      assert.deepEqual(
+        dataService.getCategories().map(c => c.id),
+        ['cat-combos', 'cat-drinks', 'cat-biryani', 'cat-kebab'],
+        'Failed reorderCategories must cleanly roll back local catalog order'
+      );
+
+      await assert.rejects(
+        () => dataService.placeDishAtPosition('d-b2', 1),
+        /Simulated cloud outage/
+      );
+      assert.deepEqual(
+        dataService.getDishes().map(d => d.id),
+        ['d-combo', 'd-b3', 'd-b1', 'd-b2'],
+        'Failed reorderDishes must cleanly roll back local dish order'
+      );
+    } finally {
+      if (hasWindow) globalThis.window = prevWindow;
+      else delete globalThis.window;
+      dataService.isStaffAuthorized = origIsStaff;
+      dataService._adminStoreAction = origAdminAction;
+    }
+  });
+
+  it('14. Dual-API parity: reorder_categories & reorder_dishes enforce RBAC and execute 2-query batch upsert with 42703 guard', async () => {
+    const [{ default: nodeHandler }, { onRequest: cfHandler }, authMod] = await Promise.all([
+      import('../api/admin-store.js'),
+      import('../functions/api/admin-store.js'),
+      import('../api/_auth.js')
+    ]);
+
+    const prevSecret = process.env.SESSION_SECRET;
+    const prevSbUrl = process.env.SUPABASE_URL;
+    const prevSrvKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const prevFetch = globalThis.fetch;
+
+    process.env.SESSION_SECRET = 'test_session_secret_32_characters_long_secure_key!';
+    const adminToken = authMod.createAdminToken('admin');
+    const riderToken = authMod.createAdminToken('rider', { riderPin: '2233' });
+    const cornerToken = authMod.createAdminToken('corner', { cornerId: 'c1' });
+    const mockEnv = {
+      SESSION_SECRET: process.env.SESSION_SECRET,
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key'
+    };
+
+    const runNode = async (token, body) => {
+      const req = { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {}, body };
+      const res = {
+        statusCode: 200,
+        headers: {},
+        payload: null,
+        setHeader(k, v) { this.headers[k] = v; },
+        status(code) { this.statusCode = code; return this; },
+        json(data) { this.payload = data; return this; },
+        end() { return this; }
+      };
+      await nodeHandler(req, res);
+      return { status: res.statusCode, data: res.payload };
+    };
+    const runCf = async (token, body) => {
+      const resp = await cfHandler({
+        request: new Request('http://localhost/api/admin-store', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify(body)
+        }),
+        env: mockEnv
+      });
+      return { status: resp.status, data: await resp.json() };
+    };
+
+    try {
+      // 1. RBAC rejection for unauthenticated, rider, and corner tokens
+      delete process.env.SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+      for (const act of ['reorder_categories', 'reorder_dishes']) {
+        const unauthN = await runNode(null, { action: act, items: [{ id: 'x', sort_order: 1 }] });
+        const unauthC = await runCf(null, { action: act, items: [{ id: 'x', sort_order: 1 }] });
+        assert.equal(unauthN.status, 401);
+        assert.equal(unauthC.status, 401);
+
+        const riderN = await runNode(riderToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });
+        const riderC = await runCf(riderToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });
+        assert.equal(riderN.status, 401);
+        assert.equal(riderC.status, 401);
+
+        const cornerN = await runNode(cornerToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });
+        const cornerC = await runCf(cornerToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });
+        assert.equal(cornerN.status, 403);
+        assert.equal(cornerC.status, 403);
+      }
+
+      // 2. Live Supabase batch path (1 SELECT + 1 UPSERT = 2 calls regardless of batch size)
+      process.env.SUPABASE_URL = mockEnv.SUPABASE_URL;
+      process.env.SUPABASE_SERVICE_ROLE_KEY = mockEnv.SUPABASE_SERVICE_ROLE_KEY;
+      let capturedUpsertBody = null;
+      const calls = [];
+
+      globalThis.fetch = async (url, init = {}) => {
+        const u = String(url);
+        const m = String(init.method || 'GET').toUpperCase();
+        calls.push(`${m} ${u.split('?')[0].split('/').slice(-1)[0]}`);
+        if (m === 'GET' && u.includes('/categories')) {
+          return new Response(JSON.stringify([
+            { id: 'cat-1', name: 'Combos', emoji: '🍱', slug: 'combos' },
+            { id: 'cat-2', name: 'Biryani', emoji: '🍛', slug: 'biryani' }
+          ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (m === 'POST' && u.includes('/categories')) {
+          capturedUpsertBody = JSON.parse(init.body);
+          return new Response(JSON.stringify([
+            { id: 'cat-1', sort_order: 2 },
+            { id: 'cat-2', sort_order: 1 }
+          ]), { status: 201, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (m === 'GET' && u.includes('/dishes')) {
+          return new Response(JSON.stringify([
+            { id: 'd-1', name: 'Dish 1', category: 'biryani', price: 199, image: '/a.jpg' },
+            { id: 'd-2', name: 'Dish 2', category: 'biryani', price: 249, image: '/b.jpg' }
+          ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (m === 'POST' && u.includes('/dishes')) {
+          capturedUpsertBody = JSON.parse(init.body);
+          return new Response(JSON.stringify([
+            { id: 'd-1', sort_order: 2 },
+            { id: 'd-2', sort_order: 1 }
+          ]), { status: 201, headers: { 'Content-Type': 'application/json' } });
+        }
+        throw new Error(`Unexpected Supabase call: ${m} ${u}`);
+      };
+
+      for (const runner of [runNode, runCf]) {
+        calls.length = 0;
+        const catRes = await runner(adminToken, {
+          action: 'reorder_categories',
+          items: [{ id: 'cat-2', sort_order: 1 }, { id: 'cat-1', sort_order: 2 }]
+        });
+        assert.equal(catRes.status, 200);
+        assert.equal(catRes.data?.updatedCount, 2);
+        assert.deepEqual(calls, ['GET categories', 'POST categories']);
+        assert.equal(capturedUpsertBody.find(r => r.id === 'cat-2')?.sort_order, 1);
+        assert.equal(capturedUpsertBody.find(r => r.id === 'cat-1')?.sort_order, 2);
+
+        calls.length = 0;
+        const dishRes = await runner(adminToken, {
+          action: 'reorder_dishes',
+          items: [{ id: 'd-2', sort_order: 1 }, { id: 'd-1', sort_order: 2 }]
+        });
+        assert.equal(dishRes.status, 200);
+        assert.equal(dishRes.data?.updatedCount, 2);
+        assert.deepEqual(calls, ['GET dishes', 'POST dishes']);
+        assert.equal(capturedUpsertBody.find(r => r.id === 'd-2')?.sort_order, 1);
+      }
+
+      // 3. 42703 missing sort_order column returns clean 400 guidance on both Node and Cloudflare
+      globalThis.fetch = async (url, init = {}) => {
+        const u = String(url);
+        const m = String(init.method || 'GET').toUpperCase();
+        if (m === 'GET' && u.includes('/categories')) {
+          return new Response(JSON.stringify([{ id: 'cat-1', name: 'Combos', emoji: '🍱', slug: 'combos' }]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        if (m === 'POST' && u.includes('/categories')) {
+          return new Response(JSON.stringify({ code: '42703', message: 'column categories.sort_order does not exist' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        throw new Error(`Unexpected call: ${m} ${u}`);
+      };
+      for (const runner of [runNode, runCf]) {
+        const missingColRes = await runner(adminToken, {
+          action: 'reorder_categories',
+          items: [{ id: 'cat-1', sort_order: 1 }]
+        });
+        assert.equal(missingColRes.status, 400);
+        assert.match(String(missingColRes.data?.error || ''), /Migration 17/i);
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevSecret !== undefined) process.env.SESSION_SECRET = prevSecret; else delete process.env.SESSION_SECRET;
+      if (prevSbUrl !== undefined) process.env.SUPABASE_URL = prevSbUrl; else delete process.env.SUPABASE_URL;
+      if (prevSrvKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSrvKey; else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    }
+  });
+
+  it('15. Admin portal exposes Grab & Place drag handles, Reorder toggles, and Quick-Place modal for categories and dishes', () => {
+    const adminHtml = readProjectFile('admin.html');
+    const adminJs = readProjectFile('admin.js');
+    const adminCss = readProjectFile('admin.css');
+
+    assert.match(adminHtml, /id="btn-reorder-categories-toggle"/);
+    assert.match(adminHtml, /id="btn-reorder-cat-dishes-toggle"/);
+    assert.match(adminHtml, /id="btn-reorder-global-dishes-toggle"/);
+    assert.match(adminHtml, /id="btn-reorder-corner-dishes-toggle"/);
+    assert.match(adminHtml, /id="modal-quick-place-backdrop"/);
+    assert.match(adminHtml, /id="quick-place-grid"/);
+
+    assert.match(adminJs, /function attachGridDragReorder\(/);
+    assert.match(adminJs, /function openQuickPlaceModal\(/);
+    assert.match(adminJs, /dataService\.reorderCategories\(/);
+    assert.match(adminJs, /dataService\.reorderDishes\(/);
+    assert.match(adminJs, /drag-reorder-handle/);
+
+    assert.match(adminCss, /\.drag-reorder-handle\s*\{[\s\S]*?touch-action:\s*none;/);
+    assert.match(adminCss, /\.reorder-drag-ghost\s*\{/);
+    assert.match(adminCss, /\.is-drag-placeholder\s*\{/);
+    assert.match(adminCss, /\.quick-place-numbers-grid\s*\{/);
   });
 });

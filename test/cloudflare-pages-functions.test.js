@@ -443,12 +443,30 @@ describe('CLOUDFLARE PAGES FUNCTIONS & COMPATIBILITY SUITE', () => {
       assert.equal(res.status, 400);
     });
 
-    it('accepts homepage/ keys on R2 image proxy', async () => {
+    it('accepts homepage/ keys and explicit mobile hero key on R2 image proxy while blocking unlisted root keys', async () => {
       const req = new Request('https://saveraparadise.com/api/r2-image?key=homepage%2Fd8431d41-207c-42a7-9404-bf003de5d8f8.webp', {
         method: 'GET'
       });
       const res = await r2ImageHandler({ request: req, env: mockEnv });
       assert.notEqual(res.status, 400);
+
+      const mobileHeroReq = new Request('https://saveraparadise.com/api/r2-image?key=34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp', {
+        method: 'GET'
+      });
+      const mobileHeroRes = await r2ImageHandler({ request: mobileHeroReq, env: mockEnv });
+      assert.notEqual(mobileHeroRes.status, 400);
+
+      const unlistedReq = new Request('https://saveraparadise.com/api/r2-image?key=unlisted_root.webp', {
+        method: 'GET'
+      });
+      const unlistedRes = await r2ImageHandler({ request: unlistedReq, env: mockEnv });
+      assert.equal(unlistedRes.status, 400);
+
+      const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+      assert.match(
+        indexHtml,
+        /<source\s+media="\(max-width:\s*768px\)"\s+srcset="\/api\/r2-image\?key=34c6514b-d98d-4f05-8f42-baf71d9c49c4\.webp"\s*\/>/
+      );
     });
 
     it('rejects path traversal attacks on R2 video stream proxy', async () => {

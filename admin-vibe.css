@@ -146,27 +146,9 @@ body.admin-body .admin-dropdown-item:hover {
 }
 
 /* ==========================================================================
-   3. Liquid-Black Floating Kitchen Alarm Island
+   3. Kitchen Alarm Banner — Intentionally inherits original urgent red alert
+      colors from admin.css (.kitchen-alarm-banner, .btn-stop-alarm, .btn-view-alarm-order)
    ========================================================================== */
-body.admin-body .kitchen-alarm-banner {
-  background: linear-gradient(135deg, #0D0E0C 0%, #1F2418 55%, #3B2820 100%);
-  border: 1px solid rgba(217, 249, 59, 0.35);
-  box-shadow: 0 18px 42px rgba(14, 14, 15, 0.32);
-}
-
-body.admin-body .kitchen-alarm-banner .btn-stop-alarm {
-  background: #FFFFFF;
-  color: var(--kv-obsidian);
-  border-radius: 9999px;
-  font-weight: 800;
-}
-
-body.admin-body .kitchen-alarm-banner .btn-view-alarm-order {
-  background: var(--kv-lime);
-  color: var(--kv-obsidian);
-  border-radius: 9999px;
-  font-weight: 800;
-}
 
 /* ==========================================================================
    4. Floating Navigation Rail (Original Styling from admin.css, Color Swap Only)

@@ -37,11 +37,17 @@ function showToast(message, type = 'info') {
 }
 
 export function parseOrderTimestampMs(val) {
-  if (!val) return 0;
+  if (!val && val !== 0) return 0;
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
-  const parsed = Date.parse(val);
+  const str = String(val).trim();
+  if (!str) return 0;
+  if (/^-?\d+(\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    return Number.isFinite(num) ? num : 0;
+  }
+  const parsed = Date.parse(str);
   if (!isNaN(parsed)) return parsed;
-  const num = Number(val);
+  const num = Number(str);
   return Number.isFinite(num) ? num : 0;
 }
 
@@ -115,7 +121,48 @@ let ownerOrdersPage = 1;
 const OWNER_ORDERS_PER_PAGE = 25;
 let isPayoutSettingsOpen = false;
 let lastFleetTabSyncAt = 0;
+let ownerHistoryLoaded = false;
+let ownerHistoryLoadPromise = null;
 let activeModalOrder = null;
+
+const OWNER_HISTORICAL_PERIODS = new Set(['week', 'month', 'all', 'custom']);
+
+async function ensureOwnerHistoricalOrdersLoaded(force = false) {
+  if (ownerHistoryLoaded && !force) return true;
+  if (typeof dataService.loadOrderHistory !== 'function') return false;
+  if (ownerHistoryLoadPromise) return ownerHistoryLoadPromise;
+  ownerHistoryLoadPromise = (async () => {
+    try {
+      const periodLabelEl = document.getElementById('period-text-display');
+      if (periodLabelEl) {
+        periodLabelEl.textContent = '⏳ Loading full order history from cloud...';
+      }
+      await dataService.loadOrderHistory(true);
+      const hasTrackableFlag = '_hasLoadedFullOrderHistory' in dataService;
+      const actuallyLoaded = hasTrackableFlag ? Boolean(dataService._hasLoadedFullOrderHistory) : true;
+      ownerHistoryLoaded = actuallyLoaded;
+      if (!actuallyLoaded) {
+        const periodLabelEl = document.getElementById('period-text-display');
+        if (periodLabelEl) {
+          const bounds = getPeriodDateBounds(currentPeriod);
+          periodLabelEl.textContent = `Showing: ${bounds.label}`;
+        }
+      }
+      return actuallyLoaded;
+    } catch (err) {
+      console.warn('[Owner] On-demand history sync failed:', err?.message || err);
+      const periodLabelEl = document.getElementById('period-text-display');
+      if (periodLabelEl) {
+        const bounds = getPeriodDateBounds(currentPeriod);
+        periodLabelEl.textContent = `Showing: ${bounds.label}`;
+      }
+      return false;
+    } finally {
+      ownerHistoryLoadPromise = null;
+    }
+  })();
+  return ownerHistoryLoadPromise;
+}
 
 // --- CALENDAR & HISTORICAL AUDIT STATE ---
 let calCurrentYear = new Date().getFullYear();
@@ -292,17 +339,35 @@ if (typeof document !== 'undefined') {
     showPasscodeLock();
   }
 
+  // Wire Owner COD Block & Return to Kitchen Controls
+  initOwnerCodAndReturnControls();
+
   // Realtime listeners (DataService heartbeat provides graceful 60s fallback without slamming Supabase)
   if (typeof dataService.on === 'function') {
     dataService.on('orders', () => renderDashboard());
     dataService.on('riders', () => renderDashboard());
     dataService.on('cash_settled', () => renderDashboard());
+    dataService.on('cod_blocks', () => renderDashboard());
     dataService.on('corners', () => {
       if (activeView === 'view-owner-corners') renderOwnerCornersView();
     });
   }
 
   // Fallback checkers for Hardware Back / Gesture Navigation
+  ownerBackNav.registerFallbackChecker({
+    isOpen: () => {
+      const modal = document.getElementById('owner-return-kitchen-modal');
+      return modal && modal.style.display === 'flex';
+    },
+    close: () => closeOwnerReturnKitchenModal()
+  });
+  ownerBackNav.registerFallbackChecker({
+    isOpen: () => {
+      const modal = document.getElementById('owner-cod-block-modal');
+      return modal && modal.style.display === 'flex';
+    },
+    close: () => closeOwnerCodBlockModal()
+  });
   ownerBackNav.registerFallbackChecker({
     isOpen: () => {
       const modal = document.getElementById('owner-invoice-modal');
@@ -541,9 +606,29 @@ function unlockOwnerPortal() {
   Promise.allSettled([
     dataService.syncOrdersFromSupabase(true),
     dataService.syncRidersFromSupabase(true),
+    typeof dataService.syncCodBlocksFromSupabase === 'function' ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([]),
     typeof dataService.listCorners === 'function' ? dataService.listCorners(true) : Promise.resolve([])
   ]).then(() => {
     renderDashboard();
+    const needsSettlementHist = typeof dataService.needsRiderSettlementHistory === 'function' &&
+      dataService.needsRiderSettlementHistory(dataService.getRiders());
+    const ridersSnapshot = dataService.getRiders() || [];
+    const hasUnsettledInactiveRider = ridersSnapshot.some((r) => {
+      if (!r || String(r.status || '').toLowerCase() !== 'inactive') return false;
+      const cutoff = Date.now() - 46 * 60 * 60 * 1000;
+      const cTs = parseOrderTimestampMs(r.cashSettledAt ?? r.cash_settled_at ?? r.cashTakenAt);
+      const pTs = parseOrderTimestampMs(r.payoutPaidAt ?? r.payout_paid_at);
+      return !cTs || cTs < cutoff || !pTs || pTs < cutoff;
+    });
+    const isSettlementOrReportTab = activeView === 'view-fleet' || activeView === 'view-cash' || activeView === 'view-payouts' || activeView === 'view-reports';
+    if (
+      !ownerHistoryLoaded &&
+      (needsSettlementHist || hasUnsettledInactiveRider || isSettlementOrReportTab)
+    ) {
+      ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+        if (loaded) renderDashboard();
+      });
+    }
   }).catch(() => {});
 }
 
@@ -610,6 +695,11 @@ function initPeriodFilters() {
 
       currentPeriod = period;
       renderDashboard();
+      if (OWNER_HISTORICAL_PERIODS.has(period)) {
+        ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+          if (loaded) renderDashboard();
+        });
+      }
     });
   }
 
@@ -639,6 +729,12 @@ function initPeriodFilters() {
         if (customCard) customCard.style.display = 'none';
 
         renderDashboard();
+        const needsHistory = customStartDate.getTime() < (Date.now() - 46 * 60 * 60 * 1000);
+        if (needsHistory) {
+          ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+            if (loaded) renderDashboard();
+          });
+        }
       }
     });
   }
@@ -1216,9 +1312,8 @@ function renderRiderFleetTable(orders) {
       stat.onlineOrdersCount++;
     } else {
       const riderRecord = riders.find(r => (riderPin && String(r.pin) === String(riderPin)) || (r.name || '').toLowerCase() === (o.assignedRiderName || '').toLowerCase());
-      const settledAtRaw = riderRecord?.cashSettledAt;
-      const settledAtMs = typeof settledAtRaw === 'number' ? settledAtRaw : (settledAtRaw ? Date.parse(settledAtRaw) || 0 : 0);
-      const rawDeliveredAt = o.deliveredAt || o.delivered_at || o.updatedAt || o.claimedAt || o.createdAt || 0;
+      const settledAtMs = parseOrderTimestampMs(riderRecord?.cashSettledAt ?? riderRecord?.cash_settled_at ?? riderRecord?.cashTakenAt);
+      const rawDeliveredAt = o.deliveredAt || o.delivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at || 0;
       const deliveredAtMs = parseOrderTimestampMs(rawDeliveredAt);
       if (!settledAtMs || deliveredAtMs > settledAtMs) {
         stat.cashInHand = Math.round((stat.cashInHand + rawTotal) * 100) / 100;
@@ -1655,11 +1750,18 @@ function renderOrdersTable(orders) {
   const countActiveEl = document.getElementById('count-active');
   const countDeliveredEl = document.getElementById('count-delivered');
   const countCancelledEl = document.getElementById('count-cancelled');
+  const countCodBlockedEl = document.getElementById('count-cod-blocked');
+
+  const activeCodBlocks = (typeof dataService.getCodBlocks === 'function' ? dataService.getCodBlocks() : [])
+    .filter(b => b && b.isActive !== false);
 
   if (countAllEl) countAllEl.textContent = orders.length;
   if (countActiveEl) countActiveEl.textContent = countActive;
   if (countDeliveredEl) countDeliveredEl.textContent = countDelivered;
   if (countCancelledEl) countCancelledEl.textContent = countCancelled;
+  if (countCodBlockedEl) countCodBlockedEl.textContent = activeCodBlocks.length;
+
+  renderOwnerCodBlockedPanel(activeCodBlocks);
 
   // Filter by status & search
   let displayedOrders = orders.filter(o => {
@@ -1677,6 +1779,8 @@ function renderOrdersTable(orders) {
       if (isOnline) return false;
     } else if (orderStatusFilter === 'online') {
       if (!isOnline) return false;
+    } else if (orderStatusFilter === 'cod_blocked') {
+      if (!resolveOwnerCodBlockTarget(o).existingBlock) return false;
     }
 
     if (searchQuery) {
@@ -1763,6 +1867,15 @@ function renderOrdersTable(orders) {
       ? `<span class="pay-badge online"><i class="fa-solid fa-bolt"></i> Online</span>`
       : `<span class="pay-badge cash"><i class="fa-solid fa-money-bill-wave"></i> Cash</span>`;
 
+    const codTarget = resolveOwnerCodBlockTarget(o, phone);
+    const codBadgeHtml = codTarget.existingBlock
+      ? `<span class="owner-cod-badge" title="COD Blocked: ${escapeHtml(codTarget.existingBlock.reason || 'Blocked')}"><i class="fa-solid fa-ban"></i> COD Blocked</span>`
+      : '';
+    const codBtnHtml = renderOwnerCodBlockBtnHtml(codTarget, rawId);
+    const returnKitchenBtnHtml = status === 'on_the_way'
+      ? `<button type="button" class="btn-owner-return-kitchen" data-order-id="${escapeHtml(rawId)}" title="Rider called back? Return dispatched order to kitchen"><i class="fa-solid fa-rotate-left"></i> Return</button>`
+      : '';
+
     return `
       <tr class="order-table-row" data-order-id="${escapeHtml(rawId)}" title="Click to view full invoice receipt">
         <td>
@@ -1772,7 +1885,7 @@ function renderOrdersTable(orders) {
           </div>
         </td>
         <td>
-          <div class="order-cust-name">${escapeHtml(custName)}</div>
+          <div class="order-cust-name">${escapeHtml(custName)} ${codBadgeHtml}</div>
           ${phone ? `<a href="tel:${sanitizePhone(phone)}" class="order-phone-link" onclick="event.stopPropagation()"><i class="fa-solid fa-phone"></i> ${escapeHtml(phone)}</a>` : ''}
         </td>
         <td class="order-location-cell">
@@ -1795,9 +1908,13 @@ function renderOrdersTable(orders) {
           ${statusBadge}
         </td>
         <td class="text-center sticky-action">
-          <button type="button" class="btn-view-receipt" data-order-id="${escapeHtml(rawId)}" title="View invoice receipt">
-            <i class="fa-regular fa-file-lines"></i> Receipt
-          </button>
+          <div style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">
+            ${returnKitchenBtnHtml}
+            ${codBtnHtml}
+            <button type="button" class="btn-view-receipt" data-order-id="${escapeHtml(rawId)}" title="View invoice receipt">
+              <i class="fa-regular fa-file-lines"></i> Receipt
+            </button>
+          </div>
         </td>
       </tr>
     `;
@@ -1822,6 +1939,21 @@ function renderOrdersTable(orders) {
       if (order) {
         openInvoiceModal(order);
       }
+    });
+  });
+
+  // Attach COD Block / Unblock and Return to Kitchen handlers in Table
+  tbody.querySelectorAll('.btn-owner-cod-block').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleOwnerCodBlockToggleButton(btn);
+    });
+  });
+  tbody.querySelectorAll('.btn-owner-return-kitchen').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const orderId = btn.getAttribute('data-order-id');
+      if (orderId) openOwnerReturnKitchenModal(orderId);
     });
   });
 
@@ -1854,6 +1986,14 @@ function renderOrdersTable(orders) {
           ? `<span class="rider-assigned-name"><i class="fa-solid fa-motorcycle"></i> ${escapeHtml(o.assignedRiderName)}</span>`
           : '<span style="color:#94a3b8; font-style: italic;">Unassigned</span>';
         const status = String(o.status || 'pending').toLowerCase();
+        const codTarget = resolveOwnerCodBlockTarget(o, phone);
+        const codBadgeHtml = codTarget.existingBlock
+          ? `<span class="owner-cod-badge" title="COD Blocked: ${escapeHtml(codTarget.existingBlock.reason || 'Blocked')}"><i class="fa-solid fa-ban"></i> COD Blocked</span>`
+          : '';
+        const codBtnHtml = renderOwnerCodBlockBtnHtml(codTarget, rawId);
+        const returnKitchenBtnHtml = status === 'on_the_way'
+          ? `<button type="button" class="btn-owner-return-kitchen" data-order-id="${escapeHtml(rawId)}" title="Rider called back? Return dispatched order to kitchen"><i class="fa-solid fa-rotate-left"></i> Return to Kitchen</button>`
+          : '';
 
         return `
           <div class="order-card-mobile" data-order-id="${escapeHtml(rawId)}">
@@ -1861,6 +2001,7 @@ function renderOrdersTable(orders) {
               <div class="oc-top-left">
                 <span class="order-id-badge">${escapeHtml(cleanId)}</span>
                 <span class="status-badge ${status}">${status.replace(/_/g, ' ')}</span>
+                ${codBadgeHtml}
               </div>
               <span class="oc-time"><i class="fa-regular fa-clock"></i> ${dateStr}</span>
             </div>
@@ -1880,13 +2021,15 @@ function renderOrdersTable(orders) {
               ${itemsFormatted}
             </div>
 
-            <div class="oc-footer">
+            <div class="oc-footer" style="flex-wrap: wrap; gap: 8px;">
               <div class="oc-footer-left">
                 <span class="oc-rider-tag">${riderName}</span>
                 <span class="pay-badge ${isOnline ? 'online' : 'cash'}">${isOnline ? 'Online' : 'Cash (COD)'}</span>
               </div>
-              <div class="oc-footer-right">
+              <div class="oc-footer-right" style="flex-wrap: wrap; gap: 6px;">
                 <span class="oc-total">₹${rawTotal.toLocaleString('en-IN')}</span>
+                ${returnKitchenBtnHtml}
+                ${codBtnHtml}
                 <button type="button" class="btn-view-receipt btn-receipt-mobile" data-order-id="${escapeHtml(rawId)}">
                   <i class="fa-regular fa-file-lines"></i> Receipt
                 </button>
@@ -1896,7 +2039,7 @@ function renderOrdersTable(orders) {
         `;
       }).join('');
 
-      // Attach click handlers to mobile card receipt buttons
+      // Attach click handlers to mobile card receipt, COD block & Return to Kitchen buttons
       ordersCardsContainer.querySelectorAll('.btn-view-receipt').forEach(btn => {
         btn.addEventListener('click', () => {
           const orderId = btn.getAttribute('data-order-id');
@@ -1904,6 +2047,19 @@ function renderOrdersTable(orders) {
           if (order) {
             openInvoiceModal(order);
           }
+        });
+      });
+      ordersCardsContainer.querySelectorAll('.btn-owner-cod-block').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          handleOwnerCodBlockToggleButton(btn);
+        });
+      });
+      ordersCardsContainer.querySelectorAll('.btn-owner-return-kitchen').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const orderId = btn.getAttribute('data-order-id');
+          if (orderId) openOwnerReturnKitchenModal(orderId);
         });
       });
     }
@@ -2004,12 +2160,16 @@ function openInvoiceModal(order) {
   const delFee = Number(order.deliveryFee || order.delivery_fee || 0);
   const disc = Number(order.discount || order.discountAmount || 0);
   const isOnline = isOnlineOrderPayment(order);
+  const codTarget = resolveOwnerCodBlockTarget(order, phone);
+  const codBadgeHtml = codTarget.existingBlock
+    ? `<span class="owner-cod-badge" style="margin-left:6px;"><i class="fa-solid fa-ban"></i> COD Blocked</span>`
+    : '';
 
   modalBody.innerHTML = `
     <div style="background: #F8FAFC; padding: 14px; border-radius: 10px; border: 1px solid var(--owner-border);">
-      <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+      <div style="display: flex; justify-content: space-between; margin-bottom: 6px; align-items: center; gap: 8px;">
         <span style="color: var(--owner-text-muted);">Customer:</span>
-        <strong style="color: var(--owner-text);">${escapeHtml(custName)}</strong>
+        <strong style="color: var(--owner-text);">${escapeHtml(custName)} ${codBadgeHtml}</strong>
       </div>
       ${phone ? `
       <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
@@ -2084,6 +2244,7 @@ function openInvoiceModal(order) {
     </div>
   `;
 
+  updateOwnerInvoiceActionButtons(order, phone);
   modal.style.display = 'flex';
   ownerBackNav.pushStep('owner-modal-invoice', () => closeInvoiceModal());
 }
@@ -2093,6 +2254,433 @@ function closeInvoiceModal() {
   if (modal) modal.style.display = 'none';
   activeModalOrder = null;
   ownerBackNav.removeStep('owner-modal-invoice');
+}
+
+// ==============================================================
+// COD BLOCKING & RETURN TO KITCHEN CONTROLLERS (OWNER PORTAL)
+// ==============================================================
+let activeOwnerReturnOrderId = null;
+let selectedOwnerReturnReason = 'Rider called: Customer did not answer calls';
+let isSubmittingOwnerReturn = false;
+
+let activeOwnerCodBlockTarget = null;
+let selectedOwnerCodBlockReason = 'Customer refused COD order at doorstep';
+let isSubmittingOwnerCodBlock = false;
+let isOwnerCodControlsWired = false;
+
+function resolveOwnerCodBlockTarget(order, preExtractedPhone = '') {
+  const rawPhone = preExtractedPhone || extractPhoneFromOrder(order) || order?.customerPhone || order?.phone || '';
+  const phone = (typeof dataService._normalizeCodPhone === 'function')
+    ? dataService._normalizeCodPhone(rawPhone)
+    : String(rawPhone || '').replace(/\D/g, '').slice(-10);
+  const userId = String(order?.userId || order?.user_id || order?.addressDetails?.userId || '').trim();
+  const customerName = String(order?.customerName || order?.customer_name || 'Customer').trim() || 'Customer';
+  const existingBlock = (typeof dataService.isCustomerCodBlocked === 'function' && (phone || userId))
+    ? dataService.isCustomerCodBlocked({ phone, userId })
+    : null;
+  return {
+    orderId: order?.id || '',
+    phone,
+    userId,
+    customerName,
+    canBlock: Boolean(phone || userId),
+    existingBlock
+  };
+}
+
+function renderOwnerCodBlockBtnHtml(target, rawId) {
+  if (!target || !target.canBlock) return '';
+  if (target.existingBlock) {
+    return `
+      <button type="button" class="btn-owner-cod-block is-blocked"
+        data-action="unblock"
+        data-order-id="${escapeHtml(rawId)}"
+        data-phone="${escapeHtml(target.phone)}"
+        data-user-id="${escapeHtml(target.userId)}"
+        data-customer-name="${escapeHtml(target.customerName)}"
+        data-block-key="${escapeHtml(target.existingBlock.blockKey || '')}"
+        title="Unblock Cash on Delivery for this customer">
+        <i class="fa-solid fa-unlock"></i> Unblock COD
+      </button>
+    `;
+  }
+  return `
+    <button type="button" class="btn-owner-cod-block"
+      data-action="block"
+      data-order-id="${escapeHtml(rawId)}"
+      data-phone="${escapeHtml(target.phone)}"
+      data-user-id="${escapeHtml(target.userId)}"
+      data-customer-name="${escapeHtml(target.customerName)}"
+      title="Block Cash on Delivery for this customer (Online UPI stays enabled)">
+      <i class="fa-solid fa-ban"></i> Block COD
+    </button>
+  `;
+}
+
+function renderOwnerCodBlockedPanel(activeBlocks = []) {
+  const panel = document.getElementById('owner-cod-blocked-panel');
+  const listEl = document.getElementById('owner-cod-blocked-list');
+  if (!panel || !listEl) return;
+
+  if (orderStatusFilter !== 'cod_blocked') {
+    panel.style.display = 'none';
+    return;
+  }
+
+  panel.style.display = 'block';
+  if (!Array.isArray(activeBlocks) || activeBlocks.length === 0) {
+    listEl.innerHTML = `<div style="color:#991B1B;font-size:0.84rem;padding:8px 2px;">No customers currently blocked from Cash on Delivery.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = activeBlocks.map(b => {
+    const phoneLabel = b.phone ? `+91 ${escapeHtml(b.phone)}` : 'Guest ID';
+    const nameLabel = escapeHtml(b.customerName || 'Customer');
+    const reasonLabel = escapeHtml(b.reason || 'COD Blocked');
+    const metaParts = [];
+    if (b.sourceOrderId) metaParts.push(`Order ${escapeHtml(b.sourceOrderId)}`);
+    if (b.blockedByRole) metaParts.push(`by ${escapeHtml(b.blockedByRole)}`);
+    return `
+      <div class="owner-cod-blocked-item">
+        <div style="min-width:0;">
+          <div style="font-weight:700;color:#7F1D1D;font-size:0.88rem;">${nameLabel} • ${phoneLabel}</div>
+          <div style="font-size:0.78rem;color:#B91C1C;margin-top:2px;">${reasonLabel}</div>
+          ${metaParts.length > 0 ? `<div style="font-size:0.72rem;color:#991B1B;opacity:0.8;margin-top:2px;">${metaParts.join(' • ')}</div>` : ''}
+        </div>
+        <button type="button" class="btn-owner-cod-block is-blocked btn-owner-panel-unblock"
+          data-action="unblock"
+          data-phone="${escapeHtml(b.phone || '')}"
+          data-user-id="${escapeHtml(b.userId || '')}"
+          data-customer-name="${nameLabel}"
+          data-block-key="${escapeHtml(b.blockKey || '')}">
+          <i class="fa-solid fa-unlock"></i> Unblock
+        </button>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.btn-owner-panel-unblock').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleOwnerCodBlockToggleButton(btn);
+    });
+  });
+}
+
+function updateOwnerInvoiceActionButtons(order, prePhone = '') {
+  const btnModalCodBlock = document.getElementById('btn-owner-modal-cod-block');
+  const btnModalReturn = document.getElementById('btn-owner-modal-return-kitchen');
+  const status = String(order?.status || '').toLowerCase();
+
+  if (btnModalReturn) {
+    btnModalReturn.style.display = status === 'on_the_way' ? 'inline-flex' : 'none';
+    btnModalReturn.setAttribute('data-order-id', order?.id || '');
+  }
+
+  if (btnModalCodBlock) {
+    const target = resolveOwnerCodBlockTarget(order, prePhone);
+    if (!target.canBlock) {
+      btnModalCodBlock.style.display = 'none';
+      return;
+    }
+    btnModalCodBlock.style.display = 'inline-flex';
+    btnModalCodBlock.setAttribute('data-order-id', target.orderId);
+    btnModalCodBlock.setAttribute('data-phone', target.phone);
+    btnModalCodBlock.setAttribute('data-user-id', target.userId);
+    btnModalCodBlock.setAttribute('data-customer-name', target.customerName);
+    if (target.existingBlock) {
+      btnModalCodBlock.setAttribute('data-action', 'unblock');
+      btnModalCodBlock.setAttribute('data-block-key', target.existingBlock.blockKey || '');
+      btnModalCodBlock.classList.add('is-blocked');
+      btnModalCodBlock.innerHTML = '<i class="fa-solid fa-unlock"></i> Unblock COD';
+    } else {
+      btnModalCodBlock.setAttribute('data-action', 'block');
+      btnModalCodBlock.removeAttribute('data-block-key');
+      btnModalCodBlock.classList.remove('is-blocked');
+      btnModalCodBlock.innerHTML = '<i class="fa-solid fa-ban"></i> Block COD';
+    }
+  }
+}
+
+async function handleOwnerCodBlockToggleButton(btn) {
+  if (!btn) return;
+  const action = btn.getAttribute('data-action') || 'block';
+  const orderId = btn.getAttribute('data-order-id') || '';
+  const phone = btn.getAttribute('data-phone') || '';
+  const userId = btn.getAttribute('data-user-id') || '';
+  const customerName = btn.getAttribute('data-customer-name') || 'Customer';
+  const blockKey = btn.getAttribute('data-block-key') || '';
+
+  if (action === 'unblock') {
+    const displayTarget = phone ? `+91 ${phone}` : customerName;
+    if (!confirm(`Unblock Cash on Delivery (COD) for ${displayTarget}?`)) return;
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Unblocking...';
+    try {
+      await dataService.unblockCustomerCod({ blockKey, phone, userId });
+      showToast(`✅ COD unblocked for ${displayTarget}.`, 'success');
+      if (activeModalOrder) updateOwnerInvoiceActionButtons(activeModalOrder);
+      renderDashboard();
+    } catch (err) {
+      showToast(`⚠️ Failed to unblock COD: ${err?.message || 'Error'}`, 'error');
+      btn.innerHTML = prevHtml;
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+
+  openOwnerCodBlockModal({ orderId, phone, userId, customerName });
+}
+
+function openOwnerReturnKitchenModal(orderId) {
+  const modal = document.getElementById('owner-return-kitchen-modal');
+  if (!modal) return;
+  const norm = (v) => String(v || '').trim().replace(/^#/, '');
+  const orders = typeof dataService.getOrders === 'function' ? dataService.getOrders() : [];
+  const order = orders.find(o => o && norm(o.id) === norm(orderId));
+  if (!order || String(order.status || '').toLowerCase() !== 'on_the_way') {
+    showToast('Only orders currently Out for Delivery can be returned to kitchen.', 'warning');
+    return;
+  }
+
+  activeOwnerReturnOrderId = order.id;
+  const idLabel = document.getElementById('owner-return-order-id');
+  const subEl = document.getElementById('owner-return-customer-sub');
+  const noteEl = document.getElementById('owner-return-kitchen-note');
+  const blockCheckbox = document.getElementById('owner-return-kitchen-block-cod');
+  const blockWrap = document.getElementById('owner-return-kitchen-block-cod-wrap');
+  const target = resolveOwnerCodBlockTarget(order);
+
+  if (idLabel) idLabel.textContent = formatDisplayOrderId(order.id, order.pickupCode);
+  if (subEl) {
+    const phoneStr = target.phone ? ` (+91 ${target.phone})` : '';
+    const riderStr = order.assignedRiderName ? ` • Rider: ${order.assignedRiderName}` : '';
+    subEl.textContent = `${target.customerName}${phoneStr}${riderStr}`;
+  }
+  if (noteEl) noteEl.value = '';
+  if (blockCheckbox) blockCheckbox.checked = false;
+  if (blockWrap) blockWrap.style.display = (target.canBlock && !target.existingBlock) ? 'flex' : 'none';
+
+  document.querySelectorAll('.owner-return-reason-pill').forEach((p, idx) => {
+    if (idx === 0) {
+      p.classList.add('active');
+      selectedOwnerReturnReason = p.getAttribute('data-reason') || 'Rider called: Customer did not answer calls';
+    } else {
+      p.classList.remove('active');
+    }
+  });
+
+  modal.style.display = 'flex';
+  ownerBackNav.pushStep('owner-modal-return-kitchen', () => closeOwnerReturnKitchenModal());
+}
+
+function closeOwnerReturnKitchenModal() {
+  const modal = document.getElementById('owner-return-kitchen-modal');
+  if (modal) modal.style.display = 'none';
+  activeOwnerReturnOrderId = null;
+  ownerBackNav.removeStep('owner-modal-return-kitchen');
+}
+
+function openOwnerCodBlockModal(target = {}) {
+  const modal = document.getElementById('owner-cod-block-modal');
+  if (!modal) return;
+  if (!target.phone && !target.userId) {
+    showToast('No customer phone or account ID found on this order.', 'warning');
+    return;
+  }
+  activeOwnerCodBlockTarget = target;
+  const summaryEl = document.getElementById('owner-cod-block-summary');
+  const noteEl = document.getElementById('owner-cod-block-note');
+  if (summaryEl) {
+    const phoneStr = target.phone ? `+91 ${target.phone}` : 'Guest Account';
+    const orderStr = target.orderId ? ` • Order ${target.orderId}` : '';
+    summaryEl.textContent = `${target.customerName || 'Customer'} (${phoneStr})${orderStr}`;
+  }
+  if (noteEl) noteEl.value = '';
+
+  document.querySelectorAll('.owner-cod-block-reason-pill').forEach((p, idx) => {
+    if (idx === 0) {
+      p.classList.add('active');
+      selectedOwnerCodBlockReason = p.getAttribute('data-reason') || 'Customer refused COD order at doorstep';
+    } else {
+      p.classList.remove('active');
+    }
+  });
+
+  modal.style.display = 'flex';
+  ownerBackNav.pushStep('owner-modal-cod-block', () => closeOwnerCodBlockModal());
+}
+
+function closeOwnerCodBlockModal() {
+  const modal = document.getElementById('owner-cod-block-modal');
+  if (modal) modal.style.display = 'none';
+  activeOwnerCodBlockTarget = null;
+  ownerBackNav.removeStep('owner-modal-cod-block');
+}
+
+function initOwnerCodAndReturnControls() {
+  if (isOwnerCodControlsWired) return;
+  isOwnerCodControlsWired = true;
+
+  document.querySelectorAll('.owner-return-reason-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      document.querySelectorAll('.owner-return-reason-pill').forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      selectedOwnerReturnReason = pill.getAttribute('data-reason') || 'Rider called: Customer did not answer calls';
+    });
+  });
+
+  document.querySelectorAll('.owner-cod-block-reason-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      document.querySelectorAll('.owner-cod-block-reason-pill').forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      selectedOwnerCodBlockReason = pill.getAttribute('data-reason') || 'Customer refused COD order at doorstep';
+    });
+  });
+
+  const btnModalCodBlock = document.getElementById('btn-owner-modal-cod-block');
+  if (btnModalCodBlock) {
+    btnModalCodBlock.addEventListener('click', () => handleOwnerCodBlockToggleButton(btnModalCodBlock));
+  }
+
+  const btnModalReturn = document.getElementById('btn-owner-modal-return-kitchen');
+  if (btnModalReturn) {
+    btnModalReturn.addEventListener('click', () => {
+      const orderId = btnModalReturn.getAttribute('data-order-id') || activeModalOrder?.id;
+      if (orderId) openOwnerReturnKitchenModal(orderId);
+    });
+  }
+
+  const returnModal = document.getElementById('owner-return-kitchen-modal');
+  const btnCloseReturn = document.getElementById('btn-close-owner-return-modal');
+  const btnCancelReturn = document.getElementById('btn-cancel-owner-return');
+  if (btnCloseReturn) btnCloseReturn.addEventListener('click', closeOwnerReturnKitchenModal);
+  if (btnCancelReturn) btnCancelReturn.addEventListener('click', closeOwnerReturnKitchenModal);
+  if (returnModal) {
+    returnModal.addEventListener('click', (e) => {
+      if (e.target === returnModal) closeOwnerReturnKitchenModal();
+    });
+  }
+
+  const codModal = document.getElementById('owner-cod-block-modal');
+  const btnCloseCod = document.getElementById('btn-close-owner-cod-block-modal');
+  const btnCancelCod = document.getElementById('btn-cancel-owner-cod-block');
+  if (btnCloseCod) btnCloseCod.addEventListener('click', closeOwnerCodBlockModal);
+  if (btnCancelCod) btnCancelCod.addEventListener('click', closeOwnerCodBlockModal);
+  if (codModal) {
+    codModal.addEventListener('click', (e) => {
+      if (e.target === codModal) closeOwnerCodBlockModal();
+    });
+  }
+
+  const btnConfirmReturn = document.getElementById('btn-confirm-owner-return-kitchen');
+  if (btnConfirmReturn) {
+    btnConfirmReturn.addEventListener('click', async () => {
+      if (isSubmittingOwnerReturn || !activeOwnerReturnOrderId) return;
+      const norm = (v) => String(v || '').trim().replace(/^#/, '');
+      const orders = typeof dataService.getOrders === 'function' ? dataService.getOrders() : [];
+      const order = orders.find(o => o && norm(o.id) === norm(activeOwnerReturnOrderId));
+      const target = resolveOwnerCodBlockTarget(order);
+      const note = (document.getElementById('owner-return-kitchen-note')?.value || '').trim();
+      const fullReason = note ? `${selectedOwnerReturnReason}: ${note}` : selectedOwnerReturnReason;
+      const shouldBlockCod = Boolean(document.getElementById('owner-return-kitchen-block-cod')?.checked && target.canBlock);
+
+      isSubmittingOwnerReturn = true;
+      const origHtml = btnConfirmReturn.innerHTML;
+      btnConfirmReturn.disabled = true;
+      btnConfirmReturn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Returning...';
+
+      try {
+        const res = await dataService.staffReturnOrderToKitchen(activeOwnerReturnOrderId, {
+          reason: fullReason,
+          blockCod: shouldBlockCod,
+          blockCodReason: fullReason,
+          customerPhone: target.phone,
+          userId: target.userId,
+          customerName: target.customerName
+        });
+        const closedId = activeOwnerReturnOrderId;
+        closeOwnerReturnKitchenModal();
+        closeInvoiceModal();
+        renderDashboard();
+        if (res.codBlocked) {
+          showToast(`↩️ Order ${closedId} returned to kitchen (₹0 cash) & COD blocked.`, 'success');
+        } else if (res.codBlockError) {
+          showToast(`↩️ Order ${closedId} returned to kitchen, but COD block failed: ${res.codBlockError}`, 'warning');
+        } else {
+          showToast(`↩️ Order ${closedId} returned to kitchen & marked Undelivered.`, 'info');
+        }
+      } catch (err) {
+        showToast(`⚠️ Failed to return order to kitchen: ${err?.message || 'Error'}`, 'error');
+      } finally {
+        isSubmittingOwnerReturn = false;
+        btnConfirmReturn.disabled = false;
+        btnConfirmReturn.innerHTML = origHtml;
+      }
+    });
+  }
+
+  const btnConfirmCod = document.getElementById('btn-confirm-owner-cod-block');
+  if (btnConfirmCod) {
+    btnConfirmCod.addEventListener('click', async () => {
+      if (isSubmittingOwnerCodBlock || !activeOwnerCodBlockTarget) return;
+      const note = (document.getElementById('owner-cod-block-note')?.value || '').trim();
+      const fullReason = note ? `${selectedOwnerCodBlockReason}: ${note}` : selectedOwnerCodBlockReason;
+
+      isSubmittingOwnerCodBlock = true;
+      const origHtml = btnConfirmCod.innerHTML;
+      btnConfirmCod.disabled = true;
+      btnConfirmCod.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Blocking...';
+
+      try {
+        await dataService.blockCustomerCod({
+          phone: activeOwnerCodBlockTarget.phone,
+          userId: activeOwnerCodBlockTarget.userId,
+          customerName: activeOwnerCodBlockTarget.customerName,
+          orderId: activeOwnerCodBlockTarget.orderId,
+          reason: fullReason
+        });
+        const label = activeOwnerCodBlockTarget.phone ? `+91 ${activeOwnerCodBlockTarget.phone}` : activeOwnerCodBlockTarget.customerName;
+        closeOwnerCodBlockModal();
+        if (activeModalOrder) updateOwnerInvoiceActionButtons(activeModalOrder);
+        renderDashboard();
+        showToast(`🚫 Cash on Delivery blocked for ${label}.`, 'success');
+      } catch (err) {
+        showToast(`⚠️ Could not block COD: ${err?.message || 'Error'}`, 'error');
+      } finally {
+        isSubmittingOwnerCodBlock = false;
+        btnConfirmCod.disabled = false;
+        btnConfirmCod.innerHTML = origHtml;
+      }
+    });
+  }
+
+  const manualForm = document.getElementById('owner-manual-cod-block-form');
+  if (manualForm) {
+    manualForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const phoneInput = document.getElementById('owner-manual-cod-phone');
+      const nameInput = document.getElementById('owner-manual-cod-name');
+      const digits = (typeof dataService._normalizeCodPhone === 'function')
+        ? dataService._normalizeCodPhone(phoneInput?.value || '')
+        : String(phoneInput?.value || '').replace(/\D/g, '').slice(-10);
+      if (digits.length !== 10) {
+        showToast('Enter a valid 10-digit customer mobile number.', 'warning');
+        return;
+      }
+      const custName = String(nameInput?.value || '').trim() || 'Customer';
+      openOwnerCodBlockModal({
+        orderId: '',
+        phone: digits,
+        userId: '',
+        customerName: custName
+      });
+      if (phoneInput) phoneInput.value = '';
+      if (nameInput) nameInput.value = '';
+    });
+  }
 }
 
 // ==============================================================
@@ -2194,8 +2782,21 @@ function initActions() {
       if (rotateIcon) rotateIcon.classList.add('fa-spin');
       else btnRefresh.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Refreshing...';
 
-      await dataService.syncOrdersFromSupabase(true).catch(() => {});
-      await dataService.syncRidersFromSupabase(true).catch(() => {});
+      const shouldSyncHistory = Boolean(
+        ownerHistoryLoaded ||
+        activeView === 'view-reports' ||
+        activeView === 'view-fleet' ||
+        activeView === 'view-cash' ||
+        activeView === 'view-payouts' ||
+        OWNER_HISTORICAL_PERIODS.has(currentPeriod)
+      );
+      await Promise.allSettled([
+        (shouldSyncHistory && typeof dataService.loadOrderHistory === 'function')
+          ? dataService.loadOrderHistory(true)
+          : dataService.syncOrdersFromSupabase(true),
+        dataService.syncRidersFromSupabase(true),
+        typeof dataService.syncCodBlocksFromSupabase === 'function' ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([])
+      ]);
       renderDashboard();
 
       setTimeout(() => {
@@ -2481,6 +3082,7 @@ function initActions() {
 
   dataService.subscribeToChanges('km_rate_updated', () => renderDashboard());
   dataService.subscribeToChanges('payout_config_updated', () => renderDashboard());
+  dataService.subscribeToChanges('cod_blocks_updated', () => renderDashboard());
 }
 
 // ==============================================================
@@ -2967,6 +3569,16 @@ function switchOwnerView(viewId, recordStep = true) {
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
   renderDashboard();
+  if (
+    viewId === 'view-reports' ||
+    viewId === 'view-fleet' ||
+    viewId === 'view-cash' ||
+    viewId === 'view-payouts'
+  ) {
+    ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+      if (loaded) renderDashboard();
+    });
+  }
   if (viewId === 'view-fleet' && Date.now() - lastFleetTabSyncAt > 5000) {
     lastFleetTabSyncAt = Date.now();
     dataService.syncRidersFromSupabase(true).catch(() => {});
@@ -3079,9 +3691,10 @@ function renderCashSettlementsView(orders) {
       const codOrdersCount = Array.isArray(summary?.codOrders) ? summary.codOrders.length : 0;
       const isPending = r.cashHandoverStatus === 'pending_owner_approval';
       const takenTs = r.cashTakenAt || r.cashSettledAt;
+      const resolvedTakenTs = parseOrderTimestampMs(takenTs ?? r.cash_settled_at);
       let lastTakenTime = 'Never settled';
-      if (takenTs) {
-        const takenDate = new Date(Number(takenTs) || takenTs);
+      if (resolvedTakenTs) {
+        const takenDate = new Date(resolvedTakenTs);
         if (!isNaN(takenDate.getTime())) {
           const timePart = takenDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
           lastTakenTime = isSameCalendarDay(takenDate, new Date())
@@ -3662,8 +4275,8 @@ export function renderKmPayoutsView(orders) {
       }
 
       const payoutBalance = payoutSummary ? safeNumber(payoutSummary.payoutBalance) : calculatedPayout;
-      const paidDate = r.payoutPaidAt ? new Date(r.payoutPaidAt) : null;
-      const paidTs = paidDate && !isNaN(paidDate.getTime()) ? paidDate.getTime() : 0;
+      const paidTs = parseOrderTimestampMs(r.payoutPaidAt ?? r.payout_paid_at);
+      const paidDate = paidTs > 0 ? new Date(paidTs) : null;
 
       let isPaid = false;
       let paidTime = '';
@@ -3713,7 +4326,13 @@ export function renderKmPayoutsView(orders) {
           );
           return ts > mx ? ts : mx;
         }, 0);
-        const paidInPeriod = Boolean(isSingleHistoricalDay && paidTs && paidTs >= periodBounds.start.getTime() && paidTs <= periodBounds.end.getTime());
+        const paidInPeriod = Boolean(
+          isSingleHistoricalDay &&
+          paidTs &&
+          paidTs >= periodBounds.start.getTime() &&
+          paidTs <= periodBounds.end.getTime() &&
+          (!maxPeriodOrderTs || paidTs >= maxPeriodOrderTs)
+        );
         const settledLater = Boolean(
           !paidInPeriod &&
           paidTs &&
@@ -3736,6 +4355,7 @@ export function renderKmPayoutsView(orders) {
         : riderOrders.filter(o => String(o?.status || '').toLowerCase() === 'undelivered').length;
       const hasUnpaidPriorShift = (isLiveShift && payoutSummary) ? Boolean(payoutSummary.hasUnpaidPriorShift) : false;
       const priorUnpaidCount = (isLiveShift && payoutSummary) ? safeNumber(payoutSummary.priorUnpaidCount) : 0;
+      const needsHistSync = Boolean(isLiveShift && !ownerHistoryLoaded && (!paidTs || paidTs < (Date.now() - 46 * 60 * 60 * 1000)));
 
       return {
         pin: riderPinStr,
@@ -3748,6 +4368,7 @@ export function renderKmPayoutsView(orders) {
         undeliveredCount: undeliveredCountVal,
         hasUnpaidPriorShift,
         priorUnpaidCount,
+        needsHistSync,
         kms: (isLiveShift && payoutSummary) ? safeNumber(payoutSummary.totalKms) : roundedKms,
         modelBadge,
         calculatedPayout: (isLiveShift && payoutSummary) ? safeNumber(payoutSummary.exactEarnings ?? payoutSummary.totalEarnings) : calculatedPayout,
@@ -3763,19 +4384,38 @@ export function renderKmPayoutsView(orders) {
       };
     });
 
+    const buildPayoutStatusBadge = (st) => {
+      const priorBadgeLabel = st.hasUnpaidPriorShift
+        ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
+        : 'Unpaid';
+      const isLoadingHist = Boolean(ownerHistoryLoadPromise);
+      return (st.isPaid && st.hasUnpaidBalance)
+        ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} paid, ₹${formatInr(st.currentPayable)} due)</span>`
+        : (st.isPaid && (st.paidAmount > 0 || st.paidTime)
+          ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)}${st.paidTime ? ` (${st.paidTime})` : ''}</span>`
+          : (st.needsHistSync && st.calculatedPayout === 0 && !st.hasUnpaidBalance
+            ? `<span class="badge-payout-pending" style="background:#e0f2fe; color:#0369a1;"><i class="fa-solid fa-rotate ${isLoadingHist ? 'fa-spin' : ''}"></i> ${isLoadingHist ? 'Syncing prior shifts...' : 'Prior shifts unsynced'}</span>`
+            : (st.calculatedPayout === 0 && !st.hasUnpaidBalance
+              ? `<span class="badge-payout-paid" style="background:#f1f5f9; color:#64748b;"><i class="fa-solid fa-check"></i> Settled (₹0)</span>`
+              : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`)));
+    };
+
+    const buildZeroBalanceActionBtn = (st, extraClass = '') => {
+      const clsPrefix = extraClass ? `${extraClass} ` : '';
+      if (st.needsHistSync) {
+        const isLoading = Boolean(ownerHistoryLoadPromise);
+        return `<button type="button" class="btn-retry-payout-history btn-mark-payout-paid ${clsPrefix}" ${isLoading ? 'disabled style="opacity:0.7; cursor:wait;"' : 'style="background:#0284c7; color:#fff; cursor:pointer;"'}><i class="fa-solid fa-rotate ${isLoading ? 'fa-spin' : ''}"></i> ${isLoading ? 'Syncing...' : 'Sync History'}</button>`;
+      }
+      if (st.isPaid) {
+        return `<button type="button" class="btn-mark-payout-paid ${clsPrefix}" disabled style="opacity:0.6; cursor:default;"><i class="fa-solid fa-check"></i> Paid</button>`;
+      }
+      return `<button type="button" class="btn-mark-payout-paid ${clsPrefix}" disabled style="opacity:0.6; cursor:default;"><i class="fa-solid fa-minus"></i> No Dues</button>`;
+    };
+
     // Render Table
     if (tbody) {
       tbody.innerHTML = payoutList.map(st => {
-        const priorBadgeLabel = st.hasUnpaidPriorShift
-          ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
-          : 'Unpaid';
-        const statusBadge = (st.isPaid && st.hasUnpaidBalance)
-          ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} paid, ₹${formatInr(st.currentPayable)} due)</span>`
-          : (st.isPaid && (st.paidAmount > 0 || st.paidTime)
-            ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)}${st.paidTime ? ` (${st.paidTime})` : ''}</span>`
-            : (st.calculatedPayout === 0 && !st.hasUnpaidBalance
-              ? `<span class="badge-payout-paid" style="background:#f1f5f9; color:#64748b;"><i class="fa-solid fa-check"></i> Settled (₹0)</span>`
-              : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`));
+        const statusBadge = buildPayoutStatusBadge(st);
 
         let actionBtn = '';
         if (activeInFlightPayoutPins && activeInFlightPayoutPins.has(st.pin)) {
@@ -3796,7 +4436,7 @@ export function renderKmPayoutsView(orders) {
             </div>
           `;
         } else {
-          actionBtn = `<button type="button" class="btn-mark-payout-paid" disabled style="opacity:0.6; cursor:default;"><i class="fa-solid fa-check"></i> Paid</button>`;
+          actionBtn = buildZeroBalanceActionBtn(st);
         }
 
         const returnedSubLabel = st.undeliveredCount > 0
@@ -3831,16 +4471,7 @@ export function renderKmPayoutsView(orders) {
     // Render Mobile Cards (Collapsed by default, expandable on demand, with Call + Payout CTAs always visible)
     if (cardsContainer) {
       cardsContainer.innerHTML = payoutList.map(st => {
-        const priorBadgeLabel = st.hasUnpaidPriorShift
-          ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
-          : 'Unpaid';
-        const statusBadge = (st.isPaid && st.hasUnpaidBalance)
-          ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} paid, ₹${formatInr(st.currentPayable)} due)</span>`
-          : (st.isPaid && (st.paidAmount > 0 || st.paidTime)
-            ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)}${st.paidTime ? ` (${st.paidTime})` : ''}</span>`
-            : (st.calculatedPayout === 0 && !st.hasUnpaidBalance
-              ? `<span class="badge-payout-paid" style="background:#f1f5f9; color:#64748b;"><i class="fa-solid fa-check"></i> Settled (₹0)</span>`
-              : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`));
+        const statusBadge = buildPayoutStatusBadge(st);
 
         const borderStyle = (st.isPaid && !st.hasUnpaidBalance)
           ? 'border-left: 4px solid #10B981;'
@@ -3873,11 +4504,7 @@ export function renderKmPayoutsView(orders) {
                     <i class="fa-solid fa-bolt"></i> UPI ₹${formatInr(st.currentPayable)}
                   </button>
                 </div>
-              ` : `
-                <button type="button" class="btn-mark-payout-paid oc-action-btn" disabled style="opacity:0.6; cursor:default;">
-                  <i class="fa-solid fa-check"></i> Paid
-                </button>
-              `));
+              ` : buildZeroBalanceActionBtn(st, 'oc-action-btn')));
 
         return `
           <div class="rider-card-mobile owner-collapsible-card oc-ultra-compact ${isExpanded ? 'is-expanded' : ''}" style="${borderStyle}">
@@ -3936,6 +4563,14 @@ export function renderKmPayoutsView(orders) {
       }).join('');
       wireCollapsibleRiderCards(cardsContainer, expandedPayoutPins);
     }
+
+    // Wire Retry History Sync buttons if history wasn't loaded yet
+    document.querySelectorAll('.btn-retry-payout-history').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        ensureOwnerHistoricalOrdersLoaded(true).then(() => renderDashboard());
+      };
+    });
 
     // Wire Mark Paid button listeners
     document.querySelectorAll('.btn-mark-payout-paid').forEach(btn => {

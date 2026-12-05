@@ -261,6 +261,14 @@ test('STAGE 1: Public Image Delivery & Path Traversal Guards (r2-image.js)', asy
     const { req: req7, res: res7 } = createMockReqRes({ method: 'GET', query: { key: 'homepage/34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp' } });
     await r2ImageHandler(req7, res7);
     assert.notStrictEqual(res7.statusCode, 400);
+
+    const { req: req8, res: res8 } = createMockReqRes({ method: 'GET', query: { key: '34c6514b-d98d-4f05-8f42-baf71d9c49c4.webp' } });
+    await r2ImageHandler(req8, res8);
+    assert.notStrictEqual(res8.statusCode, 400);
+
+    const { req: reqUnlisted, res: resUnlisted } = createMockReqRes({ method: 'GET', query: { key: 'unlisted_root_file.webp' } });
+    await r2ImageHandler(reqUnlisted, resUnlisted);
+    assert.strictEqual(resUnlisted.statusCode, 400);
   });
 });
 
