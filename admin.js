@@ -684,7 +684,7 @@ const initAdminApp = () => {
       }
     }
     if (changed) {
-      syncReorderToggleUI('categories', btnReorderCategoriesToggle, categoriesGrid, true);
+      syncReorderToggleUI('categories', btnReorderCategoriesToggle, categoriesGrid, getMainMenuCategories().length > 1);
       syncReorderToggleUI('categoryDishes', btnReorderCatDishesToggle, categoryDishesGrid, false);
       syncReorderToggleUI('globalDishes', btnReorderGlobalDishesToggle, globalDishesResultsGrid, false);
       const cornerToggle = document.getElementById('btn-reorder-corner-dishes-toggle');
@@ -1239,7 +1239,7 @@ const initAdminApp = () => {
   if (btnReorderCategoriesToggle) {
     btnReorderCategoriesToggle.addEventListener('click', () => {
       reorderModeState.categories = !reorderModeState.categories;
-      syncReorderToggleUI('categories', btnReorderCategoriesToggle, categoriesGrid, true);
+      syncReorderToggleUI('categories', btnReorderCategoriesToggle, categoriesGrid, getMainMenuCategories().length > 1);
       if (reorderModeState.categories) {
         showToast('↕️ Drag any category card and drop it at the # you want. Tap Done when finished.', 'info');
       }
@@ -1325,8 +1325,44 @@ const initAdminApp = () => {
     }
   }
 
-  function syncOutOfStockBadgeCount(dishesList) {
+  // Separate Savera Main Menu categories & dishes from Corner-owned menus (Corners stay strictly inside #view-corners)
+  function isCornerOwnedCategory(cat) {
+    return Boolean(cat && String(cat.cornerId || cat.corner_id || '').trim());
+  }
+
+  function getMainMenuCategories(categoriesList) {
+    const list = Array.isArray(categoriesList) ? categoriesList : (dataService.getCategories() || []);
+    return list.filter(c => !isCornerOwnedCategory(c));
+  }
+
+  function getCornerCategoryKeysSet(categoriesList) {
+    const list = Array.isArray(categoriesList) ? categoriesList : (dataService.getCategories() || []);
+    const keys = new Set();
+    list.forEach(c => {
+      if (!isCornerOwnedCategory(c)) return;
+      if (c.id) keys.add(String(c.id).trim().toLowerCase());
+      if (c.slug) keys.add(String(c.slug).trim().toLowerCase());
+    });
+    return keys;
+  }
+
+  function isCornerOwnedDish(dish, cornerCatKeys = null) {
+    if (!dish) return false;
+    if (String(dish.cornerId || dish.corner_id || '').trim()) return true;
+    const keys = cornerCatKeys || getCornerCategoryKeysSet();
+    const dCat = String(dish.category || '').trim().toLowerCase();
+    return Boolean(dCat && keys.has(dCat));
+  }
+
+  function getMainMenuDishes(dishesList, categoriesList) {
     const list = Array.isArray(dishesList) ? dishesList : (dataService.getDishes() || []);
+    const keys = getCornerCategoryKeysSet(categoriesList);
+    return list.filter(d => !isCornerOwnedDish(d, keys));
+  }
+
+  function syncOutOfStockBadgeCount(dishesList) {
+    const rawList = Array.isArray(dishesList) ? dishesList : (dataService.getDishes() || []);
+    const list = getMainMenuDishes(rawList);
     const outCount = list.filter(d => d && d.inStock === false).length;
     if (adminOutOfStockCount) adminOutOfStockCount.textContent = String(outCount);
     if (btnAdminOutOfStockFilter) {
@@ -1589,9 +1625,11 @@ const initAdminApp = () => {
       pendingDeferredMenuRender = true;
       return;
     }
-    const categories = dataService.getCategories();
-    const dishes = dataService.getDishes();
-    syncOutOfStockBadgeCount(dishes);
+    const allCategories = dataService.getCategories();
+    const rawDishes = dataService.getDishes();
+    const categories = getMainMenuCategories(allCategories);
+    const dishes = getMainMenuDishes(rawDishes, allCategories);
+    syncOutOfStockBadgeCount(rawDishes);
 
     if (categoriesCountBadge) {
       categoriesCountBadge.textContent = `${categories.length} Categories`;
@@ -1756,7 +1794,7 @@ const initAdminApp = () => {
     }
 
     // Update category dropdown in Add/Edit Dish Modal
-    updateCategoryDropdowns(categories);
+    updateCategoryDropdowns(allCategories, dishCornerSelect?.value || '');
   }
 
   function populateCornerSelects() {
@@ -1837,6 +1875,11 @@ const initAdminApp = () => {
         if (prevBase > 0) dishPriceInput.value = prevBase;
       }
       syncDishTwoPriceMode(cid);
+      const prevCatVal = dishCategorySelect ? dishCategorySelect.value : '';
+      updateCategoryDropdowns(dataService.getCategories(), cid);
+      if (dishCategorySelect && prevCatVal && Array.from(dishCategorySelect.options).some(o => o.value === prevCatVal)) {
+        dishCategorySelect.value = prevCatVal;
+      }
     });
   }
 
@@ -1854,15 +1897,19 @@ const initAdminApp = () => {
   if (dishCornerPriceInput) dishCornerPriceInput.addEventListener('input', recalcCustomerDishPrice);
   if (dishOwnerMarkupInput) dishOwnerMarkupInput.addEventListener('input', recalcCustomerDishPrice);
 
-  function updateCategoryDropdowns(categories) {
+  function updateCategoryDropdowns(categories, cornerIdFilter = '') {
     if (dishCategorySelect) {
-      const hasComboCat = Array.isArray(categories) && categories.some(c => isComboCategory(c));
-      const comboOpt = hasComboCat ? '' : '<option value="combos">🍱 Combos</option>';
-      dishCategorySelect.innerHTML = comboOpt + categories.map(c => {
-        const cid = (c.cornerId || c.corner_id) ? String(c.cornerId || c.corner_id).trim().toLowerCase() : '';
-        const cornerObj = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
-        const cornerSuffix = cornerObj ? ` [${cornerObj.name}]` : '';
-        return `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}${escapeHtml(cornerSuffix)}</option>`;
+      const cleanCorner = String(cornerIdFilter || '').trim().toLowerCase();
+      const allCats = Array.isArray(categories) ? categories : [];
+      const scopedCats = cleanCorner
+        ? allCats.filter(c => String(c.cornerId || c.corner_id || '').trim().toLowerCase() === cleanCorner)
+        : getMainMenuCategories(allCats);
+      const hasComboCat = scopedCats.some(c => isComboCategory(c));
+      const comboOpt = (hasComboCat || (cleanCorner && scopedCats.length > 0))
+        ? ''
+        : '<option value="combos">🍱 Combos</option>';
+      dishCategorySelect.innerHTML = comboOpt + scopedCats.map(c => {
+        return `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`;
       }).join('');
     }
     populateCornerSelects();
@@ -2244,7 +2291,11 @@ const initAdminApp = () => {
 
       const sortOrder = catSortOrderInput ? normalizeSortOrder(catSortOrderInput.value.trim()) : null;
       const catCornerId = catCornerSelect ? (String(catCornerSelect.value || '').trim().toLowerCase() || null) : null;
-      const prevOrderedCatIds = dataService.getCategories().map(c => c.id);
+      const prevOrderedCatIds = dataService.getCategories()
+        .filter(c => catCornerId
+          ? String(c.cornerId || c.corner_id || '').trim().toLowerCase() === catCornerId
+          : !isCornerOwnedCategory(c))
+        .map(c => c.id);
 
       if (editId === 'all' || editId === 'cat-all') {
         const saveRes = (typeof dataService.setAllCategoryImage === 'function')
@@ -2510,12 +2561,13 @@ const initAdminApp = () => {
     }
     const categories = dataService.getCategories();
     const cat = categories.find(c => c.slug === currentOpenedCategorySlug || c.id === currentOpenedCategorySlug);
-    if (!cat) {
+    if (!cat || isCornerOwnedCategory(cat)) {
       closeCategoryDetail();
       return;
     }
 
-    const allDishes = dataService.getDishes();
+    const rawDishes = dataService.getDishes();
+    const allDishes = getMainMenuDishes(rawDishes, categories);
     const categoryDishes = allDishes.filter(d => d.category === cat.slug || d.category === cat.id);
 
     // Update Category Detail Header
@@ -3080,25 +3132,37 @@ const initAdminApp = () => {
     dishNameInput.placeholder = isComboMode ? 'e.g. Chicken Biryani + 2pc Kebab Combo' : 'e.g. Signature Double Smash Burger';
     currentDishGdriveFileId = '';
     
-    if (defaultCategorySlug) {
-      dishCategorySelect.value = defaultCategorySlug;
-    } else if (opts && typeof opts.cornerId === 'string' && opts.cornerId.trim()) {
-      const targetCid = opts.cornerId.trim().toLowerCase();
-      const cornerCat = dataService.getCategories().find(c => String(c.cornerId || c.corner_id || '').trim().toLowerCase() === targetCid);
-      if (cornerCat && dishCategorySelect) {
-        dishCategorySelect.value = cornerCat.slug || cornerCat.id;
-      }
-    } else if (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all') {
-      dishCategorySelect.value = currentOpenedCategorySlug;
-    }
-
-    populateCornerSelects();
-    const activeCatSlug = dishCategorySelect?.value || '';
-    const activeCatObj = dataService.getCategories().find(c => c.slug === activeCatSlug || c.id === activeCatSlug);
+    const allCategories = dataService.getCategories();
+    const fallbackCatObj = defaultCategorySlug
+      ? allCategories.find(c => c.slug === defaultCategorySlug || c.id === defaultCategorySlug)
+      : (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all'
+        ? allCategories.find(c => c.slug === currentOpenedCategorySlug || c.id === currentOpenedCategorySlug)
+        : null);
     const defaultCornerId = (opts && typeof opts.cornerId === 'string')
       ? opts.cornerId.trim().toLowerCase()
-      : (activeCatObj?.cornerId || activeCatObj?.corner_id || '');
+      : String(fallbackCatObj?.cornerId || fallbackCatObj?.corner_id || '').trim().toLowerCase();
+
+    updateCategoryDropdowns(allCategories, defaultCornerId);
     if (dishCornerSelect) dishCornerSelect.value = defaultCornerId;
+
+    let targetCategorySlug = defaultCategorySlug || '';
+    if (!targetCategorySlug && defaultCornerId) {
+      const cornerCat = allCategories.find(c => String(c.cornerId || c.corner_id || '').trim().toLowerCase() === defaultCornerId);
+      if (cornerCat) targetCategorySlug = cornerCat.slug || cornerCat.id;
+    } else if (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all') {
+      if (!targetCategorySlug && !defaultCornerId) targetCategorySlug = currentOpenedCategorySlug;
+    }
+    if (dishCategorySelect && targetCategorySlug) {
+      if (!Array.from(dishCategorySelect.options).some(o => o.value === targetCategorySlug)) {
+        const opt = document.createElement('option');
+        opt.value = targetCategorySlug;
+        opt.textContent = fallbackCatObj
+          ? `${fallbackCatObj.emoji || '🍽️'} ${fallbackCatObj.name}`
+          : (targetCategorySlug === 'combos' ? '🍱 Combos' : targetCategorySlug);
+        dishCategorySelect.appendChild(opt);
+      }
+      dishCategorySelect.value = targetCategorySlug;
+    }
 
     dishPriceInput.value = isComboMode ? '249' : '199';
     if (dishCornerPriceInput) dishCornerPriceInput.value = dishPriceInput.value;
@@ -3149,13 +3213,16 @@ const initAdminApp = () => {
 
   function openAddComboModal(opts = {}) {
     const categories = dataService.getCategories();
-    updateCategoryDropdowns(categories);
-    const comboCat = categories.find(c => isComboCategory(c));
+    const explicitCornerId = (opts && typeof opts.cornerId === 'string') ? opts.cornerId.trim().toLowerCase() : '';
+    const scopedCats = explicitCornerId
+      ? categories.filter(c => String(c.cornerId || c.corner_id || '').trim().toLowerCase() === explicitCornerId)
+      : getMainMenuCategories(categories);
+    updateCategoryDropdowns(categories, explicitCornerId);
+    const comboCat = scopedCats.find(c => isComboCategory(c));
     const targetSlug = comboCat ? (comboCat.slug || comboCat.id) : 'combos';
-    const explicitCornerId = (opts && typeof opts.cornerId === 'string') ? opts.cornerId : undefined;
     openAddDishModal(targetSlug, {
       isCombo: true,
-      ...(explicitCornerId !== undefined ? { cornerId: explicitCornerId } : {})
+      ...(typeof opts?.cornerId === 'string' ? { cornerId: opts.cornerId } : {})
     });
   }
 
@@ -3177,13 +3244,23 @@ const initAdminApp = () => {
 
     const categories = dataService.getCategories();
     const matchedCategory = categories.find(c => c.slug === dish.category || c.id === dish.category);
-    if (dishCategorySelect) {
-      dishCategorySelect.value = matchedCategory ? (matchedCategory.slug || matchedCategory.id) : dish.category;
-    }
-
-    populateCornerSelects();
-    const currentDishCornerId = (dish.cornerId || dish.corner_id) ? String(dish.cornerId || dish.corner_id).trim().toLowerCase() : '';
+    const currentDishCornerId = (dish.cornerId || dish.corner_id)
+      ? String(dish.cornerId || dish.corner_id).trim().toLowerCase()
+      : String(matchedCategory?.cornerId || matchedCategory?.corner_id || '').trim().toLowerCase();
+    updateCategoryDropdowns(categories, currentDishCornerId);
     if (dishCornerSelect) dishCornerSelect.value = currentDishCornerId;
+    if (dishCategorySelect) {
+      const targetCatValue = matchedCategory ? (matchedCategory.slug || matchedCategory.id) : dish.category;
+      if (targetCatValue && !Array.from(dishCategorySelect.options).some(o => o.value === targetCatValue)) {
+        const opt = document.createElement('option');
+        opt.value = targetCatValue;
+        opt.textContent = matchedCategory
+          ? `${matchedCategory.emoji || '🍽️'} ${matchedCategory.name}`
+          : (targetCatValue === 'combos' ? '🍱 Combos' : targetCatValue);
+        dishCategorySelect.appendChild(opt);
+      }
+      dishCategorySelect.value = targetCatValue;
+    }
     const pricingList = typeof dataService.getCornerPricing === 'function' ? dataService.getCornerPricing() : [];
     const pRow = pricingList.find(p => (p.dish_id || p.dishId) === dish.id);
     const resolvedBasePrice = pRow ? Number(pRow.corner_price ?? pRow.cornerPrice ?? dish.price) : (dish.cornerPrice !== undefined ? Number(dish.cornerPrice) : Number(dish.price || 0));
@@ -3368,8 +3445,10 @@ const initAdminApp = () => {
       pendingDeferredMenuRender = true;
       return;
     }
-    const allDishes = dataService.getDishes() || [];
-    syncOutOfStockBadgeCount(allDishes);
+    const rawDishes = dataService.getDishes() || [];
+    const allCategories = dataService.getCategories() || [];
+    syncOutOfStockBadgeCount(rawDishes);
+    const allDishes = getMainMenuDishes(rawDishes, allCategories);
 
     if (!globalDishSearchQuery && !showingAllItemsOrder && !showingOutOfStockOnly) {
       globalDishSearchResultsPanel.style.display = 'none';
@@ -3937,7 +4016,11 @@ const initAdminApp = () => {
     }
 
     try {
-      const prevOrderedDishIds = dataService.getDishes().map(d => d.id);
+      const allDishesSnapshot = dataService.getDishes() || [];
+      const prevOrderedDishIds = (dishCornerId
+        ? allDishesSnapshot.filter(d => String(d?.cornerId || d?.corner_id || '').trim().toLowerCase() === dishCornerId)
+        : getMainMenuDishes(allDishesSnapshot)
+      ).map(d => d.id);
       if (editId) {
         const prevDish = dataService.getDishes().find(d => d.id === editId);
         const prevSortOrder = prevDish ? normalizeSortOrder(prevDish.sortOrder ?? prevDish.sort_order) : null;
@@ -7684,7 +7767,9 @@ const initAdminApp = () => {
 
   // Simulated Test Order Generator (Simulates customer order placement with full alarm)
   async function generateTestOrder() {
-    const dishes = dataService.getDishes();
+    const rawDishes = dataService.getDishes();
+    const mainMenuDishes = getMainMenuDishes(rawDishes);
+    const dishes = mainMenuDishes.length > 0 ? mainMenuDishes : rawDishes;
     const availableDishes = dishes.filter(d => d.inStock !== false);
     const list = availableDishes.length > 0 ? availableDishes : dishes;
     const randomDish1 = list[Math.floor(Math.random() * list.length)] || { name: 'Signature Double Burger', price: 12.99 };

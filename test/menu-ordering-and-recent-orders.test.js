@@ -700,4 +700,27 @@ describe('Menu Display Ordering & Customer Recently Ordered (Zero DB Log Ingesti
     assert.match(notifJs, /k !== 'savera-map-tiles-v1'/);
     assert.match(notifJs, /path\.includes\('delivery'\)/);
   });
+
+  it('17. Admin Menu strictly isolates Main Kitchen categories/dishes from Corner menus (Corners stay inside Corners tab)', () => {
+    const adminJs = readProjectFile('admin.js');
+
+    assert.match(adminJs, /function isCornerOwnedCategory\(cat\)/);
+    assert.match(adminJs, /function getMainMenuCategories\(categoriesList\)/);
+    assert.match(adminJs, /function isCornerOwnedDish\(dish,\s*cornerCatKeys/);
+    assert.match(adminJs, /function getMainMenuDishes\(dishesList,\s*categoriesList\)/);
+
+    const sliceFn = (sig, len = 600) => {
+      const idx = adminJs.indexOf(sig);
+      assert.ok(idx >= 0, `Missing ${sig}`);
+      return adminJs.slice(idx, idx + len);
+    };
+
+    // renderCategories, renderCategoryDishes, renderGlobalDishes, syncOutOfStockBadgeCount & updateCategoryDropdowns must scope out corner menus
+    assert.match(sliceFn('function syncOutOfStockBadgeCount('), /getMainMenuDishes\(/);
+    assert.match(sliceFn('function renderCategories()'), /getMainMenuCategories\(/);
+    assert.match(sliceFn('function renderCategoryDishes()', 800), /isCornerOwnedCategory\(cat\)[\s\S]*getMainMenuDishes\(/);
+    assert.match(sliceFn('function renderGlobalDishes()'), /getMainMenuDishes\(/);
+    assert.match(adminJs, /function updateCategoryDropdowns\(categories,\s*cornerIdFilter = ''\)/);
+    assert.match(sliceFn('function openAddComboModal('), /getMainMenuCategories\(categories\)/);
+  });
 });
