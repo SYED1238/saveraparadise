@@ -15,6 +15,7 @@ import {
   invalidateKitchenStoreSettingsCache,
   invalidateRiderDutyCache
 } from './order-action.js';
+import { invalidateCheckoutSettingsCache } from './checkout.js';
 import {
   toStorefrontCorner,
   toCornerPartnerProfile,
@@ -1468,6 +1469,12 @@ export default async function handler(req, res) {
             if (existingSettings.mainCornerImage && !settings.mainCornerImage) {
               settings.mainCornerImage = existingSettings.mainCornerImage;
             }
+            if (settings.codEnabled === undefined && existingSettings.codEnabled !== undefined) {
+              settings.codEnabled = existingSettings.codEnabled !== false;
+            }
+          }
+          if (settings.codEnabled !== undefined) {
+            settings.codEnabled = settings.codEnabled !== false;
           }
         } catch (preserveErr) {
           console.warn('[AdminStore] Could not inspect existing payoutConfig before save_settings:', preserveErr?.message || preserveErr);
@@ -1482,6 +1489,7 @@ export default async function handler(req, res) {
         invalidateOrderActionMemoryCache({ invalidateSettings: true, preserveSyncOrders: true });
         invalidateKitchenStoreSettingsCache();
         invalidateAdminStoreSettingsCache();
+        invalidateCheckoutSettingsCache();
         return res.status(200).json({ success: true, data });
       }
 

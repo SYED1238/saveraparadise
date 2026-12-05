@@ -6745,7 +6745,8 @@ body.admin-body .kitchen-alarm-banner button:focus-visible {
   #toast-container,
   #admin-connection-banner,
   .admin-connection-banner,
-  #pending-overdue-alert-banner {
+  #pending-overdue-alert-banner,
+  #admin-cod-disabled-banner {
     display: none !important;
   }
 
@@ -7723,6 +7724,65 @@ html, body, .admin-body {
   margin-bottom: 16px;
   box-shadow: 0 2px 8px rgba(217, 119, 6, 0.08);
   flex-wrap: wrap;
+}
+
+/* Global COD Turned Off Banner */
+.admin-cod-disabled-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #FEF2F2;
+  border: 1.5px solid #FECACA;
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.08);
+  flex-wrap: wrap;
+}
+
+.cod-disabled-banner-content {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cod-disabled-banner-content strong {
+  font-size: 0.94rem;
+  color: #991B1B;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cod-disabled-banner-content span {
+  font-size: 0.82rem;
+  color: #B91C1C;
+}
+
+.cod-disabled-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-cod-banner-enable {
+  background: #DC2626;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 9999px;
+  padding: 7px 14px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.15s ease;
+}
+
+.btn-cod-banner-enable:hover {
+  background: #B91C1C;
 }
 
 .stale-banner-content {

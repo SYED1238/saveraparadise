@@ -51,6 +51,11 @@ let authoritativeDishesCachedAt = 0;
 let authoritativeSettingsCache = null;
 let authoritativeSettingsCachedAt = 0;
 
+export function invalidateCheckoutSettingsCache() {
+  authoritativeSettingsCache = null;
+  authoritativeSettingsCachedAt = 0;
+}
+
 async function fetchAuthoritativeSettings() {
   const now = Date.now();
   if (authoritativeSettingsCache && (now - authoritativeSettingsCachedAt < 5000)) {
@@ -323,7 +328,8 @@ export default async function handler(req, res) {
     offerMinOrder: 199,
     offerDiscountPercent: 20,
     kitchenPrepMinMins: 15,
-    kitchenPrepMaxMins: 20
+    kitchenPrepMaxMins: 20,
+    codEnabled: true
   };
   const [dishesRes, serverSettings, serverCorners, serverCornerPricing] = await Promise.all([
     fetchAuthoritativeDishes().catch(() => null),
@@ -659,6 +665,8 @@ export default async function handler(req, res) {
     isTestEnv
   });
 
+  const codDisabledGlobal = Boolean(settings?.codEnabled === false);
+
   // Generate tamper-proof HMAC verification token
   const checkoutPayload = {
     subtotal: computedSubtotal,
@@ -683,6 +691,8 @@ export default async function handler(req, res) {
     pickupCornerId: cornerEval.routing.pickupCornerId,
     cornerAccounting: cornerEval.cornerAccounting,
     userPhone: phoneDigits ? String(phoneDigits).slice(-10) : null,
+    codEnabled: !codDisabledGlobal,
+    codDisabledGlobal,
     codBlocked: Boolean(codBlockStatus.blocked),
     codBlockedReason: codBlockStatus.entry?.reason || null,
     verifiedAt: Date.now(),
@@ -718,6 +728,8 @@ export default async function handler(req, res) {
     kitchenPrepMinMins: prepMinMins,
     kitchenPrepMaxMins: prepMaxMins,
     prepSource: bagPrep.source,
+    codEnabled: !codDisabledGlobal,
+    codDisabledGlobal,
     codBlocked: Boolean(codBlockStatus.blocked),
     codBlockedReason: codBlockStatus.entry?.reason || null,
     signature: checkoutToken,

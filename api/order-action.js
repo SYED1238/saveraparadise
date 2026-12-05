@@ -68,6 +68,9 @@ let sharedActiveOrdersSnapshot = null;
 let sharedActiveOrdersSnapshotAt = 0;
 let kitchenPollStoreSettingsCache = null;
 let kitchenPollStoreSettingsCachedAt = 0;
+const COD_SETTINGS_CACHE_TTL_MS = 5000;
+let codStoreSettingsCache = null;
+let codStoreSettingsCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
 const syncOrdersCacheByKey = new Map();
 let lastPendingCashfreeSweepAt = 0;
@@ -161,6 +164,8 @@ export function invalidateOrderActionMemoryCache(options = {}) {
   if (options?.invalidateSettings === true) {
     kitchenPollStoreSettingsCachedAt = 0;
     kitchenPollStoreSettingsCache = null;
+    codStoreSettingsCachedAt = 0;
+    codStoreSettingsCache = null;
   }
   if (options?.preserveSyncOrders !== true) {
     syncOrdersCacheByKey.clear();
@@ -182,6 +187,8 @@ export const invalidateKitchenPollCache = invalidateOrderActionMemoryCache;
 export function invalidateKitchenStoreSettingsCache() {
   kitchenPollStoreSettingsCachedAt = 0;
   kitchenPollStoreSettingsCache = null;
+  codStoreSettingsCachedAt = 0;
+  codStoreSettingsCache = null;
 }
 
 export async function purgeKitchenStoreSettingsEdgeCache() {
@@ -507,6 +514,27 @@ async function getCachedKitchenStoreSettings(sb, now = Date.now()) {
   return kitchenPollStoreSettingsCache;
 }
 
+async function getCodStoreSettings(sb, now = Date.now(), isTestMode = false) {
+  if (!isTestMode && codStoreSettingsCache && (now - codStoreSettingsCachedAt < COD_SETTINGS_CACHE_TTL_MS)) {
+    return codStoreSettingsCache;
+  }
+  try {
+    const { data, error } = await sb
+      .from('store_settings')
+      .select('settings')
+      .eq('id', 'restaurant_config')
+      .maybeSingle();
+    if (!error && data?.settings && typeof data.settings === 'object') {
+      codStoreSettingsCache = data.settings;
+      codStoreSettingsCachedAt = now;
+      return codStoreSettingsCache;
+    }
+    return null;
+  } catch {
+    return isTestMode ? null : codStoreSettingsCache;
+  }
+}
+
 const RESTAURANT_COORDINATES = { lat: 12.72088913328626, lng: 77.28051033981335 };
 const MAX_RIDER_PICKUP_RADIUS_KM = 3.0;
 
@@ -721,11 +749,14 @@ export default async function handler(req, res) {
         userId: body.userId || body.user_id,
         isTestEnv: true
       });
+      const codDisabledGlobal = Boolean(body?.storeSettings?.codEnabled === false || globalThis.__TEST_COD_ENABLED__ === false);
       res.setHeader('Cache-Control', 'private, no-store');
       return res.status(200).json({
         success: true,
+        codEnabled: !codDisabledGlobal,
+        codDisabledGlobal,
         codBlocked: Boolean(checkRes.blocked),
-        reason: checkRes.entry?.reason || null
+        reason: codDisabledGlobal ? (checkRes.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen') : (checkRes.entry?.reason || null)
       });
     }
 
@@ -824,6 +855,21 @@ export default async function handler(req, res) {
       const isStaff = auth && auth.valid;
 
       if (!isStaff) {
+        const codDisabledGlobal = Boolean(
+          decoded?.codDisabledGlobal === true ||
+          decoded?.codEnabled === false ||
+          body?.storeSettings?.codEnabled === false ||
+          globalThis.__TEST_COD_ENABLED__ === false
+        );
+        if (codDisabledGlobal) {
+          return res.status(403).json({
+            error: 'Cash on Delivery Disabled',
+            code: 'COD_DISABLED_GLOBAL',
+            codBlocked: true,
+            codDisabledGlobal: true,
+            message: 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI/Cards to place your order.'
+          });
+        }
         const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
         const orderUserId = orderData.user_id || orderData.userId || '';
         const codCheck = await checkCustomerCodBlocked(null, { phone: orderPhone, userId: orderUserId, isTestEnv: true });
@@ -2569,16 +2615,22 @@ export default async function handler(req, res) {
       }
 
       case 'check_cod_eligibility': {
-        const checkRes = await checkCustomerCodBlocked(sb, {
-          phone: body.phone || body.customerPhone,
-          userId: body.userId || body.user_id,
-          isTestEnv
-        });
+        const [checkRes, storeSettings] = await Promise.all([
+          checkCustomerCodBlocked(sb, {
+            phone: body.phone || body.customerPhone,
+            userId: body.userId || body.user_id,
+            isTestEnv
+          }),
+          getCodStoreSettings(sb, Date.now(), isTestEnv)
+        ]);
+        const codDisabledGlobal = Boolean(storeSettings && storeSettings.codEnabled === false);
         res.setHeader('Cache-Control', 'private, no-store');
         return res.status(200).json({
           success: true,
+          codEnabled: !codDisabledGlobal,
+          codDisabledGlobal,
           codBlocked: Boolean(checkRes.blocked),
-          reason: checkRes.entry?.reason || null
+          reason: codDisabledGlobal ? (checkRes.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen') : (checkRes.entry?.reason || null)
         });
       }
 
@@ -3700,7 +3752,24 @@ export default async function handler(req, res) {
 
           const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
           const orderUserId = orderData.user_id || orderData.userId || '';
-          const codCheck = await checkCustomerCodBlocked(sb, { phone: orderPhone, userId: orderUserId, isTestEnv });
+          const [codCheck, storeSettings] = await Promise.all([
+            checkCustomerCodBlocked(sb, { phone: orderPhone, userId: orderUserId, isTestEnv }),
+            getCodStoreSettings(sb, Date.now(), isTestEnv)
+          ]);
+          const codDisabledGlobal = Boolean(
+            decoded.codDisabledGlobal === true ||
+            decoded.codEnabled === false ||
+            (storeSettings && storeSettings.codEnabled === false)
+          );
+          if (codDisabledGlobal) {
+            return res.status(403).json({
+              error: 'Cash on Delivery Disabled',
+              code: 'COD_DISABLED_GLOBAL',
+              codBlocked: true,
+              codDisabledGlobal: true,
+              message: 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI/Cards to place your order.'
+            });
+          }
           if (decoded.codBlocked || codCheck.blocked) {
             const blockReason = codCheck.entry?.reason || decoded?.codBlockedReason || 'COD disabled for this customer';
             return res.status(403).json({

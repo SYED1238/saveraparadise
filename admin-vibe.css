@@ -565,7 +565,8 @@ body.admin-body #view-orders .btn-admin-wa {
 }
 
 body.admin-body #view-orders .pending-overdue-alert-banner,
-body.admin-body #view-orders .stale-shift-orders-banner {
+body.admin-body #view-orders .stale-shift-orders-banner,
+body.admin-body #view-orders .admin-cod-disabled-banner {
   border-radius: 22px;
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);

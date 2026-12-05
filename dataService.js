@@ -254,6 +254,8 @@ export const DEFAULT_SETTINGS = {
   kitchenAlarmMode: 'r2_custom',
   // Kitchen Dispatch Mode: true = 'accepted' orders directly advance to 'ready_for_pickup' and alarm riders; false = 2-step (accepted -> cooking -> ready_for_pickup)
   directDispatchOnPrep: false,
+  // Cash on Delivery (COD) Global Toggle: true = COD & Online enabled; false = Online UPI/Cards payment only
+  codEnabled: true,
   // Kitchen Preparing Time window (minutes added to rider transit for storefront & live tracker ETA)
   kitchenPrepMinMins: 15,
   kitchenPrepMaxMins: 20,
@@ -6146,6 +6148,7 @@ class QuickBiteDataService {
             const merged = {
               ...DEFAULT_SETTINGS,
               ...raw,
+              codEnabled: raw?.codEnabled !== false,
               restaurantPhone: phone,
               helpline: phone
             };
@@ -7665,6 +7668,32 @@ class QuickBiteDataService {
       };
     }
 
+    // 1b. Global COD Toggle Guard: block customer COD order creation if kitchen turned COD off
+    const isOrderPaidOnline = Boolean(
+      orderData.isPaidOnline ||
+      orderData.is_paid_online ||
+      String(orderData.paymentMethod || orderData.payment_method || '').toLowerCase() === 'online'
+    );
+    if (
+      settings.codEnabled === false &&
+      !isOrderPaidOnline &&
+      !orderData.isDemo &&
+      !orderData.bypassCodCheck &&
+      this.portalType === 'customer' &&
+      !this.isStaffAuthorized()
+    ) {
+      const msg = 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI/Cards to place your order.';
+      return {
+        success: false,
+        reason: 'cod_disabled_global',
+        code: 'COD_DISABLED_GLOBAL',
+        codBlocked: true,
+        codDisabledGlobal: true,
+        error: new Error(msg),
+        message: msg
+      };
+    }
+
     // 2. Dish Stock Integrity Check: reject if any item is marked out of stock
     const dishes = this.getDishes();
     const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
@@ -7983,7 +8012,8 @@ class QuickBiteDataService {
           success: false,
           error,
           code: actionErr?.data?.code || actionRes?.code || null,
-          codBlocked: Boolean(actionErr?.data?.codBlocked || actionRes?.codBlocked)
+          codBlocked: Boolean(actionErr?.data?.codBlocked || actionRes?.codBlocked),
+          codDisabledGlobal: Boolean(actionErr?.data?.codDisabledGlobal || actionRes?.codDisabledGlobal)
         };
       }
     } catch (err) {
@@ -8017,7 +8047,8 @@ class QuickBiteDataService {
         success: false,
         error: err,
         code: err?.data?.code || null,
-        codBlocked: Boolean(err?.data?.codBlocked)
+        codBlocked: Boolean(err?.data?.codBlocked),
+        codDisabledGlobal: Boolean(err?.data?.codDisabledGlobal)
       };
     }
 
@@ -8791,6 +8822,7 @@ class QuickBiteDataService {
       // Minimum order value setting (0 = no minimum order limit)
       parsed.minOrderValue = Math.max(0, Number(parsed.minOrderValue !== undefined ? parsed.minOrderValue : (parsed.minOrder ?? 0)));
       parsed.minOrder = parsed.minOrderValue;
+      parsed.codEnabled = parsed.codEnabled !== false;
       const normalizedPrep = getKitchenPrepTimeRange(parsed);
       parsed.kitchenPrepMinMins = normalizedPrep.minMins;
       parsed.kitchenPrepMaxMins = normalizedPrep.maxMins;
@@ -8824,6 +8856,7 @@ class QuickBiteDataService {
     // Preserve fixed backend coordinates
     const toSave = {
       ...mergedInput,
+      codEnabled: mergedInput.codEnabled !== false,
       restaurantLat: RESTAURANT_COORDINATES.lat,
       restaurantLng: RESTAURANT_COORDINATES.lng,
       restaurantPhone: phone,
@@ -9177,6 +9210,25 @@ class QuickBiteDataService {
     const updated = {
       ...current,
       directDispatchOnPrep: Boolean(enabled)
+    };
+    try {
+      const syncPromise = this.saveSettings(updated);
+      return this._wrapWithSettingsPromise ? this._wrapWithSettingsPromise(updated, syncPromise) : updated;
+    } catch {
+      return updated;
+    }
+  }
+
+  isCodEnabled(settingsOverride = null) {
+    const s = settingsOverride || this.getSettings();
+    return Boolean(s?.codEnabled !== false);
+  }
+
+  setCodEnabled(enabled) {
+    const current = this.getSettings();
+    const updated = {
+      ...current,
+      codEnabled: Boolean(enabled)
     };
     try {
       const syncPromise = this.saveSettings(updated);
@@ -12782,14 +12834,24 @@ class QuickBiteDataService {
   async checkCustomerCodEligibility({ phone = '', userId = '' } = {}) {
     try {
       const res = await this._orderAction('check_cod_eligibility', { phone, userId });
+      const serverCodEnabled = res?.codEnabled !== false && res?.codDisabledGlobal !== true;
       return {
         success: true,
         codBlocked: Boolean(res?.codBlocked),
+        codDisabledGlobal: Boolean(res?.codDisabledGlobal || !serverCodEnabled),
+        codEnabled: serverCodEnabled,
         reason: res?.reason || null
       };
     } catch (err) {
       console.warn('[DataService] checkCustomerCodEligibility warning:', err?.message || err);
-      return { success: false, codBlocked: false, reason: null };
+      const localCodEnabled = this.isCodEnabled();
+      return {
+        success: false,
+        codBlocked: false,
+        codDisabledGlobal: !localCodEnabled,
+        codEnabled: localCodEnabled,
+        reason: null
+      };
     }
   }
 

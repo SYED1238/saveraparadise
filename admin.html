@@ -227,6 +227,17 @@
                 </div>
               </button>
 
+              <!-- 0b. Cash on Delivery (COD) Global Toggle -->
+              <button type="button" class="admin-dropdown-item" id="btn-admin-cod-toggle" role="menuitem" title="Turn Cash on Delivery (COD) ON or OFF for all storefront orders">
+                <div class="adi-icon adi-emerald" id="cod-toggle-icon-wrap">
+                  <i class="fa-solid fa-money-bill-wave" id="cod-toggle-icon"></i>
+                </div>
+                <div class="adi-text">
+                  <span class="adi-title" id="cod-toggle-label">Cash on Delivery: ON</span>
+                  <span class="adi-desc" id="cod-toggle-desc">COD &amp; Online UPI/Cards enabled</span>
+                </div>
+              </button>
+
               <!-- 1. Ringtone Sound Mode Toggle -->
               <button type="button" class="admin-dropdown-item" id="btn-admin-alarm-toggle" role="menuitem" title="Switch Kitchen Alarm Sound">
                 <div class="adi-icon adi-purple" id="alarm-toggle-icon-wrap">
@@ -613,6 +624,19 @@
         </div>
       </div>
 
+      <!-- Global COD Turned Off Banner (Shown only when Kitchen disables COD globally) -->
+      <div class="admin-cod-disabled-banner" id="admin-cod-disabled-banner" style="display: none;" role="status">
+        <div class="cod-disabled-banner-content">
+          <strong><i class="fa-solid fa-ban"></i> Cash on Delivery (COD) is Turned OFF</strong>
+          <span>Storefront checkout is currently accepting Online Payments (UPI / Cards / NetBanking) only.</span>
+        </div>
+        <div class="cod-disabled-banner-actions">
+          <button type="button" class="btn-cod-banner-enable" id="btn-banner-enable-cod">
+            <i class="fa-solid fa-money-bill-wave"></i> Turn COD Back ON
+          </button>
+        </div>
+      </div>
+
       <!-- Orders List Container -->
       <div class="orders-cards-container" id="orders-cards-container">
         <!-- Dynamically rendered order cards -->
@@ -904,6 +928,57 @@
                 <i class="fa-solid fa-floppy-disk"></i> Save Dispatch Mode Settings
               </button>
               <button type="button" class="btn btn-secondary btn-close-hours-panel" data-target="hours-card-dispatch" style="margin-left: 8px;">
+                <i class="fa-solid fa-chevron-up"></i> Close Settings
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- 3b. CASH ON DELIVERY (COD) GLOBAL CONTROL (ACCORDION CARD) -->
+      <div class="admin-card-section offer-settings-section cod-control-section" id="hours-card-cod" style="margin-top: 24px;">
+        <div class="section-title-bar offer-collapsible-header" id="hours-header-cod" role="button" tabindex="0" aria-expanded="false" aria-controls="hours-body-cod">
+          <div class="offer-header-main">
+            <div class="title-with-count">
+              <span class="section-icon">💵</span>
+              <h2>Cash on Delivery (COD) Control</h2>
+              <span class="count-pill offer-status-pill" id="cod-mode-badge">COD Active</span>
+            </div>
+            <div class="offer-collapsed-summary" id="cod-collapsed-summary">
+              <span class="offer-summary-chip"><i class="fa-solid fa-money-bill-wave"></i> Status: <strong id="summary-cod-status">Accepting COD</strong></span>
+              <span class="offer-summary-chip"><i class="fa-solid fa-wallet"></i> Checkout: <strong id="summary-cod-checkout">COD + Online UPI/Cards</strong></span>
+            </div>
+            <span class="section-hint">Turn Cash on Delivery ON or OFF for all customer orders. Online UPI, Cards, and NetBanking always remain active.</span>
+          </div>
+          <div class="offer-header-actions">
+            <button type="button" class="btn-toggle-offer-accordion" id="btn-toggle-cod" aria-expanded="false" aria-controls="hours-body-cod">
+              <span class="toggle-btn-text">Edit Settings</span>
+              <i class="fa-solid fa-chevron-down toggle-chevron"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="offer-collapsible-body" id="hours-body-cod" style="display: none;">
+          <form id="form-cod-control" class="admin-form cod-control-form" novalidate>
+            <div class="offer-toggle-row" style="margin-bottom: 1.25rem;">
+              <div class="offer-toggle-info">
+                <strong style="display: flex; align-items: center; gap: 8px;">
+                  <span id="cod-card-status-icon">💵</span>
+                  <span>Cash on Delivery (COD): <span id="cod-card-status-label" style="color: var(--color-success, #16a34a);">Enabled (COD &amp; Online Active)</span></span>
+                </strong>
+                <span>Turn OFF to temporarily disable Cash on Delivery across the storefront. Customers will be asked to pay Online via UPI or Cards.</span>
+              </div>
+              <label class="admin-switch" for="toggle-cod-enabled">
+                <input type="checkbox" id="toggle-cod-enabled" checked>
+                <span class="admin-slider round"></span>
+              </label>
+            </div>
+
+            <div class="hours-card-actions">
+              <button type="submit" class="btn btn-brand-primary" id="btn-save-cod-mode">
+                <i class="fa-solid fa-floppy-disk"></i> Save COD Settings
+              </button>
+              <button type="button" class="btn btn-secondary btn-close-hours-panel" data-target="hours-card-cod" style="margin-left: 8px;">
                 <i class="fa-solid fa-chevron-up"></i> Close Settings
               </button>
             </div>

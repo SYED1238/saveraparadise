@@ -20,6 +20,7 @@ import {
   purgeKitchenStoreSettingsEdgeCache,
   purgeRiderDutyEdgeCache
 } from './order-action.js';
+import { invalidateCheckoutSettingsCache } from './checkout.js';
 import {
   toStorefrontCorner,
   toCornerPartnerProfile,
@@ -1749,6 +1750,12 @@ export async function onRequest(context) {
             if (existingSettings.mainCornerImage && !settings.mainCornerImage) {
               settings.mainCornerImage = existingSettings.mainCornerImage;
             }
+            if (settings.codEnabled === undefined && existingSettings.codEnabled !== undefined) {
+              settings.codEnabled = existingSettings.codEnabled !== false;
+            }
+          }
+          if (settings.codEnabled !== undefined) {
+            settings.codEnabled = settings.codEnabled !== false;
           }
         } catch (preserveErr) {
           console.warn('[AdminStore] Could not inspect existing payoutConfig before save_settings:', preserveErr?.message || preserveErr);
@@ -1763,6 +1770,7 @@ export async function onRequest(context) {
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
         await purgeKitchenStoreSettingsEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
+        invalidateCheckoutSettingsCache();
         return jsonResponse({ success: true, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 

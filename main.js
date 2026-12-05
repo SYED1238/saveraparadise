@@ -8457,11 +8457,30 @@ function initStorefrontApp() {
 
   let selectedCheckoutPayment = 'cod'; // Cash on Delivery default
   let isCodBlockedForCheckout = false;
+  let isCodBlockedForCustomer = false;
+  let isCodDisabledGlobally = false;
   let codBlockedCheckoutReason = '';
   let codEligibilityRequestSeq = 0;
 
-  function applyCheckoutCodRestriction(blocked, reason = '') {
-    isCodBlockedForCheckout = Boolean(blocked);
+  function applyCheckoutCodRestriction(blocked, reason = '', options = {}) {
+    const hasGlobalOpt = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'globalOff'));
+    const hasCustomerOpt = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'customerBlocked'));
+    if (hasGlobalOpt) {
+      isCodDisabledGlobally = Boolean(options.globalOff);
+    }
+    if (hasCustomerOpt) {
+      isCodBlockedForCustomer = Boolean(options.customerBlocked);
+    } else if (!hasGlobalOpt) {
+      isCodBlockedForCustomer = Boolean(blocked);
+    }
+    const localGlobalOff = typeof dataService?.isCodEnabled === 'function'
+      ? !dataService.isCodEnabled()
+      : (dataService?.getSettings?.()?.codEnabled === false);
+    if (!hasGlobalOpt && localGlobalOff) {
+      isCodDisabledGlobally = true;
+    }
+
+    isCodBlockedForCheckout = Boolean(blocked || isCodDisabledGlobally || isCodBlockedForCustomer);
     codBlockedCheckoutReason = String(reason || '').trim();
     if (paymentCardCod) {
       paymentCardCod.classList.toggle('disabled', isCodBlockedForCheckout);
@@ -8471,7 +8490,9 @@ function initStorefrontApp() {
       radioPaymentCod.disabled = isCodBlockedForCheckout;
     }
     if (paymentBadgeCod) {
-      paymentBadgeCod.textContent = isCodBlockedForCheckout ? 'Disabled' : 'Pay at Doorstep';
+      paymentBadgeCod.textContent = isCodDisabledGlobally
+        ? 'Turned Off'
+        : (isCodBlockedForCheckout ? 'Disabled' : 'Pay at Doorstep');
       paymentBadgeCod.style.background = isCodBlockedForCheckout ? '#FEE2E2' : '';
       paymentBadgeCod.style.color = isCodBlockedForCheckout ? '#DC2626' : '';
     }
@@ -8479,16 +8500,37 @@ function initStorefrontApp() {
       codBlockedNotice.style.display = isCodBlockedForCheckout ? 'block' : 'none';
     }
     if (codBlockedNoticeText && isCodBlockedForCheckout) {
-      const reasonSuffix = codBlockedCheckoutReason ? ` (${codBlockedCheckoutReason})` : '';
-      codBlockedNoticeText.textContent = `Cash on Delivery is disabled for your number${reasonSuffix}. Please pay online via UPI or Cards to place your order.`;
+      if (isCodDisabledGlobally) {
+        codBlockedNoticeText.textContent = 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI or Cards to place your order.';
+      } else {
+        const reasonSuffix = codBlockedCheckoutReason ? ` (${codBlockedCheckoutReason})` : '';
+        codBlockedNoticeText.textContent = `Cash on Delivery is disabled for your number${reasonSuffix}. Please pay online via UPI or Cards to place your order.`;
+      }
     }
     if (isCodBlockedForCheckout) {
       selectCheckoutPaymentMode('online');
     }
   }
 
+  function syncCheckoutCodGlobalState() {
+    const wasGlobalOff = isCodDisabledGlobally;
+    const globalOff = typeof dataService?.isCodEnabled === 'function'
+      ? !dataService.isCodEnabled()
+      : (dataService?.getSettings?.()?.codEnabled === false);
+    applyCheckoutCodRestriction(globalOff || isCodBlockedForCustomer, codBlockedCheckoutReason, {
+      globalOff,
+      customerBlocked: isCodBlockedForCustomer
+    });
+    if (!wasGlobalOff && globalOff && modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) {
+      showToast('🚫 Cash on Delivery was turned off by the kitchen. Switched to Online Payment.', 'warning');
+    }
+  }
+
   async function refreshCheckoutCodEligibility(addressOverride = null) {
-    if (typeof dataService?.checkCustomerCodEligibility !== 'function') return;
+    if (typeof dataService?.checkCustomerCodEligibility !== 'function') {
+      syncCheckoutCodGlobalState();
+      return;
+    }
     const reqId = ++codEligibilityRequestSeq;
     const addresses = getCurrentAddresses();
     const selAddr = addressOverride || addresses.find(a => a.id === selectedAddressId) || addresses[0] || null;
@@ -8496,7 +8538,20 @@ function initStorefrontApp() {
     const userId = currentUser?.id || '';
     const result = await dataService.checkCustomerCodEligibility({ phone, userId });
     if (reqId !== codEligibilityRequestSeq) return;
-    applyCheckoutCodRestriction(Boolean(result?.codBlocked), result?.reason || '');
+    const localGlobalOff = typeof dataService?.isCodEnabled === 'function'
+      ? !dataService.isCodEnabled()
+      : (dataService?.getSettings?.()?.codEnabled === false);
+    const globalOff = result?.success
+      ? Boolean(result?.codDisabledGlobal || result?.codEnabled === false)
+      : localGlobalOff;
+    if (result?.success && globalOff !== localGlobalOff && typeof dataService?.syncSettingsFromSupabase === 'function') {
+      dataService.syncSettingsFromSupabase('fresh').catch(() => {});
+    }
+    const customerBlocked = Boolean(result?.codBlocked);
+    applyCheckoutCodRestriction(globalOff || customerBlocked, result?.reason || '', {
+      globalOff,
+      customerBlocked
+    });
   }
 
   function renderCheckoutAddresses() {
@@ -8842,16 +8897,26 @@ function initStorefrontApp() {
       checkoutBillTotal.textContent = summaryTotal.textContent || '₹0';
     }
 
-    // Reset payment selection to Cash on Delivery (then immediately apply COD eligibility check)
-    applyCheckoutCodRestriction(false, '');
-    selectedCheckoutPayment = 'cod';
-    if (radioPaymentCod) radioPaymentCod.checked = true;
-    if (radioPaymentOnline) radioPaymentOnline.checked = false;
-    if (paymentCardCod) paymentCardCod.classList.add('selected');
-    if (paymentCardOnline) paymentCardOnline.classList.remove('selected');
-    if (checkoutBillPayment) checkoutBillPayment.textContent = 'Cash on Delivery (COD)';
-    const orderLbl = document.getElementById('btn-place-order-label') || btnPlaceOrderLabel;
-    if (orderLbl) orderLbl.textContent = 'Place Order • Cash on Delivery';
+    // Reset payment selection (apply global COD setting immediately, then refresh per-customer eligibility)
+    const localGlobalCodOff = typeof dataService?.isCodEnabled === 'function'
+      ? !dataService.isCodEnabled()
+      : (dataService?.getSettings?.()?.codEnabled === false);
+    isCodBlockedForCustomer = false;
+    isCodDisabledGlobally = localGlobalCodOff;
+    applyCheckoutCodRestriction(localGlobalCodOff, '', {
+      globalOff: localGlobalCodOff,
+      customerBlocked: false
+    });
+    if (!localGlobalCodOff) {
+      selectedCheckoutPayment = 'cod';
+      if (radioPaymentCod) radioPaymentCod.checked = true;
+      if (radioPaymentOnline) radioPaymentOnline.checked = false;
+      if (paymentCardCod) paymentCardCod.classList.add('selected');
+      if (paymentCardOnline) paymentCardOnline.classList.remove('selected');
+      if (checkoutBillPayment) checkoutBillPayment.textContent = 'Cash on Delivery (COD)';
+      const orderLbl = document.getElementById('btn-place-order-label') || btnPlaceOrderLabel;
+      if (orderLbl) orderLbl.textContent = 'Place Order • Cash on Delivery';
+    }
 
     openCheckoutModalInternal();
     backNav.pushStep(
@@ -8917,7 +8982,12 @@ function initStorefrontApp() {
   // Payment Selection Handlers
   function selectCheckoutPaymentMode(mode) {
     if (mode !== 'online' && isCodBlockedForCheckout) {
-      showToast('🚫 Cash on Delivery is disabled for your number. Please pay online via UPI or Cards.', 'warning');
+      showToast(
+        isCodDisabledGlobally
+          ? '🚫 Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI or Cards.'
+          : '🚫 Cash on Delivery is disabled for your number. Please pay online via UPI or Cards.',
+        'warning'
+      );
       mode = 'online';
     }
     selectedCheckoutPayment = mode === 'online' ? 'online' : 'cod';
@@ -9255,6 +9325,10 @@ function initStorefrontApp() {
         if (btnPlaceOrderFinal) {
           btnPlaceOrderFinal.disabled = false;
           btnPlaceOrderFinal.innerHTML = originalBtnHtml;
+          if (selectedCheckoutPayment === 'online') {
+            const lbl = document.getElementById('btn-place-order-label') || btnPlaceOrderLabel;
+            if (lbl) lbl.textContent = 'Place Order • Pay Online';
+          }
         }
         if (clearTurnstile) {
           activeTurnstileToken = '';
@@ -9281,6 +9355,23 @@ function initStorefrontApp() {
           const remainingMs = settings.pauseUntil - Date.now();
           const minsLeft = Math.ceil(remainingMs / 60000);
           showToast(`⚡ Kitchen Rush Alert: Orders are temporarily paused for another ${minsLeft} min${minsLeft === 1 ? '' : 's'}.`, 'warning');
+          resetSubmitState();
+          return;
+        }
+
+        // 1b. Global / per-customer COD guard before checkout verification
+        if (selectedCheckoutPayment !== 'online' && (settings.codEnabled === false || isCodBlockedForCheckout)) {
+          const globalOff = Boolean(settings.codEnabled === false || isCodDisabledGlobally);
+          applyCheckoutCodRestriction(true, codBlockedCheckoutReason, {
+            globalOff,
+            customerBlocked: isCodBlockedForCustomer
+          });
+          showToast(
+            globalOff
+              ? '🚫 Cash on Delivery is currently turned off by the kitchen. Switched to Online Payment — tap Place Order to pay online.'
+              : '🚫 Cash on Delivery is disabled for your number. Switched to Online Payment — tap Place Order to pay online.',
+            'warning'
+          );
           resetSubmitState();
           return;
         }
@@ -9626,10 +9717,20 @@ function initStorefrontApp() {
               }
               newOrder.checkoutSignature = checkoutData.signature || checkoutData.checkoutToken || '';
             }
-            if (checkoutData?.codBlocked) {
-              applyCheckoutCodRestriction(true, checkoutData.codBlockedReason || '');
+            if (checkoutData?.codDisabledGlobal || checkoutData?.codBlocked) {
+              const globalOff = Boolean(checkoutData?.codDisabledGlobal);
+              const customerBlocked = Boolean(checkoutData?.codBlocked);
+              applyCheckoutCodRestriction(true, checkoutData.codBlockedReason || '', {
+                globalOff,
+                customerBlocked
+              });
               if (selectedCheckoutPayment !== 'online') {
-                showToast('🚫 Cash on Delivery is disabled for your number. Switched to Online Payment — tap Place Order to pay online.', 'warning');
+                showToast(
+                  globalOff
+                    ? '🚫 Cash on Delivery is currently turned off by the kitchen. Switched to Online Payment — tap Place Order to pay online.'
+                    : '🚫 Cash on Delivery is disabled for your number. Switched to Online Payment — tap Place Order to pay online.',
+                  'warning'
+                );
                 resetSubmitState();
                 return;
               }
@@ -9666,7 +9767,12 @@ function initStorefrontApp() {
 
           const CashfreeFn = await waitForCashfreeSdk(3500);
           if (!CashfreeFn) {
-            showToast('⚠️ Payment gateway is still loading. Please try again in a moment or use Cash on Delivery.', 'error');
+            showToast(
+              isCodBlockedForCheckout
+                ? '⚠️ Payment gateway is still loading. Please try again in a moment.'
+                : '⚠️ Payment gateway is still loading. Please try again in a moment or use Cash on Delivery.',
+              'error'
+            );
             resetSubmitState();
             return;
           }
@@ -9700,7 +9806,7 @@ function initStorefrontApp() {
               sessionStorage.removeItem('savera_pending_online_order');
               localStorage.removeItem('savera_pending_online_order');
             } catch {}
-            showToast(`❌ ${pgData.message || pgData.error || 'Could not initialize online payment. Please try again or choose COD.'}`, 'error');
+            showToast(`❌ ${pgData.message || pgData.error || (isCodBlockedForCheckout ? 'Could not initialize online payment. Please try again.' : 'Could not initialize online payment. Please try again or choose COD.')}`, 'error');
             resetSubmitState();
             return;
           }
@@ -9879,9 +9985,13 @@ function initStorefrontApp() {
         // Add new COD order to dataService & Supabase Cloud
         const addResult = await dataService.addOrder(newOrder);
         if (addResult && addResult.success === false) {
-          if (addResult.code === 'COD_BLOCKED' || addResult.codBlocked) {
-            applyCheckoutCodRestriction(true, addResult.error?.message || '');
-            showToast(`🚫 ${addResult.error?.message || 'Cash on Delivery is disabled for your number. Please pay online.'}`, 'error');
+          if (addResult.code === 'COD_DISABLED_GLOBAL' || addResult.code === 'COD_BLOCKED' || addResult.codBlocked || addResult.codDisabledGlobal) {
+            const globalOff = Boolean(addResult.code === 'COD_DISABLED_GLOBAL' || addResult.codDisabledGlobal);
+            applyCheckoutCodRestriction(true, addResult.error?.message || '', {
+              globalOff,
+              customerBlocked: !globalOff && Boolean(addResult.codBlocked)
+            });
+            showToast(`🚫 ${addResult.error?.message || (globalOff ? 'Cash on Delivery is turned off by the kitchen. Please pay online.' : 'Cash on Delivery is disabled for your number. Please pay online.')}`, 'error');
             resetSubmitState();
             return;
           }
@@ -10203,6 +10313,7 @@ function initStorefrontApp() {
       renderCartOrderLimitUI();
       updateLiveOrderTrackPulse();
       updateHeroDeliveryDistanceBadge();
+      if (typeof syncCheckoutCodGlobalState === 'function') syncCheckoutCodGlobalState();
       if (typeof updateProfileHelpSupportUI === 'function') updateProfileHelpSupportUI();
       syncStorefrontCardsWithDataService();
       renderCart();
@@ -10299,6 +10410,7 @@ function initStorefrontApp() {
       renderCartOrderLimitUI();
       updateLiveOrderTrackPulse();
       updateHeroDeliveryDistanceBadge();
+      if (typeof syncCheckoutCodGlobalState === 'function') syncCheckoutCodGlobalState();
       if (typeof updateProfileHelpSupportUI === 'function') updateProfileHelpSupportUI();
       syncStorefrontCardsWithDataService();
       renderCart();

@@ -6635,6 +6635,73 @@ const initAdminApp = () => {
 
   updateDirectDispatchUI();
 
+  // Cash on Delivery (COD) Global Toggle UI & Controls
+  const btnAdminCodToggle = document.getElementById('btn-admin-cod-toggle');
+  const codToggleLabel = document.getElementById('cod-toggle-label');
+  const codToggleDesc = document.getElementById('cod-toggle-desc');
+  const codToggleIconWrap = document.getElementById('cod-toggle-icon-wrap');
+  const codToggleIcon = document.getElementById('cod-toggle-icon');
+  const toggleCodEnabled = document.getElementById('toggle-cod-enabled');
+  const codModeBadge = document.getElementById('cod-mode-badge');
+  const summaryCodStatus = document.getElementById('summary-cod-status');
+  const summaryCodCheckout = document.getElementById('summary-cod-checkout');
+  const codCardStatusIcon = document.getElementById('cod-card-status-icon');
+  const codCardStatusLabel = document.getElementById('cod-card-status-label');
+  const formCodControl = document.getElementById('form-cod-control');
+  const adminCodDisabledBanner = document.getElementById('admin-cod-disabled-banner');
+  const btnBannerEnableCod = document.getElementById('btn-banner-enable-cod');
+
+  function updateCodControlUI() {
+    const isCodOn = dataService.isCodEnabled
+      ? dataService.isCodEnabled()
+      : (dataService.getSettings()?.codEnabled !== false);
+    if (codToggleLabel) {
+      codToggleLabel.textContent = isCodOn ? 'Cash on Delivery: ON' : 'Cash on Delivery: OFF';
+    }
+    if (codToggleDesc) {
+      codToggleDesc.textContent = isCodOn ? 'COD & Online UPI/Cards enabled' : 'Turned OFF — Online UPI/Cards only';
+    }
+    if (codToggleIconWrap) {
+      codToggleIconWrap.className = isCodOn ? 'adi-icon adi-emerald' : 'adi-icon adi-rose';
+    }
+    if (codToggleIcon) {
+      codToggleIcon.className = isCodOn ? 'fa-solid fa-money-bill-wave' : 'fa-solid fa-ban';
+    }
+    if (btnAdminCodToggle) {
+      btnAdminCodToggle.title = isCodOn
+        ? 'Cash on Delivery is ON — Click to turn OFF COD for all storefront orders'
+        : 'Cash on Delivery is OFF (Online UPI/Cards only) — Click to turn COD back ON';
+    }
+    if (toggleCodEnabled) {
+      toggleCodEnabled.checked = isCodOn;
+    }
+    if (codModeBadge) {
+      codModeBadge.textContent = isCodOn ? 'COD Active' : 'COD Turned Off';
+      codModeBadge.className = isCodOn ? 'count-pill offer-status-pill' : 'count-pill offer-status-pill paused';
+      codModeBadge.style.background = isCodOn ? '' : '#FEE2E2';
+      codModeBadge.style.color = isCodOn ? '' : '#991B1B';
+    }
+    if (summaryCodStatus) {
+      summaryCodStatus.textContent = isCodOn ? 'Accepting COD' : 'Turned Off';
+      summaryCodStatus.style.color = isCodOn ? '' : '#DC2626';
+    }
+    if (summaryCodCheckout) {
+      summaryCodCheckout.textContent = isCodOn ? 'COD + Online UPI/Cards' : 'Online UPI/Cards Only';
+    }
+    if (codCardStatusIcon) {
+      codCardStatusIcon.textContent = isCodOn ? '💵' : '🚫';
+    }
+    if (codCardStatusLabel) {
+      codCardStatusLabel.textContent = isCodOn ? 'Enabled (COD & Online Active)' : 'Disabled (Online UPI/Cards Only)';
+      codCardStatusLabel.style.color = isCodOn ? 'var(--color-success, #16a34a)' : '#DC2626';
+    }
+    if (adminCodDisabledBanner) {
+      adminCodDisabledBanner.style.display = isCodOn ? 'none' : 'flex';
+    }
+  }
+
+  updateCodControlUI();
+
   function updateReturnStockDailyUI() {
     const isEnabled = dataService.isReturnStockEveryDay
       ? dataService.isReturnStockEveryDay()
@@ -7392,6 +7459,100 @@ const initAdminApp = () => {
     });
   }
 
+  // Cash on Delivery (COD) Global Toggle Controller
+  let isSavingGlobalCod = false;
+  const btnSaveCodMode = document.getElementById('btn-save-cod-mode');
+  async function toggleGlobalCodMode(forcedVal = null, { notifyIfUnchanged = false } = {}) {
+    if (isSavingGlobalCod) {
+      updateCodControlUI();
+      return;
+    }
+    const current = dataService.isCodEnabled
+      ? dataService.isCodEnabled()
+      : (dataService.getSettings()?.codEnabled !== false);
+    const newVal = (forcedVal !== null) ? Boolean(forcedVal) : !current;
+    if (forcedVal !== null && newVal === current) {
+      updateCodControlUI();
+      if (notifyIfUnchanged) {
+        showToast(
+          newVal
+            ? '💵 Cash on Delivery (COD) is ON.'
+            : '🚫 Cash on Delivery (COD) is OFF (Online UPI/Cards only).',
+          'success'
+        );
+      }
+      return;
+    }
+
+    isSavingGlobalCod = true;
+    if (btnAdminCodToggle) btnAdminCodToggle.disabled = true;
+    if (btnBannerEnableCod) btnBannerEnableCod.disabled = true;
+    if (toggleCodEnabled) toggleCodEnabled.disabled = true;
+    if (btnSaveCodMode) btnSaveCodMode.disabled = true;
+    const prevSettings = { ...(dataService.getSettings() || {}) };
+    const curSettings = { ...prevSettings, codEnabled: newVal };
+    dataService.settingsCache = curSettings;
+    try {
+      localStorage.setItem('quickbite_settings', JSON.stringify(curSettings));
+    } catch (_) {}
+
+    updateCodControlUI();
+
+    try {
+      const res = typeof dataService.setCodEnabled === 'function'
+        ? await dataService.setCodEnabled(newVal)
+        : await dataService.saveSettings(curSettings);
+      assertCloudSettingsSynced(res);
+      if (newVal) {
+        showToast('💵 Cash on Delivery (COD) turned ON: Customers can now pay via COD or Online.', 'success');
+      } else {
+        showToast('🚫 Cash on Delivery (COD) turned OFF: Customers can only pay Online (UPI/Cards).', 'warning');
+      }
+    } catch (err) {
+      console.warn('[Admin] Failed to persist codEnabled to cloud settings:', err);
+      dataService.settingsCache = prevSettings;
+      try {
+        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+      } catch (_) {}
+      updateCodControlUI();
+      showToast(`⚠️ Could not sync COD setting to cloud: ${err?.message || 'Check connection'}`, 'error');
+    } finally {
+      isSavingGlobalCod = false;
+      if (btnAdminCodToggle) btnAdminCodToggle.disabled = false;
+      if (btnBannerEnableCod) btnBannerEnableCod.disabled = false;
+      if (toggleCodEnabled) toggleCodEnabled.disabled = false;
+      if (btnSaveCodMode) btnSaveCodMode.disabled = false;
+    }
+  }
+
+  if (btnAdminCodToggle) {
+    btnAdminCodToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleGlobalCodMode();
+    });
+  }
+
+  if (btnBannerEnableCod) {
+    btnBannerEnableCod.addEventListener('click', () => {
+      toggleGlobalCodMode(true);
+    });
+  }
+
+  if (toggleCodEnabled) {
+    toggleCodEnabled.addEventListener('change', () => {
+      toggleGlobalCodMode(toggleCodEnabled.checked);
+    });
+  }
+
+  if (formCodControl) {
+    formCodControl.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const isChecked = toggleCodEnabled ? toggleCodEnabled.checked : true;
+      toggleGlobalCodMode(isChecked, { notifyIfUnchanged: true });
+      document.querySelector('.btn-close-hours-panel[data-target="hours-card-cod"]')?.click();
+    });
+  }
+
   // Unlock audio on any user gesture across the admin portal (persists across gestures for iPad/tablet longevity)
   const unlockAudioOnGesture = () => {
     const ctx = getAudioContext();
@@ -7864,6 +8025,7 @@ const initAdminApp = () => {
         refreshActiveKitchenAlarmAudio();
       }
       updateDirectDispatchUI();
+      if (typeof updateCodControlUI === 'function') updateCodControlUI();
       if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
     }
   });
@@ -7878,6 +8040,7 @@ const initAdminApp = () => {
         refreshActiveKitchenAlarmAudio();
       }
       updateDirectDispatchUI();
+      if (typeof updateCodControlUI === 'function') updateCodControlUI();
       if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
     }
     if (e.detail?.type === 'kitchen_alarm') {
@@ -8734,6 +8897,7 @@ const initAdminApp = () => {
 
     startRushTicker();
     updateDirectDispatchUI();
+    if (typeof updateCodControlUI === 'function') updateCodControlUI();
     if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
     const prepRange = getKitchenPrepTimeRange(settings);
     if (inputPrepMinMins && document.activeElement !== inputPrepMinMins) {
@@ -9558,6 +9722,11 @@ const initAdminApp = () => {
       updateDirectDispatchUI();
     }
 
+    // 3b. Cash on Delivery (COD) Global Control chips
+    if (typeof updateCodControlUI === 'function') {
+      updateCodControlUI();
+    }
+
     // 4. Kitchen Preparing Time chips
     if (typeof syncKitchenPrepPreview === 'function') {
       syncKitchenPrepPreview(settings);
@@ -9661,6 +9830,13 @@ const initAdminApp = () => {
         btn: document.getElementById('btn-toggle-dispatch'),
         body: document.getElementById('hours-body-dispatch'),
         header: document.getElementById('hours-header-dispatch')
+      },
+      {
+        id: 'hours-card-cod',
+        card: document.getElementById('hours-card-cod'),
+        btn: document.getElementById('btn-toggle-cod'),
+        body: document.getElementById('hours-body-cod'),
+        header: document.getElementById('hours-header-cod')
       },
       {
         id: 'hours-card-prep',

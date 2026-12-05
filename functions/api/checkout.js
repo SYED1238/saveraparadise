@@ -27,6 +27,11 @@ let authoritativeDishesCachedAt = 0;
 let authoritativeSettingsCache = null;
 let authoritativeSettingsCachedAt = 0;
 
+export function invalidateCheckoutSettingsCache() {
+  authoritativeSettingsCache = null;
+  authoritativeSettingsCachedAt = 0;
+}
+
 async function fetchAuthoritativeSettings(env = null) {
   const now = Date.now();
   if (authoritativeSettingsCache && (now - authoritativeSettingsCachedAt < 5000)) {
@@ -317,7 +322,8 @@ export async function onRequest(context) {
       offerMinOrder: 199,
       offerDiscountPercent: 20,
       kitchenPrepMinMins: 15,
-      kitchenPrepMaxMins: 20
+      kitchenPrepMaxMins: 20,
+      codEnabled: true
     };
 
     const storeSettings = (authoritativeSettings && typeof authoritativeSettings === 'object' && Object.keys(authoritativeSettings).length > 0)
@@ -662,6 +668,8 @@ export async function onRequest(context) {
       isTestEnv
     });
 
+    const codDisabledGlobal = Boolean(storeSettings?.codEnabled === false);
+
     const checkoutPayload = {
       subtotal,
       discount: effectiveDiscount,
@@ -685,6 +693,8 @@ export async function onRequest(context) {
       pickupCornerId: cornerEval.routing.pickupCornerId,
       cornerAccounting: cornerEval.cornerAccounting,
       userPhone: phoneDigits ? String(phoneDigits).slice(-10) : null,
+      codEnabled: !codDisabledGlobal,
+      codDisabledGlobal,
       codBlocked: Boolean(codBlockStatus.blocked),
       codBlockedReason: codBlockStatus.entry?.reason || null,
       verifiedAt: Date.now(),
@@ -721,6 +731,8 @@ export async function onRequest(context) {
       kitchenPrepMinMins: prepMinMins,
       kitchenPrepMaxMins: prepMaxMins,
       prepSource: bagPrep.source,
+      codEnabled: !codDisabledGlobal,
+      codDisabledGlobal,
       codBlocked: Boolean(codBlockStatus.blocked),
       codBlockedReason: codBlockStatus.entry?.reason || null,
       items: verifiedItems,
