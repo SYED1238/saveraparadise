@@ -324,6 +324,50 @@ public class WebAppInterface {
     }
 
     @JavascriptInterface
+    public void silenceAlarmWithoutAck() {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            OrderMonitorService.stopNativeAlarm(false);
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public boolean isBatteryOptimizationIgnored() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                return pm == null || pm.isIgnoringBatteryOptimizations(context.getPackageName());
+            }
+            return true;
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    @JavascriptInterface
+    public void openBatteryOptimizationSettings() {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            Intent intent = new Intent();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                intent.setAction(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            } else {
+                intent.setAction(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + context.getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse("package:" + context.getPackageName()));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(fallback);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @JavascriptInterface
     public boolean isAlarmRinging() {
         try {
             return OrderMonitorService.isAlarmRinging();

@@ -78,6 +78,7 @@ public class OrderMonitorService extends Service {
     private static AudioManager audioManager = null;
     private static AudioFocusRequest audioFocusRequest = null;
     private static int originalAlarmVolume = -1;
+    private static android.os.PowerManager.WakeLock activeAlarmWakeLock = null;
 
     // Procedural AudioTrack Siren Synthesizer (Zero-dependency fallback if device ringtones fail)
     private static volatile boolean isSirenRunning = false;
@@ -155,6 +156,24 @@ public class OrderMonitorService extends Service {
         }
     }
 
+    private static boolean removeNormalizedOrderIdVariants(Set<String> targetSet, String rawOrderId) {
+        if (targetSet == null || rawOrderId == null) return false;
+        String rawTag = rawOrderId.trim();
+        if (rawTag.isEmpty()) return false;
+        boolean changed = targetSet.remove(rawTag);
+        String normalized = stripNotificationPrefix(rawTag);
+        if (!normalized.isEmpty()) {
+            String bareId = normalized.startsWith("#") ? normalized.substring(1).trim() : normalized;
+            if (!bareId.isEmpty()) {
+                String hashId = "#" + bareId;
+                changed |= targetSet.remove(normalized);
+                changed |= targetSet.remove(bareId);
+                changed |= targetSet.remove(hashId);
+            }
+        }
+        return changed;
+    }
+
     public static void registerActiveAlertOrder(String orderId) {
         if (orderId == null || orderId.trim().isEmpty()) return;
         lastAlertOrderId = orderId.trim();
@@ -190,13 +209,7 @@ public class OrderMonitorService extends Service {
             activeRingingOrderIds.clear();
         }
         OrderMonitorService instance = activeInstance;
-        if (instance != null && instance.isRiderApp) {
-            synchronized (notifiedReadyIds) {
-                for (String id : notifiedReadyIds) {
-                    addNormalizedOrderIdVariants(acknowledgedAlarmIds, id);
-                }
-            }
-        } else {
+        if (instance != null && !instance.isRiderApp) {
             synchronized (knownOrderIds) {
                 for (String id : knownOrderIds) {
                     addNormalizedOrderIdVariants(acknowledgedAlarmIds, id);
@@ -965,6 +978,7 @@ public class OrderMonitorService extends Service {
 
             Set<String> currentUnclaimedReadyIds = new HashSet<>();
             Set<String> currentActiveKitchenAlertIds = new HashSet<>();
+            Set<String> claimedOrNonReadyIds = new HashSet<>();
 
             for (int i = 0; i < orders.length(); i++) {
                 JSONObject order = orders.getJSONObject(i);
@@ -1008,6 +1022,8 @@ public class OrderMonitorService extends Service {
                     boolean isReady = "ready_for_pickup".equalsIgnoreCase(rawStatus) && !isClaimed;
                     if (isReady) {
                         addNormalizedOrderIdVariants(currentUnclaimedReadyIds, id);
+                    } else if (id != null && !id.isEmpty()) {
+                        claimedOrNonReadyIds.add(id);
                     }
                     if (isReady && !notifiedReadyIds.contains(id)) {
                         addNormalizedOrderIdVariants(notifiedReadyIds, id);
@@ -1043,7 +1059,7 @@ public class OrderMonitorService extends Service {
             }
 
             // Auto-silence Rider background alarm if all ringing orders were claimed by another rider or left ready_for_pickup
-            if (isRiderApp && isAlarmRinging() && !activeRingingOrderIds.isEmpty()) {
+            if (isRiderApp && isAlarmActive() && !activeRingingOrderIds.isEmpty()) {
                 synchronized (activeRingingOrderIds) {
                     activeRingingOrderIds.retainAll(currentUnclaimedReadyIds);
                     if (activeRingingOrderIds.isEmpty()) {
@@ -1053,19 +1069,36 @@ public class OrderMonitorService extends Service {
                     }
                 }
             }
+
+            // If a previously notified parcel is claimed by another rider or moved out of ready_for_pickup,
+            // clear its ready-alert tracking so if dropped/released back to ready_for_pickup later it re-alarms cleanly.
+            if (isRiderApp && !claimedOrNonReadyIds.isEmpty()) {
+                boolean trackingCleared = false;
+                for (String nonReadyId : claimedOrNonReadyIds) {
+                    trackingCleared |= removeNormalizedOrderIdVariants(notifiedReadyIds, nonReadyId);
+                    trackingCleared |= removeNormalizedOrderIdVariants(acknowledgedAlarmIds, nonReadyId);
+                }
+                if (trackingCleared) {
+                    saveKnownOrdersToStorage();
+                }
+            }
         } catch (Exception e) {
             Log.e(TAG, "Error processing incoming orders", e);
         }
     }
 
     private static void acquireAudioFocus(Context ctx) {
+        acquireAudioFocus(ctx, resolveBestAlarmUsage(ctx));
+    }
+
+    private static void acquireAudioFocus(Context ctx, int usage) {
         try {
             if (ctx == null) return;
             audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (audioManager != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     AudioAttributes playbackAttributes = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setUsage(usage)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build();
                     audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
@@ -1075,9 +1108,10 @@ public class OrderMonitorService extends Service {
                         .build();
                     audioManager.requestAudioFocus(audioFocusRequest);
                 } else {
+                    int legacyStream = (usage == AudioAttributes.USAGE_MEDIA) ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM;
                     audioManager.requestAudioFocus(
                         null,
-                        AudioManager.STREAM_ALARM,
+                        legacyStream,
                         AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
                     );
                 }
@@ -1130,6 +1164,52 @@ public class OrderMonitorService extends Service {
         originalAlarmVolume = -1;
     }
 
+    private static int resolveBestAlarmUsage(Context ctx) {
+        try {
+            if (audioManager == null && ctx != null) {
+                audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager != null) {
+                int alarmVol = audioManager.getStreamVolume(AudioManager.STREAM_ALARM);
+                if (alarmVol > 0) {
+                    return AudioAttributes.USAGE_ALARM;
+                }
+                int mediaVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                if (mediaVol > 0) {
+                    Log.w(TAG, "STREAM_ALARM volume is 0 (possibly DND-locked); falling back to USAGE_MEDIA so alarm remains audible.");
+                    return AudioAttributes.USAGE_MEDIA;
+                }
+            }
+        } catch (Exception ignored) {}
+        return AudioAttributes.USAGE_ALARM;
+    }
+
+    private static void acquireAlarmWakeLock(Context ctx) {
+        if (ctx == null) return;
+        try {
+            if (activeAlarmWakeLock != null && activeAlarmWakeLock.isHeld()) {
+                return;
+            }
+            android.os.PowerManager pm = (android.os.PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                activeAlarmWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "FoodBliz::OrderAlarmWakeLock");
+                activeAlarmWakeLock.setReferenceCounted(false);
+                activeAlarmWakeLock.acquire(ALARM_AUTO_STOP_MS + 10000L);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Could not acquire alarm WakeLock: " + e.getMessage());
+        }
+    }
+
+    private static void releaseAlarmWakeLock() {
+        try {
+            if (activeAlarmWakeLock != null && activeAlarmWakeLock.isHeld()) {
+                activeAlarmWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        activeAlarmWakeLock = null;
+    }
+
     private static List<Uri> getAlarmCandidateUris(Context rawCtx) {
         List<Uri> uris = new ArrayList<>();
         Context ctx = rawCtx != null ? rawCtx.getApplicationContext() : null;
@@ -1180,65 +1260,107 @@ public class OrderMonitorService extends Service {
         return uris;
     }
 
-    private static void startProceduralSiren() {
+    private static AudioTrack createAndStartSirenTrack(int sampleRate, int safeBufferSize, int usage) {
+        AudioTrack track = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                track = new AudioTrack(
+                    new AudioAttributes.Builder()
+                        .setUsage(usage)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                    new AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build(),
+                    safeBufferSize,
+                    AudioTrack.MODE_STREAM,
+                    0
+                );
+            } else {
+                int legacyStream = (usage == AudioAttributes.USAGE_MEDIA) ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM;
+                track = new AudioTrack(
+                    legacyStream,
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    safeBufferSize,
+                    AudioTrack.MODE_STREAM
+                );
+            }
+            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                try { track.release(); } catch (Exception ignored) {}
+                return null;
+            }
+            track.play();
+            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                try { track.stop(); } catch (Exception ignored) {}
+                try { track.release(); } catch (Exception ignored) {}
+                return null;
+            }
+            return track;
+        } catch (Exception e) {
+            Log.w(TAG, "AudioTrack init failed (usage=" + usage + "): " + e.getMessage());
+            if (track != null) {
+                try { track.release(); } catch (Exception ignored) {}
+            }
+            return null;
+        }
+    }
+
+    private static boolean startProceduralSiren() {
         synchronized (alarmLock) {
-            if (isSirenRunning) return;
+            if (isSirenRunning && sirenAudioTrack != null && sirenAudioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                return true;
+            }
+            final int sampleRate = 44100;
+            int minBuffer = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            );
+            if (minBuffer <= 0) minBuffer = sampleRate / 4;
+            final int safeBufferSize = Math.max(minBuffer * 2, sampleRate / 5);
+
+            int preferredUsage = resolveBestAlarmUsage(appContextRef);
+            AudioTrack initializedTrack = createAndStartSirenTrack(sampleRate, safeBufferSize, preferredUsage);
+            if (initializedTrack == null && preferredUsage != AudioAttributes.USAGE_MEDIA) {
+                initializedTrack = createAndStartSirenTrack(sampleRate, safeBufferSize, AudioAttributes.USAGE_MEDIA);
+            }
+            if (initializedTrack == null) {
+                isSirenRunning = false;
+                sirenAudioTrack = null;
+                return false;
+            }
+
+            final AudioTrack track = initializedTrack;
+            sirenAudioTrack = track;
             isSirenRunning = true;
 
             sirenThread = new Thread(() -> {
-                int sampleRate = 44100;
-                int bufferSize = AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                );
-                if (bufferSize <= 0) bufferSize = sampleRate;
-
-                AudioTrack track = null;
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        track = new AudioTrack(
-                            new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ALARM)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .build(),
-                            new AudioFormat.Builder()
-                                .setSampleRate(sampleRate)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .build(),
-                            bufferSize,
-                            AudioTrack.MODE_STREAM,
-                            0
-                        );
-                    } else {
-                        track = new AudioTrack(
-                            AudioManager.STREAM_ALARM,
-                            sampleRate,
-                            AudioFormat.CHANNEL_OUT_MONO,
-                            AudioFormat.ENCODING_PCM_16BIT,
-                            bufferSize,
-                            AudioTrack.MODE_STREAM
-                        );
-                    }
-
-                    sirenAudioTrack = track;
-                    track.play();
-
                     double[] freqs = new double[]{ 880.0, 1174.66, 1760.0 };
                     int noteSamples = (int) (sampleRate * 0.25); // 250ms per tone
                     short[] buffer = new short[noteSamples];
 
-                    while (isSirenRunning) {
+                    while (isSirenRunning && sirenAudioTrack == track) {
                         for (double freq : freqs) {
-                            if (!isSirenRunning) break;
+                            if (!isSirenRunning || sirenAudioTrack != track) break;
                             for (int i = 0; i < noteSamples; i++) {
                                 double angle = 2.0 * Math.PI * i * freq / sampleRate;
                                 buffer[i] = (short) (Math.sin(angle) * 32767 * 0.85);
                             }
-                            track.write(buffer, 0, noteSamples);
+                            int written = track.write(buffer, 0, noteSamples);
+                            if (written < 0) {
+                                Log.w(TAG, "AudioTrack write error: " + written);
+                                if (sirenAudioTrack == track) {
+                                    isSirenRunning = false;
+                                }
+                                break;
+                            }
                         }
-                        if (isSirenRunning) {
+                        if (isSirenRunning && sirenAudioTrack == track) {
                             int pauseSamples = (int) (sampleRate * 0.45);
                             short[] pauseBuffer = new short[pauseSamples];
                             track.write(pauseBuffer, 0, pauseSamples);
@@ -1247,21 +1369,62 @@ public class OrderMonitorService extends Service {
                 } catch (Exception e) {
                     Log.w(TAG, "Procedural siren execution error: " + e.getMessage());
                 } finally {
-                    isSirenRunning = false;
-                    if (track != null) {
-                        try {
-                            track.stop();
-                        } catch (Exception ignored) {}
-                        try {
-                            track.release();
-                        } catch (Exception ignored) {}
+                    try {
+                        track.stop();
+                    } catch (Exception ignored) {}
+                    try {
+                        track.release();
+                    } catch (Exception ignored) {}
+                    if (sirenAudioTrack == track) {
+                        isSirenRunning = false;
+                        sirenAudioTrack = null;
                     }
-                    sirenAudioTrack = null;
                 }
             }, "Savera-ProceduralSirenThread");
 
             sirenThread.start();
+            return true;
         }
+    }
+
+    private static boolean startBundledRawAlarmFallback(Context appCtx, int preferredUsage) {
+        if (appCtx == null) return false;
+        try {
+            int rawResId = appCtx.getResources().getIdentifier("kitchen_alarm", "raw", appCtx.getPackageName());
+            if (rawResId == 0) return false;
+            MediaPlayer mp = new MediaPlayer();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(preferredUsage)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+            } else {
+                mp.setAudioStreamType(preferredUsage == AudioAttributes.USAGE_MEDIA ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM);
+            }
+            AssetFileDescriptor afd = null;
+            try {
+                afd = appCtx.getResources().openRawResourceFd(rawResId);
+            } catch (Exception ignored) {}
+            if (afd != null) {
+                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                try { afd.close(); } catch (Exception ignored) {}
+            } else {
+                mp.setDataSource(appCtx, Uri.parse("android.resource://" + appCtx.getPackageName() + "/" + rawResId));
+            }
+            mp.setLooping(true);
+            mp.setVolume(1.0f, 1.0f);
+            mp.prepare();
+            mp.start();
+            if (mp.isPlaying()) {
+                alarmPlayer = mp;
+                Log.i(TAG, "Rider fallback MediaPlayer started with R.raw.kitchen_alarm");
+                return true;
+            }
+            try { mp.release(); } catch (Exception ignored) {}
+        } catch (Exception e) {
+            Log.w(TAG, "Bundled raw alarm fallback failed: " + e.getMessage());
+        }
+        return false;
     }
 
     private static void stopProceduralSiren() {
@@ -1283,17 +1446,30 @@ public class OrderMonitorService extends Service {
         }
     }
 
+    public static boolean isAlarmAudioActive() {
+        synchronized (alarmLock) {
+            boolean mpPlaying = false;
+            try { mpPlaying = alarmPlayer != null && alarmPlayer.isPlaying(); } catch (Exception ignored) {}
+            boolean rtPlaying = false;
+            try { rtPlaying = activeRingtone != null && activeRingtone.isPlaying(); } catch (Exception ignored) {}
+            boolean trackPlaying = false;
+            try {
+                trackPlaying = isSirenRunning && sirenAudioTrack != null &&
+                    sirenAudioTrack.getState() == AudioTrack.STATE_INITIALIZED &&
+                    sirenAudioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
+            } catch (Exception ignored) {}
+            return mpPlaying || rtPlaying || trackPlaying;
+        }
+    }
+
     public static boolean isAlarmActive() {
         synchronized (alarmLock) {
-            return (alarmPlayer != null && alarmPlayer.isPlaying()) ||
-                   (activeRingtone != null && activeRingtone.isPlaying()) ||
-                   isSirenRunning ||
-                   activeVibrator != null;
+            return isAlarmAudioActive() || activeVibrator != null;
         }
     }
 
     public static boolean isAlarmRinging() {
-        return isAlarmActive();
+        return isAlarmAudioActive();
     }
 
     public static void stopNativeAlarm() {
@@ -1336,6 +1512,7 @@ public class OrderMonitorService extends Service {
             }
             restoreAlarmVolume();
             releaseAudioFocus();
+            releaseAlarmWakeLock();
         }
 
         if (shouldAcknowledge && (!activeRingingOrderIds.isEmpty() || (lastAlertOrderId != null && !lastAlertOrderId.isEmpty()))) {
@@ -1421,12 +1598,15 @@ public class OrderMonitorService extends Service {
                 activeRingtone = null;
             }
             stopProceduralSiren();
+            registerAppContext(appCtx);
+            acquireAlarmWakeLock(appCtx);
 
-            // 1. Duck/pause YouTube or background music and claim exclusive audio
-            acquireAudioFocus(appCtx);
-
-            // 2. Safeguard stream volume so alarm is loudly audible
+            // 1. Safeguard stream volume so alarm is loudly audible
             elevateAlarmVolumeIfNeeded(appCtx);
+            int preferredUsage = resolveBestAlarmUsage(appCtx);
+
+            // 2. Duck/pause YouTube or background music and claim exclusive audio
+            acquireAudioFocus(appCtx, preferredUsage);
 
             // 3. Multi-Tier Audio Playback
             boolean audioStarted = false;
@@ -1473,7 +1653,10 @@ public class OrderMonitorService extends Service {
                 // Start procedural POS chime melody so Kitchen never falls through to the phone's system alarm
                 if (!audioStarted) {
                     Log.i(TAG, "Starting procedural POS kitchen chime AudioTrack (bypasses device system alarm)");
-                    startProceduralSiren();
+                    boolean kitchenSirenOk = startProceduralSiren();
+                    if (!kitchenSirenOk) {
+                        startBundledRawAlarmFallback(appCtx, preferredUsage);
+                    }
                     audioStarted = true;
                 }
             }
@@ -1481,7 +1664,10 @@ public class OrderMonitorService extends Service {
             // Tier 0B: Dedicated Rider Audio: Fixed Permanent Classic Chime (Procedural POS Chime)
             if (isRiderApp && !audioStarted) {
                 Log.i(TAG, "Starting Rider procedural POS classic chime AudioTrack (fixed permanent alarm, zero device alarm bleed)");
-                startProceduralSiren();
+                boolean riderSirenOk = startProceduralSiren();
+                if (!riderSirenOk) {
+                    startBundledRawAlarmFallback(appCtx, preferredUsage);
+                }
                 audioStarted = true;
             }
 

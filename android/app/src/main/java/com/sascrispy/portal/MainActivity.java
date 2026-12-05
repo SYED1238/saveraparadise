@@ -633,11 +633,17 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == PERMISSION_REQUEST_CODE) {
+        if (requestCode == PERMISSION_REQUEST_CODE || requestCode == 1002) {
             if (shouldRunOrderMonitorService()) {
                 startOrderMonitorService();
             }
-            if (getPackageName().toLowerCase().contains("rider") && OrderMonitorService.isRiderOnDuty(this)) {
+            if (webView != null) {
+                webView.post(() -> webView.evaluateJavascript(
+                    "if (typeof window.__onNativePermissionResult === 'function') window.__onNativePermissionResult();",
+                    null
+                ));
+            }
+            if (requestCode == PERMISSION_REQUEST_CODE && getPackageName().toLowerCase().contains("rider") && OrderMonitorService.isRiderOnDuty(this)) {
                 if (!isDeviceLocationEnabled()) {
                     promptToEnableDeviceGps();
                 } else {
