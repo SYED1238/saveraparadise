@@ -13,7 +13,10 @@ import { invalidateRidersListCache, purgeCornerDeliveredOrdersEdgeCache } from '
 import {
   buildOrderCornerRouting,
   extractOrderCornerIds,
-  applyCornerLobbyTransition
+  applyCornerLobbyTransition,
+  normalizeCornerRecord,
+  applyCornerDistanceConfigsMap,
+  resolveOrderDistanceAndRules
 } from './_corners.js';
 import {
   checkCustomerCodBlocked,
@@ -71,6 +74,8 @@ let kitchenPollStoreSettingsCachedAt = 0;
 const COD_SETTINGS_CACHE_TTL_MS = 5000;
 let codStoreSettingsCache = null;
 let codStoreSettingsCachedAt = 0;
+let codCornersCache = null;
+let codCornersCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
 const syncOrdersCacheByKey = new Map();
 let lastPendingCashfreeSweepAt = 0;
@@ -166,6 +171,8 @@ export function invalidateOrderActionMemoryCache(options = {}) {
     kitchenPollStoreSettingsCache = null;
     codStoreSettingsCachedAt = 0;
     codStoreSettingsCache = null;
+    codCornersCachedAt = 0;
+    codCornersCache = null;
   }
   if (options?.preserveSyncOrders !== true) {
     syncOrdersCacheByKey.clear();
@@ -189,6 +196,8 @@ export function invalidateKitchenStoreSettingsCache() {
   kitchenPollStoreSettingsCache = null;
   codStoreSettingsCachedAt = 0;
   codStoreSettingsCache = null;
+  codCornersCachedAt = 0;
+  codCornersCache = null;
 }
 
 export async function purgeKitchenStoreSettingsEdgeCache() {
@@ -535,6 +544,71 @@ async function getCodStoreSettings(sb, now = Date.now(), isTestMode = false) {
   }
 }
 
+async function getCodCornersMap(sb, now = Date.now(), isTestMode = false, storeSettings = null, simulateCorners = null) {
+  const map = new Map();
+  let rows = null;
+  if (!isTestMode && codCornersCache && (now - codCornersCachedAt < COD_SETTINGS_CACHE_TTL_MS)) {
+    rows = codCornersCache;
+  } else if (sb) {
+    try {
+      const { data, error } = await sb.from('corners').select('*');
+      if (!error && Array.isArray(data)) {
+        rows = data;
+        if (!isTestMode) {
+          codCornersCache = data;
+          codCornersCachedAt = now;
+        }
+      }
+    } catch {}
+  }
+  if ((!Array.isArray(rows) || rows.length === 0) && isTestMode && Array.isArray(simulateCorners)) {
+    rows = simulateCorners;
+  }
+  const hydrated = applyCornerDistanceConfigsMap(rows || [], storeSettings?.cornerDistanceConfigs);
+  for (const r of hydrated) {
+    const norm = normalizeCornerRecord(r);
+    if (norm) map.set(norm.id, norm);
+  }
+  return map;
+}
+
+function evaluateCodDistanceBlock({ items = [], lat = null, lng = null, cornersMap = new Map(), storeSettings = {} } = {}) {
+  const numLat = (lat === null || lat === undefined || lat === '') ? NaN : Number(lat);
+  const numLng = (lng === null || lng === undefined || lng === '') ? NaN : Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) {
+    return {
+      codDisabledByDistance: false,
+      codMaxDistanceKm: null,
+      codDistanceKm: null,
+      codDistanceOriginType: 'kitchen',
+      codDistanceOriginName: 'Savera Main Kitchen',
+      codDistanceReason: null
+    };
+  }
+  const distEval = resolveOrderDistanceAndRules({
+    items: Array.isArray(items) ? items : [],
+    cornersMap: cornersMap instanceof Map ? cornersMap : new Map(),
+    storeSettings: storeSettings || {},
+    customerCoords: { lat: numLat, lng: numLng }
+  });
+  const codDisabledByDistance = Boolean(distEval.codDisabledByDistance);
+  const codMaxDistanceKm = distEval.codDistanceLimitEnabled ? distEval.codMaxDistanceKm : null;
+  const codDistanceKm = distEval.distanceKm ?? null;
+  const codDistanceOriginType = distEval.distanceOriginType || 'kitchen';
+  const codDistanceOriginName = distEval.distanceOriginName || 'Savera Main Kitchen';
+  const codDistanceReason = codDisabledByDistance
+    ? `Cash on Delivery is available only within ${codMaxDistanceKm} km${codDistanceOriginType === 'corner' ? ` of ${codDistanceOriginName}` : ''}. Your location is ${codDistanceKm} km away.`
+    : null;
+  return {
+    codDisabledByDistance,
+    codMaxDistanceKm,
+    codDistanceKm,
+    codDistanceOriginType,
+    codDistanceOriginName,
+    codDistanceReason
+  };
+}
+
 const RESTAURANT_COORDINATES = { lat: 12.72088913328626, lng: 77.28051033981335 };
 const MAX_RIDER_PICKUP_RADIUS_KM = 3.0;
 
@@ -750,13 +824,29 @@ export default async function handler(req, res) {
         isTestEnv: true
       });
       const codDisabledGlobal = Boolean(body?.storeSettings?.codEnabled === false || globalThis.__TEST_COD_ENABLED__ === false);
+      const testCornersMap = await getCodCornersMap(null, Date.now(), true, body?.storeSettings || {}, body?.simulateCorners);
+      const distCheck = evaluateCodDistanceBlock({
+        items: Array.isArray(body?.items) ? body.items : [],
+        lat: body?.lat ?? body?.customerLat,
+        lng: body?.lng ?? body?.customerLng,
+        cornersMap: testCornersMap,
+        storeSettings: body?.storeSettings || {}
+      });
       res.setHeader('Cache-Control', 'private, no-store');
       return res.status(200).json({
         success: true,
         codEnabled: !codDisabledGlobal,
         codDisabledGlobal,
         codBlocked: Boolean(checkRes.blocked),
-        reason: codDisabledGlobal ? (checkRes.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen') : (checkRes.entry?.reason || null)
+        codDisabledByDistance: distCheck.codDisabledByDistance,
+        codMaxDistanceKm: distCheck.codMaxDistanceKm,
+        codDistanceKm: distCheck.codDistanceKm,
+        codDistanceOriginType: distCheck.codDistanceOriginType,
+        codDistanceOriginName: distCheck.codDistanceOriginName,
+        codDistanceReason: distCheck.codDistanceReason,
+        reason: codDisabledGlobal
+          ? (checkRes.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen')
+          : (checkRes.entry?.reason || distCheck.codDistanceReason || null)
       });
     }
 
@@ -880,6 +970,29 @@ export default async function handler(req, res) {
             code: 'COD_BLOCKED',
             codBlocked: true,
             message: `Cash on Delivery is disabled for your number (${blockReason}). Please pay online via UPI/Cards to place your order.`
+          });
+        }
+        const testItemsForCod = (Array.isArray(decoded?.items) && decoded.items.length > 0) ? decoded.items : (orderData.items || []);
+        const testLat = orderData.lat ?? orderData.address_details?.lat ?? orderData.addressDetails?.lat;
+        const testLng = orderData.lng ?? orderData.address_details?.lng ?? orderData.addressDetails?.lng;
+        const testCornersMap = await getCodCornersMap(null, Date.now(), true, body?.storeSettings || {}, body?.simulateCorners);
+        const testDistCheck = evaluateCodDistanceBlock({
+          items: testItemsForCod,
+          lat: testLat,
+          lng: testLng,
+          cornersMap: testCornersMap,
+          storeSettings: body?.storeSettings || {}
+        });
+        if (decoded?.codDisabledByDistance === true || testDistCheck.codDisabledByDistance === true) {
+          const distMsg = testDistCheck.codDistanceReason || decoded?.codDistanceReason || 'Cash on Delivery is not available at this delivery distance. Please pay online via UPI/Cards to place your order.';
+          return res.status(403).json({
+            error: 'Cash on Delivery Disabled',
+            code: 'COD_DISABLED_DISTANCE',
+            codBlocked: true,
+            codDisabledByDistance: true,
+            codMaxDistanceKm: testDistCheck.codMaxDistanceKm ?? decoded?.codMaxDistanceKm ?? null,
+            codDistanceKm: testDistCheck.codDistanceKm ?? decoded?.distanceKm ?? null,
+            message: distMsg
           });
         }
       }
@@ -2615,6 +2728,9 @@ export default async function handler(req, res) {
       }
 
       case 'check_cod_eligibility': {
+        const reqItems = Array.isArray(body.items) ? body.items : [];
+        const reqLat = body.lat ?? body.customerLat;
+        const reqLng = body.lng ?? body.customerLng;
         const [checkRes, storeSettings] = await Promise.all([
           checkCustomerCodBlocked(sb, {
             phone: body.phone || body.customerPhone,
@@ -2623,6 +2739,17 @@ export default async function handler(req, res) {
           }),
           getCodStoreSettings(sb, Date.now(), isTestEnv)
         ]);
+        const hasCornersInItems = reqItems.some(it => Boolean(it && (it.cornerId || it.corner_id)));
+        const cornersMap = (hasCornersInItems && reqLat !== undefined && reqLng !== undefined)
+          ? await getCodCornersMap(sb, Date.now(), isTestEnv, storeSettings, body?.simulateCorners)
+          : new Map();
+        const distCheck = evaluateCodDistanceBlock({
+          items: reqItems,
+          lat: reqLat,
+          lng: reqLng,
+          cornersMap,
+          storeSettings: storeSettings || {}
+        });
         const codDisabledGlobal = Boolean(storeSettings && storeSettings.codEnabled === false);
         res.setHeader('Cache-Control', 'private, no-store');
         return res.status(200).json({
@@ -2630,7 +2757,15 @@ export default async function handler(req, res) {
           codEnabled: !codDisabledGlobal,
           codDisabledGlobal,
           codBlocked: Boolean(checkRes.blocked),
-          reason: codDisabledGlobal ? (checkRes.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen') : (checkRes.entry?.reason || null)
+          codDisabledByDistance: distCheck.codDisabledByDistance,
+          codMaxDistanceKm: distCheck.codMaxDistanceKm,
+          codDistanceKm: distCheck.codDistanceKm,
+          codDistanceOriginType: distCheck.codDistanceOriginType,
+          codDistanceOriginName: distCheck.codDistanceOriginName,
+          codDistanceReason: distCheck.codDistanceReason,
+          reason: codDisabledGlobal
+            ? (checkRes.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen')
+            : (checkRes.entry?.reason || distCheck.codDistanceReason || null)
         });
       }
 
@@ -3779,6 +3914,32 @@ export default async function handler(req, res) {
               message: `Cash on Delivery is disabled for your number (${blockReason}). Please pay online via UPI/Cards to place your order.`
             });
           }
+          const orderLat = orderData.lat ?? orderData.address_details?.lat ?? orderData.addressDetails?.lat;
+          const orderLng = orderData.lng ?? orderData.address_details?.lng ?? orderData.addressDetails?.lng;
+          const needsCornerLookup = enforcedItems.some(it => Boolean(it && (it.cornerId || it.corner_id))) ||
+            decoded?.orderScope === 'outside_only';
+          const codCornersMap = (needsCornerLookup && orderLat !== undefined && orderLng !== undefined)
+            ? await getCodCornersMap(sb, Date.now(), isTestEnv, storeSettings, body?.simulateCorners)
+            : new Map();
+          const liveDistCheck = evaluateCodDistanceBlock({
+            items: enforcedItems,
+            lat: orderLat,
+            lng: orderLng,
+            cornersMap: codCornersMap,
+            storeSettings: storeSettings || {}
+          });
+          if (decoded.codDisabledByDistance === true || liveDistCheck.codDisabledByDistance === true) {
+            const distMsg = liveDistCheck.codDistanceReason || decoded?.codDistanceReason || 'Cash on Delivery is not available at this delivery distance. Please pay online via UPI/Cards to place your order.';
+            return res.status(403).json({
+              error: 'Cash on Delivery Disabled',
+              code: 'COD_DISABLED_DISTANCE',
+              codBlocked: true,
+              codDisabledByDistance: true,
+              codMaxDistanceKm: liveDistCheck.codMaxDistanceKm ?? decoded?.codMaxDistanceKm ?? null,
+              codDistanceKm: liveDistCheck.codDistanceKm ?? decoded?.distanceKm ?? null,
+              message: distMsg
+            });
+          }
         }
 
         if (!enforcedRouting) {
@@ -3833,6 +3994,9 @@ export default async function handler(req, res) {
         const addressDetails = (orderData.address_details || orderData.addressDetails) ? { ...(orderData.address_details || orderData.addressDetails) } : {};
         if (enforcedDiscount) addressDetails.discount = enforcedDiscount;
         if (enforcedDeliveryFee) addressDetails.deliveryFee = enforcedDeliveryFee;
+        if (typeof decoded?.baseDeliveryFee === 'number') addressDetails.baseDeliveryFee = decoded.baseDeliveryFee;
+        if (typeof decoded?.extendedDistanceFee === 'number' && decoded.extendedDistanceFee > 0) addressDetails.extendedDistanceFee = decoded.extendedDistanceFee;
+        if (typeof decoded?.distanceKm === 'number') addressDetails.distanceKm = decoded.distanceKm;
         if (enforcedPlatformFee) addressDetails.platformFee = enforcedPlatformFee;
         if (enforcedCornerAccounting && Object.keys(enforcedCornerAccounting).length > 0) {
           addressDetails.cornerAccounting = enforcedCornerAccounting;

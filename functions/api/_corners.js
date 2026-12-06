@@ -98,6 +98,212 @@ export function computeCornerRiderDistanceFee(distanceKm, storeSettings = {}) {
   return Math.max(0, Math.round(basePay + (extraKm * extraKmRate)));
 }
 
+export function parseOptionalRadiusKm(val, minBound = 1, maxBound = 100) {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.min(maxBound, Math.max(minBound, Math.round(num * 10) / 10));
+}
+
+export function parseOptionalNonNegFee(val, maxBound = 500) {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.min(maxBound, Math.max(0, Math.round(num * 100) / 100));
+}
+
+export function computeExtendedDistanceSurcharge(distanceKm, baseRadiusKm, extraPerKmFee) {
+  const dist = Number(distanceKm);
+  const base = Number(baseRadiusKm);
+  const rate = Number(extraPerKmFee);
+  if (!Number.isFinite(dist) || !Number.isFinite(base) || !Number.isFinite(rate) || rate <= 0) {
+    return 0;
+  }
+  const extraKm = Math.max(0, Math.round((dist - base) * 100) / 100);
+  if (extraKm <= 0) return 0;
+  return Math.max(0, Math.round(extraKm * rate));
+}
+
+export function normalizeKitchenDistanceRules(storeSettings = {}) {
+  const s = (storeSettings && typeof storeSettings === 'object') ? storeSettings : {};
+  const maxRadiusKm = parseOptionalRadiusKm(s.deliveryRadiusKm ?? s.deliveryRadius, 1, 100) ?? 7;
+  const rawBase = parseOptionalRadiusKm(s.deliveryBaseRadiusKm ?? s.deliveryBaseKm, 1, 100);
+  const baseRadiusKm = rawBase !== null ? Math.min(rawBase, maxRadiusKm) : maxRadiusKm;
+  const extraPerKmFee = parseOptionalNonNegFee(s.deliveryExtraPerKmFee ?? s.extraPerKmFee, 500) ?? 0;
+  const codDistanceLimitEnabled = Boolean(s.codDistanceLimitEnabled === true);
+  const rawCodMax = parseOptionalRadiusKm(s.codMaxDistanceKm, 1, 100);
+  const codMaxDistanceKm = rawCodMax !== null ? rawCodMax : 3;
+  return {
+    baseRadiusKm,
+    maxRadiusKm,
+    extraPerKmFee,
+    codDistanceLimitEnabled,
+    codMaxDistanceKm
+  };
+}
+
+export function resolveEffectiveCornerDistanceRules(corner, storeSettings = {}) {
+  const kitchenRules = normalizeKitchenDistanceRules(storeSettings);
+  if (!corner || typeof corner !== 'object' || corner.cornerType === 'personal' || corner.corner_type === 'personal') {
+    return { ...kitchenRules, isCustom: false };
+  }
+  const cornerCfgMap = (storeSettings && typeof storeSettings === 'object' && storeSettings.cornerDistanceConfigs && typeof storeSettings.cornerDistanceConfigs === 'object')
+    ? storeSettings.cornerDistanceConfigs
+    : {};
+  const cid = String(corner.id ?? corner.corner_id ?? corner.cornerId ?? '').trim().toLowerCase();
+  const mapped = cid && cornerCfgMap[cid] && typeof cornerCfgMap[cid] === 'object' ? cornerCfgMap[cid] : null;
+  const customEnabled = Boolean(
+    corner.customDeliveryRulesEnabled === true ||
+    corner.custom_delivery_rules_enabled === true ||
+    mapped?.customDeliveryRulesEnabled === true ||
+    mapped?.custom_delivery_rules_enabled === true
+  );
+  if (!customEnabled) {
+    return { ...kitchenRules, isCustom: false };
+  }
+  const maxRadiusKm = parseOptionalRadiusKm(
+    corner.deliveryMaxRadiusKm ?? corner.delivery_max_radius_km ?? mapped?.deliveryMaxRadiusKm ?? mapped?.delivery_max_radius_km,
+    1,
+    100
+  ) ?? kitchenRules.maxRadiusKm;
+  const rawBase = parseOptionalRadiusKm(
+    corner.deliveryBaseRadiusKm ?? corner.delivery_base_radius_km ?? mapped?.deliveryBaseRadiusKm ?? mapped?.delivery_base_radius_km,
+    1,
+    100
+  );
+  const baseRadiusKm = rawBase !== null ? Math.min(rawBase, maxRadiusKm) : maxRadiusKm;
+  const extraPerKmFee = parseOptionalNonNegFee(
+    corner.deliveryExtraPerKmFee ?? corner.delivery_extra_per_km_fee ?? mapped?.deliveryExtraPerKmFee ?? mapped?.delivery_extra_per_km_fee,
+    500
+  ) ?? 0;
+  const rawCodEnabled = corner.codDistanceLimitEnabled ?? corner.cod_distance_limit_enabled ?? mapped?.codDistanceLimitEnabled ?? mapped?.cod_distance_limit_enabled;
+  const codDistanceLimitEnabled = rawCodEnabled !== undefined && rawCodEnabled !== null
+    ? Boolean(rawCodEnabled)
+    : false;
+  const codMaxDistanceKm = parseOptionalRadiusKm(
+    corner.codMaxDistanceKm ?? corner.cod_max_distance_km ?? mapped?.codMaxDistanceKm ?? mapped?.cod_max_distance_km,
+    1,
+    100
+  ) ?? 3;
+  return {
+    baseRadiusKm,
+    maxRadiusKm,
+    extraPerKmFee,
+    codDistanceLimitEnabled,
+    codMaxDistanceKm,
+    isCustom: true
+  };
+}
+
+export function resolveOrderDistanceAndRules({
+  items = [],
+  cornersMap = new Map(),
+  storeSettings = {},
+  customerCoords = null,
+  anchorCoords = RESTAURANT_ANCHOR,
+  routingOverride = null,
+  roadDistOverride = null
+} = {}) {
+  const safeAnchor = (anchorCoords && Number.isFinite(Number(anchorCoords.lat)) && Number.isFinite(Number(anchorCoords.lng)))
+    ? { lat: Number(anchorCoords.lat), lng: Number(anchorCoords.lng) }
+    : RESTAURANT_ANCHOR;
+  const safeItems = Array.isArray(items) ? items : [];
+  const routing = routingOverride || buildOrderCornerRouting(safeItems, cornersMap, storeSettings);
+  const validCoords = customerCoords &&
+    Number.isFinite(Number(customerCoords.lat)) &&
+    Number.isFinite(Number(customerCoords.lng)) &&
+    (Number(customerCoords.lat) !== 0 || Number(customerCoords.lng) !== 0)
+    ? { lat: Number(customerCoords.lat), lng: Number(customerCoords.lng) }
+    : null;
+  const fallbackDist = (roadDistOverride !== null && roadDistOverride !== undefined && Number.isFinite(Number(roadDistOverride)))
+    ? Number(roadDistOverride)
+    : null;
+
+  if (routing.orderScope !== 'outside_only') {
+    const rules = normalizeKitchenDistanceRules(storeSettings);
+    const distKm = validCoords
+      ? computeRoadDistanceKm(safeAnchor.lat, safeAnchor.lng, validCoords.lat, validCoords.lng)
+      : fallbackDist;
+    const deliverable = distKm === null ? true : distKm <= rules.maxRadiusKm;
+    const codDisabledByDistance = Boolean(rules.codDistanceLimitEnabled && distKm !== null && distKm > rules.codMaxDistanceKm);
+    return {
+      orderScope: routing.orderScope,
+      distanceOriginType: 'kitchen',
+      distanceOriginName: 'Savera Main Kitchen',
+      distanceKm: distKm,
+      deliverable,
+      baseRadiusKm: rules.baseRadiusKm,
+      maxRadiusKm: rules.maxRadiusKm,
+      extraPerKmFee: rules.extraPerKmFee,
+      codDistanceLimitEnabled: rules.codDistanceLimitEnabled,
+      codMaxDistanceKm: rules.codMaxDistanceKm,
+      codDisabledByDistance,
+      failingCornerName: null,
+      perCorner: {}
+    };
+  }
+
+  const perCorner = {};
+  const cornerIds = Array.isArray(routing.outsideCornerIds) ? routing.outsideCornerIds : [];
+  let failingCorner = null;
+  let codBlockingCorner = null;
+  let firstCornerEntry = null;
+
+  for (const cid of cornerIds) {
+    const corner = cornersMap.get(cid) || { id: cid, name: cid, cornerType: 'outside' };
+    const cRules = resolveEffectiveCornerDistanceRules(corner, storeSettings);
+    const cLat = Number(corner.lat);
+    const cLng = Number(corner.lng);
+    const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
+    const originLat = hasCornerCoords ? cLat : safeAnchor.lat;
+    const originLng = hasCornerCoords ? cLng : safeAnchor.lng;
+    const cDistKm = validCoords
+      ? computeRoadDistanceKm(originLat, originLng, validCoords.lat, validCoords.lng)
+      : fallbackDist;
+    const cDeliverable = cDistKm === null ? true : cDistKm <= cRules.maxRadiusKm;
+    const cCodBlocked = Boolean(cRules.codDistanceLimitEnabled && cDistKm !== null && cDistKm > cRules.codMaxDistanceKm);
+    const entry = {
+      cornerId: cid,
+      cornerName: corner.name || cid,
+      hasCustomCoords: hasCornerCoords,
+      distanceKm: cDistKm,
+      deliverable: cDeliverable,
+      codDisabledByDistance: cCodBlocked,
+      ...cRules
+    };
+    perCorner[cid] = entry;
+    if (!firstCornerEntry) firstCornerEntry = entry;
+    if (!cDeliverable && !failingCorner) failingCorner = entry;
+    if (cCodBlocked && !codBlockingCorner) codBlockingCorner = entry;
+  }
+
+  const primary = failingCorner || codBlockingCorner || firstCornerEntry || {
+    cornerId: null,
+    cornerName: 'Outside Corner',
+    distanceKm: fallbackDist,
+    deliverable: true,
+    codDisabledByDistance: false,
+    ...normalizeKitchenDistanceRules(storeSettings),
+    isCustom: false
+  };
+
+  return {
+    orderScope: 'outside_only',
+    distanceOriginType: 'corner',
+    distanceOriginName: primary.cornerName,
+    distanceKm: primary.distanceKm,
+    deliverable: !failingCorner,
+    baseRadiusKm: primary.baseRadiusKm,
+    maxRadiusKm: primary.maxRadiusKm,
+    extraPerKmFee: primary.extraPerKmFee,
+    codDistanceLimitEnabled: primary.codDistanceLimitEnabled,
+    codMaxDistanceKm: primary.codMaxDistanceKm,
+    codDisabledByDistance: Boolean(codBlockingCorner),
+    failingCornerName: failingCorner ? failingCorner.cornerName : null,
+    perCorner
+  };
+}
+
 export function normalizeCornerRecord(row) {
   if (!row || typeof row !== 'object') return null;
   const id = String(row.id || '').trim().toLowerCase();
@@ -161,7 +367,27 @@ export function normalizeCornerRecord(row) {
       if (pMin === null && pMax === null) return null;
       const effMin = pMin !== null ? pMin : Math.min(180, pMax);
       return pMax !== null ? Math.max(effMin, pMax) : effMin;
-    })()
+    })(),
+    customDeliveryRulesEnabled: cornerType === 'outside'
+      ? Boolean(row.custom_delivery_rules_enabled ?? row.customDeliveryRulesEnabled ?? false)
+      : false,
+    deliveryBaseRadiusKm: cornerType === 'outside'
+      ? parseOptionalRadiusKm(row.delivery_base_radius_km ?? row.deliveryBaseRadiusKm, 1, 100)
+      : null,
+    deliveryMaxRadiusKm: cornerType === 'outside'
+      ? parseOptionalRadiusKm(row.delivery_max_radius_km ?? row.deliveryMaxRadiusKm, 1, 100)
+      : null,
+    deliveryExtraPerKmFee: cornerType === 'outside'
+      ? parseOptionalNonNegFee(row.delivery_extra_per_km_fee ?? row.deliveryExtraPerKmFee, 500)
+      : null,
+    codDistanceLimitEnabled: cornerType === 'outside'
+      ? ((row.cod_distance_limit_enabled ?? row.codDistanceLimitEnabled) !== undefined && (row.cod_distance_limit_enabled ?? row.codDistanceLimitEnabled) !== null
+          ? Boolean(row.cod_distance_limit_enabled ?? row.codDistanceLimitEnabled)
+          : null)
+      : null,
+    codMaxDistanceKm: cornerType === 'outside'
+      ? parseOptionalRadiusKm(row.cod_max_distance_km ?? row.codMaxDistanceKm, 1, 100)
+      : null
   };
 }
 
@@ -211,6 +437,11 @@ export function sanitizeStoreRulesForCorner(settings = {}) {
       ? Number(s.deliveryFeeStandard)
       : (Number.isFinite(Number(s.deliveryFee)) ? Number(s.deliveryFee) : 40),
     deliveryRadiusKm: Number.isFinite(Number(s.deliveryRadiusKm)) ? Number(s.deliveryRadiusKm) : 7,
+    deliveryBaseRadiusKm: normalizeKitchenDistanceRules(s).baseRadiusKm,
+    deliveryExtraPerKmFee: normalizeKitchenDistanceRules(s).extraPerKmFee,
+    codDistanceLimitEnabled: normalizeKitchenDistanceRules(s).codDistanceLimitEnabled,
+    codMaxDistanceKm: normalizeKitchenDistanceRules(s).codMaxDistanceKm,
+    cornerDistanceConfigs: (s.cornerDistanceConfigs && typeof s.cornerDistanceConfigs === 'object') ? s.cornerDistanceConfigs : {},
     kmPayoutRate: ratePerKm,
     payoutConfig: {
       activeMethod,
@@ -639,28 +870,75 @@ export function evaluateCornerAwareCheckout({
     ? 'combined_deals_promo'
     : (dealDiscount > 0 ? 'unlocked_deal' : (promoDiscount > 0 ? 'promo' : null));
 
-  // 3. Delivery Fee Engine
+  // 3. Delivery Fee Engine (Distance-aware Dual-Dot + Extended Per-KM + COD Cutoff)
+  const distEval = resolveOrderDistanceAndRules({
+    items: verifiedItems,
+    cornersMap,
+    storeSettings,
+    customerCoords,
+    anchorCoords: RESTAURANT_ANCHOR,
+    routingOverride: routing,
+    roadDistOverride: roadDistFromAnchor
+  });
+
   let deliveryFee = 0;
+  let baseDeliveryFee = 0;
+  let extendedDistanceFee = 0;
+  let feeDistanceKm = distEval.distanceKm;
+  let feeBaseRadiusKm = distEval.baseRadiusKm;
+  let feeExtraPerKmFee = distEval.extraPerKmFee;
+
   if (routing.orderScope === 'outside_only') {
     let maxFee = 0;
+    let bestBaseFee = 0;
+    let bestExtendedFee = 0;
+    let bestFeeDistKm = distEval.distanceKm;
+    let bestFeeBaseRadiusKm = distEval.baseRadiusKm;
+    let bestFeeExtraPerKmFee = distEval.extraPerKmFee;
     for (const cid of routing.outsideCornerIds) {
-      const corner = cornersMap.get(cid);
-      if (!corner) continue;
-      if (corner.cornerOnlyDeliveryMode === 'fixed') {
-        maxFee = Math.max(maxFee, Math.max(0, Math.round(Number(corner.cornerOnlyDeliveryFee) || 0)));
-      } else if (corner.cornerOnlyDeliveryMode === 'rider_distance') {
-        let distKm = roadDistFromAnchor;
-        if (customerCoords && Number.isFinite(customerCoords.lat) && Number.isFinite(customerCoords.lng)) {
-          const cLat = corner.lat ?? RESTAURANT_ANCHOR.lat;
-          const cLng = corner.lng ?? RESTAURANT_ANCHOR.lng;
-          const exactDist = computeRoadDistanceKm(cLat, cLng, customerCoords.lat, customerCoords.lng);
-          if (exactDist !== null) distKm = exactDist;
+      const corner = cornersMap.get(cid) || { id: cid, name: cid, cornerType: 'outside', cornerOnlyDeliveryMode: 'free', cornerOnlyDeliveryFee: 0 };
+      const cMeta = distEval.perCorner?.[cid] || {};
+      const cDistKm = (cMeta.distanceKm !== null && cMeta.distanceKm !== undefined)
+        ? cMeta.distanceKm
+        : roadDistFromAnchor;
+      const cBaseKm = cMeta.baseRadiusKm ?? distEval.baseRadiusKm;
+      const cExtraRate = cMeta.extraPerKmFee ?? distEval.extraPerKmFee;
+      if (corner.cornerOnlyDeliveryMode === 'rider_distance') {
+        const riderDistFee = computeCornerRiderDistanceFee(cDistKm, storeSettings);
+        if (riderDistFee > maxFee || (riderDistFee === maxFee && maxFee === 0)) {
+          maxFee = riderDistFee;
+          bestBaseFee = riderDistFee;
+          bestExtendedFee = 0;
+          bestFeeDistKm = cDistKm;
+          bestFeeBaseRadiusKm = cBaseKm;
+          bestFeeExtraPerKmFee = 0;
         }
-        const riderDistFee = computeCornerRiderDistanceFee(distKm, storeSettings);
-        maxFee = Math.max(maxFee, riderDistFee);
+      } else {
+        const baseFee = corner.cornerOnlyDeliveryMode === 'fixed'
+          ? Math.max(0, Math.round(Number(corner.cornerOnlyDeliveryFee) || 0))
+          : 0;
+        const extFee = computeExtendedDistanceSurcharge(
+          cDistKm,
+          cBaseKm,
+          cExtraRate
+        );
+        const totalCornerFee = baseFee + extFee;
+        if (totalCornerFee > maxFee || (totalCornerFee === maxFee && (extFee > bestExtendedFee || maxFee === 0))) {
+          maxFee = totalCornerFee;
+          bestBaseFee = baseFee;
+          bestExtendedFee = extFee;
+          bestFeeDistKm = cDistKm;
+          bestFeeBaseRadiusKm = cBaseKm;
+          bestFeeExtraPerKmFee = cExtraRate;
+        }
       }
     }
     deliveryFee = maxFee;
+    baseDeliveryFee = bestBaseFee;
+    extendedDistanceFee = bestExtendedFee;
+    feeDistanceKm = bestFeeDistKm;
+    feeBaseRadiusKm = bestFeeBaseRadiusKm;
+    feeExtraPerKmFee = bestFeeExtraPerKmFee;
   } else {
     const isFreeDeliveryEnabled = storeSettings?.freeDeliveryEnabled !== false;
     const freeThreshold = (typeof storeSettings?.freeDeliveryThreshold === 'number' || (storeSettings?.freeDeliveryThreshold !== undefined && !Number.isNaN(Number(storeSettings?.freeDeliveryThreshold))))
@@ -672,10 +950,27 @@ export function evaluateCornerAwareCheckout({
         ? Number(storeSettings.deliveryFee)
         : 40;
     const standardFee = Number.isFinite(rawStandardFee) ? Math.max(0, Math.round(rawStandardFee)) : 40;
-    deliveryFee = (promoFreeDelivery || (isFreeDeliveryEnabled && (freeThreshold === 0 || (freeThreshold > 0 && subtotal >= freeThreshold))))
+    baseDeliveryFee = (promoFreeDelivery || (isFreeDeliveryEnabled && (freeThreshold === 0 || (freeThreshold > 0 && subtotal >= freeThreshold))))
       ? 0
       : standardFee;
+    const kitchenDistKm = distEval.distanceKm ?? roadDistFromAnchor;
+    extendedDistanceFee = computeExtendedDistanceSurcharge(
+      kitchenDistKm,
+      distEval.baseRadiusKm,
+      distEval.extraPerKmFee
+    );
+    deliveryFee = baseDeliveryFee + extendedDistanceFee;
+    feeDistanceKm = kitchenDistKm;
+    feeBaseRadiusKm = distEval.baseRadiusKm;
+    feeExtraPerKmFee = distEval.extraPerKmFee;
   }
+
+  const enrichedDistEval = {
+    ...distEval,
+    feeDistanceKm,
+    feeBaseRadiusKm,
+    feeExtraPerKmFee
+  };
 
   return {
     subtotal,
@@ -695,6 +990,9 @@ export function evaluateCornerAwareCheckout({
     appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? appliedPromo : null,
     appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
     deliveryFee,
+    baseDeliveryFee,
+    extendedDistanceFee,
+    distanceEval: enrichedDistEval,
     routing,
     cornerAccounting
   };
@@ -794,6 +1092,50 @@ export function sanitizeCornerInput(rawCorner) {
       if (pMin === null && pMax === null) return null;
       const effMin = pMin !== null ? pMin : Math.min(180, pMax);
       return pMax !== null ? Math.max(effMin, pMax) : effMin;
+    })(),
+    ...(() => {
+      const customEnabled = cornerType === 'outside' && Boolean(
+        rawCorner.custom_delivery_rules_enabled ?? rawCorner.customDeliveryRulesEnabled
+      );
+      if (!customEnabled) {
+        return {
+          custom_delivery_rules_enabled: false,
+          delivery_base_radius_km: null,
+          delivery_max_radius_km: null,
+          delivery_extra_per_km_fee: null,
+          cod_distance_limit_enabled: null,
+          cod_max_distance_km: null
+        };
+      }
+      const maxKm = parseOptionalRadiusKm(
+        rawCorner.delivery_max_radius_km ?? rawCorner.deliveryMaxRadiusKm,
+        1,
+        100
+      ) ?? 7;
+      const rawBase = parseOptionalRadiusKm(
+        rawCorner.delivery_base_radius_km ?? rawCorner.deliveryBaseRadiusKm,
+        1,
+        100
+      );
+      const baseKm = rawBase !== null ? Math.min(rawBase, maxKm) : Math.min(3, maxKm);
+      const extraFee = parseOptionalNonNegFee(
+        rawCorner.delivery_extra_per_km_fee ?? rawCorner.deliveryExtraPerKmFee,
+        500
+      ) ?? 0;
+      const codEnabled = Boolean(rawCorner.cod_distance_limit_enabled ?? rawCorner.codDistanceLimitEnabled);
+      const codMaxKm = parseOptionalRadiusKm(
+        rawCorner.cod_max_distance_km ?? rawCorner.codMaxDistanceKm,
+        1,
+        100
+      ) ?? 3;
+      return {
+        custom_delivery_rules_enabled: true,
+        delivery_base_radius_km: baseKm,
+        delivery_max_radius_km: maxKm,
+        delivery_extra_per_km_fee: extraFee,
+        cod_distance_limit_enabled: codEnabled,
+        cod_max_distance_km: codMaxKm
+      };
     })()
   };
 }
@@ -1532,6 +1874,47 @@ export function applyCornerPrepTimesMap(corners = [], cornerPrepTimes = null) {
       prep_max_mins: effMax,
       prepMinMins: effMin,
       prepMaxMins: effMax
+    };
+  });
+}
+
+export function applyCornerDistanceConfigsMap(corners = [], cornerDistanceConfigs = null) {
+  if (!Array.isArray(corners) || !cornerDistanceConfigs || typeof cornerDistanceConfigs !== 'object') {
+    return Array.isArray(corners) ? corners : [];
+  }
+  return corners.map(row => {
+    if (!row || typeof row !== 'object') return row;
+    const cid = String(row.id ?? row.corner_id ?? row.cornerId ?? '').trim().toLowerCase();
+    if (!cid) return row;
+    const cType = row.corner_type ?? row.cornerType ?? 'outside';
+    if (cType === 'personal') return row;
+    const hasExplicitFlag = (row.custom_delivery_rules_enabled !== undefined && row.custom_delivery_rules_enabled !== null) ||
+      (row.customDeliveryRulesEnabled !== undefined && row.customDeliveryRulesEnabled !== null);
+    if (hasExplicitFlag) return row;
+    const mapped = cornerDistanceConfigs[cid];
+    if (!mapped || typeof mapped !== 'object') return row;
+    const customEnabled = Boolean(mapped.customDeliveryRulesEnabled ?? mapped.custom_delivery_rules_enabled);
+    if (!customEnabled) return row;
+    const maxKm = parseOptionalRadiusKm(mapped.deliveryMaxRadiusKm ?? mapped.delivery_max_radius_km, 1, 100) ?? 7;
+    const rawBase = parseOptionalRadiusKm(mapped.deliveryBaseRadiusKm ?? mapped.delivery_base_radius_km, 1, 100);
+    const baseKm = rawBase !== null ? Math.min(rawBase, maxKm) : Math.min(3, maxKm);
+    const extraFee = parseOptionalNonNegFee(mapped.deliveryExtraPerKmFee ?? mapped.delivery_extra_per_km_fee, 500) ?? 0;
+    const codEnabled = Boolean(mapped.codDistanceLimitEnabled ?? mapped.cod_distance_limit_enabled);
+    const codMaxKm = parseOptionalRadiusKm(mapped.codMaxDistanceKm ?? mapped.cod_max_distance_km, 1, 100) ?? 3;
+    return {
+      ...row,
+      custom_delivery_rules_enabled: true,
+      customDeliveryRulesEnabled: true,
+      delivery_base_radius_km: baseKm,
+      deliveryBaseRadiusKm: baseKm,
+      delivery_max_radius_km: maxKm,
+      deliveryMaxRadiusKm: maxKm,
+      delivery_extra_per_km_fee: extraFee,
+      deliveryExtraPerKmFee: extraFee,
+      cod_distance_limit_enabled: codEnabled,
+      codDistanceLimitEnabled: codEnabled,
+      cod_max_distance_km: codMaxKm,
+      codMaxDistanceKm: codMaxKm
     };
   });
 }

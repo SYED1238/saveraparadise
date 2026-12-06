@@ -831,8 +831,22 @@ function renderCornerRulesGrid() {
     }
   }
   const mixedDelivNote = rules.freeDeliveryEnabled !== false
-    ? `Mixed w/ Savera: Free at ${formatINR(rules.freeDeliveryThreshold ?? 250)}+, else ${formatINR(rules.deliveryFeeStandard ?? 40)}.`
-    : `Mixed w/ Savera: ${formatINR(rules.deliveryFeeStandard ?? 40)} standard fee.`;
+    ? `Mixed w/ Savera: Free at ${formatINR(rules.freeDeliveryThreshold ?? 250)}+, else ${formatINR(rules.deliveryFeeStandard ?? 40)}${Number(rules.deliveryExtraPerKmFee) > 0 ? ` (+₹${rules.deliveryExtraPerKmFee}/km beyond ${rules.deliveryBaseRadiusKm ?? rules.deliveryRadiusKm ?? 7} km)` : ''}.`
+    : `Mixed w/ Savera: ${formatINR(rules.deliveryFeeStandard ?? 40)} standard fee${Number(rules.deliveryExtraPerKmFee) > 0 ? ` (+₹${rules.deliveryExtraPerKmFee}/km beyond ${rules.deliveryBaseRadiusKm ?? rules.deliveryRadiusKm ?? 7} km)` : ''}.`;
+
+  // Effective Corner-only Dual-Dot & COD Distance limits (Custom or Inherited from Kitchen)
+  const hasCustomDist = Boolean(corner.customDeliveryRulesEnabled);
+  const effMaxKm = hasCustomDist ? (Number(corner.deliveryMaxRadiusKm) || Number(rules.deliveryRadiusKm) || 7) : (Number(rules.deliveryRadiusKm) || 7);
+  const effBaseKm = hasCustomDist ? Math.min(effMaxKm, Number(corner.deliveryBaseRadiusKm) || effMaxKm) : Math.min(effMaxKm, Number(rules.deliveryBaseRadiusKm) || effMaxKm);
+  const effExtraRate = hasCustomDist ? (Number(corner.deliveryExtraPerKmFee) || 0) : (Number(rules.deliveryExtraPerKmFee) || 0);
+  const effCodOn = hasCustomDist ? Boolean(corner.codDistanceLimitEnabled) : Boolean(rules.codDistanceLimitEnabled);
+  const effCodMaxKm = hasCustomDist ? (Number(corner.codMaxDistanceKm) || 3) : (Number(rules.codMaxDistanceKm) || 3);
+  const cornerDistBadge = (effExtraRate > 0 && effMaxKm > effBaseKm)
+    ? `${effBaseKm}–${effMaxKm} km (+₹${effExtraRate}/km)`
+    : `${effMaxKm} km Zone`;
+  const cornerZoneRuleNote = delivMode === 'rider_distance'
+    ? `${hasCustomDist ? 'Custom Corner' : 'Kitchen-Inherited'} limit: ${effMaxKm} km${effCodOn ? ` • COD ≤ ${effCodMaxKm} km` : ' • COD all zones'}.`
+    : `${hasCustomDist ? 'Custom Corner' : 'Kitchen-Inherited'} range: 0–${effBaseKm} km base${effExtraRate > 0 && effMaxKm > effBaseKm ? `, ${effBaseKm}–${effMaxKm} km +₹${effExtraRate}/km` : ''}, max ${effMaxKm} km${effCodOn ? ` • COD ≤ ${effCodMaxKm} km` : ''}.`;
 
   // Handover rule
   const handoverMode = String(corner.handoverMode || 'auto');
@@ -911,10 +925,10 @@ function renderCornerRulesGrid() {
     <article class="corner-rule-card">
       <div class="crc-head">
         <span class="crc-title"><i class="fa-solid fa-location-dot"></i> Corner GPS &amp; Zone</span>
-        <span class="crc-badge is-on">${rules.deliveryRadiusKm || 7} km Zone</span>
+        <span class="crc-badge is-on">${escapeHtml(cornerDistBadge)}</span>
       </div>
       <div class="crc-val">${distFromSavera !== null ? `${distFromSavera < 1 ? `${Math.round(distFromSavera * 1000)}m` : `${distFromSavera.toFixed(1)} km`} from Savera` : 'At Savera Main Anchor'}</div>
-      <div class="crc-desc">${escapeHtml(corner.addressLabel || 'Standard Savera Paradise landmark • Riders navigate to this pin for direct pickup.')}</div>
+      <div class="crc-desc">${escapeHtml(cornerZoneRuleNote)} ${escapeHtml(corner.addressLabel || 'Riders navigate to this pin for direct pickup.')}</div>
     </article>
   `;
 }

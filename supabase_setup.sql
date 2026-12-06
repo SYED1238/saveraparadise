@@ -1093,6 +1093,12 @@ CREATE TABLE IF NOT EXISTS public.corners (
   dynamic_pricing_discount_pct NUMERIC DEFAULT NULL,
   default_software_fee NUMERIC NOT NULL DEFAULT 0,
   sort_order INTEGER DEFAULT 0,
+  custom_delivery_rules_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  delivery_base_radius_km NUMERIC DEFAULT NULL,
+  delivery_max_radius_km NUMERIC DEFAULT NULL,
+  delivery_extra_per_km_fee NUMERIC DEFAULT NULL,
+  cod_distance_limit_enabled BOOLEAN DEFAULT NULL,
+  cod_max_distance_km NUMERIC DEFAULT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );

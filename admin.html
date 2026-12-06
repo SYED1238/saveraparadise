@@ -36,6 +36,16 @@
   <script>
     (function() {
       try {
+        var savedTheme = localStorage.getItem('savera_kitchen_theme');
+        if (savedTheme === 'dim-black') {
+          document.documentElement.dataset.kitchenTheme = 'dim-black';
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.setAttribute('content', '#06070B');
+        } else {
+          delete document.documentElement.dataset.kitchenTheme;
+        }
+      } catch(e) {}
+      try {
         if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
           document.documentElement.classList.add('pwa-admin-installed');
         } else {
@@ -55,6 +65,13 @@
   </script>
 </head>
 <body class="admin-body">
+
+  <!-- Obsidian Studio Architectural Backdrop (Active in Dim Black Theme Only) -->
+  <div class="kitchen-studio-bg" aria-hidden="true">
+    <span class="kitchen-studio-grid"></span>
+    <span class="kitchen-studio-wash"></span>
+    <span class="kitchen-studio-horizon"></span>
+  </div>
 
   <!-- ============================================================== -->
   <!-- ADMIN SECURITY GATE: iOS-STYLE PASSCODE LOCK SCREEN            -->
@@ -282,6 +299,17 @@
                 </div>
               </button>
 
+              <!-- 4b. Kitchen Theme Switcher (Pearl Glass / Dim Black Glass) -->
+              <button type="button" class="admin-dropdown-item" id="btn-admin-theme-toggle" role="menuitem" title="Switch Kitchen Theme (Pearl Glass / Dim Black Glass)">
+                <div class="adi-icon adi-amber" id="theme-toggle-icon-wrap">
+                  <i class="fa-solid fa-sun" id="theme-toggle-icon"></i>
+                </div>
+                <div class="adi-text">
+                  <span class="adi-title" id="theme-toggle-label">Theme: Pearl Glass</span>
+                  <span class="adi-desc" id="theme-toggle-desc">Tap for Dim Black Glass</span>
+                </div>
+              </button>
+
               <div class="admin-dropdown-divider"></div>
 
               <!-- 5. Lock Kitchen Dashboard -->
@@ -489,6 +517,11 @@
       <!-- Orders Stats KPI Row (FoodBliz 7-Status Compact Tiles) -->
       <div class="orders-kpi-grid">
         <button type="button" class="kpi-card accepted active" data-filter="accepted" title="Click to view accepted orders">
+          <span class="kpi-art-orbs" aria-hidden="true">
+            <span class="kpi-orb kpi-orb-1"></span>
+            <span class="kpi-orb kpi-orb-2"></span>
+            <span class="kpi-orb kpi-orb-3"></span>
+          </span>
           <div class="kpi-top-row">
             <span class="kpi-icon" aria-hidden="true">✅</span>
             <span class="kpi-value" id="kpi-accepted-orders">0</span>
@@ -497,6 +530,11 @@
         </button>
 
         <button type="button" class="kpi-card in-kitchen" data-filter="cooking" title="Click to view preparing orders">
+          <span class="kpi-art-orbs" aria-hidden="true">
+            <span class="kpi-orb kpi-orb-1"></span>
+            <span class="kpi-orb kpi-orb-2"></span>
+            <span class="kpi-orb kpi-orb-3"></span>
+          </span>
           <div class="kpi-top-row">
             <span class="kpi-icon" aria-hidden="true">🔥</span>
             <span class="kpi-value" id="kpi-cooking-orders">0</span>
@@ -505,6 +543,11 @@
         </button>
 
         <button type="button" class="kpi-card ready" data-filter="ready_for_pickup" title="Click to view ready to dispatch orders">
+          <span class="kpi-art-orbs" aria-hidden="true">
+            <span class="kpi-orb kpi-orb-1"></span>
+            <span class="kpi-orb kpi-orb-2"></span>
+            <span class="kpi-orb kpi-orb-3"></span>
+          </span>
           <div class="kpi-top-row">
             <span class="kpi-icon" aria-hidden="true">📦</span>
             <span class="kpi-value" id="kpi-ready-orders">0</span>
@@ -513,6 +556,11 @@
         </button>
 
         <button type="button" class="kpi-card on-way" data-filter="on_the_way" title="Click to view dispatched orders">
+          <span class="kpi-art-orbs" aria-hidden="true">
+            <span class="kpi-orb kpi-orb-1"></span>
+            <span class="kpi-orb kpi-orb-2"></span>
+            <span class="kpi-orb kpi-orb-3"></span>
+          </span>
           <div class="kpi-top-row">
             <span class="kpi-icon" aria-hidden="true">🛵</span>
             <span class="kpi-value" id="kpi-out-orders">0</span>
@@ -1538,10 +1586,13 @@
               <span class="count-pill delivery-status-pill" id="delivery-radius-badge">7 KM Limit</span>
             </div>
             <div class="offer-collapsed-summary" id="radius-collapsed-summary">
-              <span class="offer-summary-chip"><i class="fa-solid fa-route"></i> Delivery Radius: <strong id="summary-delivery-radius">7 km</strong></span>
+              <span class="offer-summary-chip"><i class="fa-solid fa-circle-dot" style="color:#10B981;"></i> Base Zone: <strong id="summary-delivery-base-radius">3 km</strong></span>
+              <span class="offer-summary-chip"><i class="fa-solid fa-route"></i> Max Radius: <strong id="summary-delivery-radius">7 km</strong></span>
+              <span class="offer-summary-chip"><i class="fa-solid fa-indian-rupee-sign"></i> Extra Fee: <strong id="summary-delivery-extra-rate">₹0/km</strong></span>
+              <span class="offer-summary-chip"><i class="fa-solid fa-money-bill-wave"></i> COD Limit: <strong id="summary-delivery-cod-limit">All Zones</strong></span>
               <span class="offer-summary-chip"><i class="fa-solid fa-location-dot"></i> From: <strong>Savera Paradise (Ramanagara)</strong></span>
             </div>
-            <span class="section-hint">Select how many kilometers your store will deliver orders within (calculated from restaurant coordinates).</span>
+            <span class="section-hint">Set your standard base zone (Dot 1), extended delivery limit (Dot 2) with per-km extra charge, and COD distance cutoff below.</span>
           </div>
           <div class="offer-header-actions">
             <button type="button" class="btn-toggle-offer-accordion" id="btn-toggle-delivery-radius" aria-expanded="false" aria-controls="delivery-body-radius">
@@ -1553,16 +1604,49 @@
 
         <div class="offer-collapsible-body" id="delivery-body-radius" style="display: none;">
           <div class="rush-setter-box delivery-radius-box">
-            <div class="rush-setter-header">
-              <div class="rush-slider-display">
-                <span class="slider-lead-label">Maximum Delivery Radius:</span>
-                <div class="slider-big-readout">
-                  <span class="slider-big-val" id="radius-slider-val">7</span>
-                  <span class="slider-big-unit">KM</span>
+            <div class="dual-zone-header-grid">
+              <div class="dual-zone-readout-card is-base">
+                <span class="slider-lead-label"><span class="zone-dot-indicator is-base"></span> Dot 1 • Base Zone (Card 1 Fee)</span>
+                <div class="zone-readout-controls">
+                  <div class="slider-big-readout">
+                    <span class="slider-big-val is-base" id="base-radius-slider-val">3</span>
+                    <span class="slider-big-unit">KM</span>
+                  </div>
+                  <div class="zone-stepper-btns">
+                    <button type="button" class="zone-step-btn" id="btn-base-km-minus" aria-label="Decrease Dot 1 km">−</button>
+                    <button type="button" class="zone-step-btn" id="btn-base-km-plus" aria-label="Increase Dot 1 km">+</button>
+                  </div>
                 </div>
               </div>
 
-              <!-- Quick KM presets -->
+              <div class="dual-zone-readout-card is-max">
+                <span class="slider-lead-label"><span class="zone-dot-indicator is-max"></span> Dot 2 • Max Extended Limit</span>
+                <div class="zone-readout-controls">
+                  <div class="slider-big-readout">
+                    <span class="slider-big-val" id="radius-slider-val">7</span>
+                    <span class="slider-big-unit">KM</span>
+                  </div>
+                  <div class="zone-stepper-btns">
+                    <button type="button" class="zone-step-btn" id="btn-max-km-minus" aria-label="Decrease Dot 2 km">−</button>
+                    <button type="button" class="zone-step-btn" id="btn-max-km-plus" aria-label="Increase Dot 2 km">+</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="dual-zone-rate-card">
+                <label for="input-delivery-extra-per-km" class="slider-lead-label">Extended Charge (Beyond Dot 1)</label>
+                <div class="input-currency-wrapper dual-rate-input-wrap">
+                  <span class="input-currency-prefix">₹</span>
+                  <input type="number" id="input-delivery-extra-per-km" min="0" max="500" step="1" value="0" placeholder="15">
+                  <span class="rate-unit-suffix">/ km</span>
+                </div>
+                <span class="admin-field-tip" style="margin-top:4px; display:block; font-size:0.74rem;">Added proportionally (e.g. 4.2 km = 1.2 × rate)</span>
+              </div>
+            </div>
+
+            <!-- Quick KM presets for Max Limit -->
+            <div class="offer-discount-presets" style="margin-bottom: 14px;">
+              <span class="preset-label">Quick Max Limit Presets:</span>
               <div class="rush-preset-pills">
                 <button type="button" class="radius-preset-btn" data-km="3">3 km</button>
                 <button type="button" class="radius-preset-btn" data-km="5">5 km</button>
@@ -1575,9 +1659,16 @@
               </div>
             </div>
 
-            <!-- KM Slide Control -->
-            <div class="rush-range-wrapper">
-              <input type="range" min="1" max="30" step="1" value="7" class="rush-range-slider" id="delivery-radius-slider">
+            <!-- Dual-Dot KM Slide Control -->
+            <div class="rush-range-wrapper dual-range-wrapper">
+              <div class="dual-range-container" id="kitchen-dual-range-container">
+                <div class="dual-range-track">
+                  <div class="dual-range-fill-base" id="dual-range-fill-base"></div>
+                  <div class="dual-range-fill-ext" id="dual-range-fill-ext"></div>
+                </div>
+                <input type="range" min="1" max="30" step="1" value="3" class="dual-range-input dual-range-thumb-base" id="delivery-base-radius-slider" aria-label="Base Delivery Zone Dot 1">
+                <input type="range" min="1" max="30" step="1" value="7" class="dual-range-input dual-range-thumb-max" id="delivery-radius-slider" aria-label="Maximum Delivery Radius Dot 2">
+              </div>
               <div class="slider-step-ticks">
                 <span>1 km</span>
                 <span>5 km</span>
@@ -1589,12 +1680,60 @@
               </div>
             </div>
 
-            <div class="radius-info-badge" style="display: flex; align-items: center; gap: 8px; color: var(--admin-text-muted); font-size: 0.9rem; font-weight: 600; margin-bottom: 20px;">
+            <div class="radius-info-badge" style="display: flex; align-items: center; gap: 8px; color: var(--admin-text-muted); font-size: 0.9rem; font-weight: 600; margin-bottom: 18px;">
               <i class="fa-solid fa-circle-check" style="color: var(--admin-success); font-size: 1.05rem;"></i>
-              <span>Delivery available for orders within <strong id="radius-info-km" style="color: var(--brand-primary); font-weight: 800;">7 km</strong> radius</span>
+              <span id="delivery-distance-breakdown-msg">Delivery available within <strong id="radius-info-km" style="color: var(--brand-primary); font-weight: 800;">7 km</strong> radius</span>
             </div>
 
-            <div class="hours-card-actions">
+            <!-- COD Disabling Distance Line (Right below Dual-Dot line) -->
+            <div class="cod-distance-limit-box" id="kitchen-cod-distance-box">
+              <div class="cod-distance-header">
+                <div class="cod-distance-title-wrap">
+                  <strong><i class="fa-solid fa-money-bill-wave" style="color: var(--brand-primary);"></i> Cash on Delivery (COD) Distance Limit</strong>
+                  <span>Allow COD only up to this distance; orders farther away must pay online via UPI/Cards.</span>
+                </div>
+                <div class="cod-distance-right-controls">
+                  <div class="cod-distance-readout">
+                    <span class="cod-readout-val" id="cod-slider-val">3</span>
+                    <span class="cod-readout-unit">KM</span>
+                  </div>
+                  <label class="admin-switch" title="Enable distance-based COD cutoff">
+                    <input type="checkbox" id="input-cod-distance-limit-enabled">
+                    <span class="admin-slider round"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="cod-distance-controls-wrap" id="kitchen-cod-controls-wrap">
+                <div class="rush-preset-pills" style="margin-bottom: 12px;">
+                  <button type="button" class="cod-preset-btn" data-km="2">2 km</button>
+                  <button type="button" class="cod-preset-btn active" data-km="3">3 km</button>
+                  <button type="button" class="cod-preset-btn" data-km="5">5 km</button>
+                  <button type="button" class="cod-preset-btn" data-km="7">7 km</button>
+                  <button type="button" class="cod-preset-btn" data-km="10">10 km</button>
+                </div>
+
+                <div class="rush-range-wrapper" style="margin-bottom: 12px;">
+                  <input type="range" min="1" max="30" step="1" value="3" class="rush-range-slider cod-range-slider" id="cod-distance-limit-slider" aria-label="COD Distance Limit in km">
+                  <div class="slider-step-ticks">
+                    <span>1 km</span>
+                    <span>5 km</span>
+                    <span>10 km</span>
+                    <span>15 km</span>
+                    <span>20 km</span>
+                    <span>25 km</span>
+                    <span>30 km</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cod-distance-info-row" id="cod-distance-info-text">
+                <i class="fa-solid fa-shield-halved" style="color: #6B7280;"></i>
+                <span>COD distance cutoff is OFF — COD allowed anywhere inside your delivery radius.</span>
+              </div>
+            </div>
+
+            <div class="hours-card-actions" style="margin-top: 20px;">
               <button type="button" class="btn btn-brand-primary" id="btn-save-radius">
                 <i class="fa-solid fa-floppy-disk"></i> Save Delivery Radius
               </button>
@@ -2780,6 +2919,114 @@
           <div class="form-group" id="corner-fixed-fee-group" style="display:none;">
             <label for="corner-delivery-fee-input">Fixed Corner Delivery Fee (₹)</label>
             <input type="number" id="corner-delivery-fee-input" min="0" step="1" value="20">
+          </div>
+
+          <!-- Corner-Only Dual-Dot Distance & COD Limit Rules -->
+          <div class="corner-offers-box corner-distance-rules-box" id="corner-distance-rules-box" style="margin-bottom:14px;">
+            <div class="modal-combo-feature-row" style="margin-bottom:8px;">
+              <div class="combo-feature-info">
+                <span class="combo-feature-title">🛵 Custom Distance &amp; COD Limits (Corner-Only Orders)</span>
+                <span class="admin-field-tip" id="corner-distance-inherit-note" style="display:block; margin-top:2px;">
+                  OFF = Inherits Main Kitchen limits (measured from this Corner's GPS pin). Mixed carts always follow Main Kitchen.
+                </span>
+              </div>
+              <label class="admin-switch">
+                <input type="checkbox" id="corner-custom-delivery-rules">
+                <span class="admin-slider"></span>
+              </label>
+            </div>
+
+            <div id="corner-custom-rules-body" style="display:none; padding-top:10px; border-top:1px dashed #E5E7EB;">
+              <div class="dual-zone-header-grid is-compact">
+                <div class="dual-zone-readout-card is-base">
+                  <span class="slider-lead-label"><span class="zone-dot-indicator is-base"></span> Dot 1 • Base Zone</span>
+                  <div class="zone-readout-controls">
+                    <div class="slider-big-readout">
+                      <span class="slider-big-val is-base" id="corner-base-slider-val">3</span>
+                      <span class="slider-big-unit">KM</span>
+                    </div>
+                    <div class="zone-stepper-btns">
+                      <button type="button" class="zone-step-btn" id="btn-corner-base-minus" aria-label="Decrease corner Dot 1 km">−</button>
+                      <button type="button" class="zone-step-btn" id="btn-corner-base-plus" aria-label="Increase corner Dot 1 km">+</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="dual-zone-readout-card is-max">
+                  <span class="slider-lead-label"><span class="zone-dot-indicator is-max"></span> Dot 2 • Max Radius</span>
+                  <div class="zone-readout-controls">
+                    <div class="slider-big-readout">
+                      <span class="slider-big-val" id="corner-max-slider-val">7</span>
+                      <span class="slider-big-unit">KM</span>
+                    </div>
+                    <div class="zone-stepper-btns">
+                      <button type="button" class="zone-step-btn" id="btn-corner-max-minus" aria-label="Decrease corner Dot 2 km">−</button>
+                      <button type="button" class="zone-step-btn" id="btn-corner-max-plus" aria-label="Increase corner Dot 2 km">+</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="dual-zone-rate-card">
+                  <label for="corner-extra-per-km-input" class="slider-lead-label">Extra / KM (Beyond Dot 1)</label>
+                  <div class="input-currency-wrapper dual-rate-input-wrap">
+                    <span class="input-currency-prefix">₹</span>
+                    <input type="number" id="corner-extra-per-km-input" min="0" max="500" step="1" value="0" placeholder="15">
+                    <span class="rate-unit-suffix">/ km</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rush-range-wrapper dual-range-wrapper" style="margin-bottom:12px;">
+                <div class="dual-range-container">
+                  <div class="dual-range-track">
+                    <div class="dual-range-fill-base" id="corner-dual-fill-base"></div>
+                    <div class="dual-range-fill-ext" id="corner-dual-fill-ext"></div>
+                  </div>
+                  <input type="range" min="1" max="30" step="1" value="3" class="dual-range-input dual-range-thumb-base" id="corner-base-radius-slider" aria-label="Corner Base Zone Dot 1">
+                  <input type="range" min="1" max="30" step="1" value="7" class="dual-range-input dual-range-thumb-max" id="corner-max-radius-slider" aria-label="Corner Max Zone Dot 2">
+                </div>
+                <div class="slider-step-ticks">
+                  <span>1 km</span><span>5 km</span><span>10 km</span><span>15 km</span><span>20 km</span><span>25 km</span><span>30 km</span>
+                </div>
+              </div>
+
+              <div class="radius-info-badge" style="display:flex; align-items:center; gap:8px; color:var(--admin-text-muted); font-size:0.82rem; font-weight:600; margin-bottom:14px;">
+                <i class="fa-solid fa-circle-check" style="color:var(--admin-success);"></i>
+                <span id="corner-distance-formula-preview">Corner-only delivery available within 7 km from Corner GPS</span>
+              </div>
+
+              <!-- Corner COD Distance Limit Line -->
+              <div class="cod-distance-limit-box is-compact">
+                <div class="cod-distance-header">
+                  <div class="cod-distance-title-wrap">
+                    <strong><i class="fa-solid fa-money-bill-wave" style="color: var(--brand-primary);"></i> Corner COD Distance Limit</strong>
+                    <span>Disable COD on Corner-only orders beyond this distance.</span>
+                  </div>
+                  <div class="cod-distance-right-controls">
+                    <div class="cod-distance-readout">
+                      <span class="cod-readout-val" id="corner-cod-slider-val">3</span>
+                      <span class="cod-readout-unit">KM</span>
+                    </div>
+                    <label class="admin-switch">
+                      <input type="checkbox" id="corner-cod-limit-enabled">
+                      <span class="admin-slider round"></span>
+                    </label>
+                  </div>
+                </div>
+                <div id="corner-cod-controls-wrap" style="margin-top:8px;">
+                  <div class="rush-range-wrapper" style="margin-bottom:8px;">
+                    <input type="range" min="1" max="30" step="1" value="3" class="rush-range-slider cod-range-slider" id="corner-cod-max-slider" aria-label="Corner COD Distance Limit">
+                    <div class="slider-step-ticks">
+                      <span>1 km</span><span>5 km</span><span>10 km</span><span>15 km</span><span>20 km</span><span>25 km</span><span>30 km</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="cod-distance-info-row" id="corner-cod-info-text">
+                  <i class="fa-solid fa-shield-halved" style="color:#6B7280;"></i>
+                  <span>Corner COD distance cutoff is OFF.</span>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Per-Corner Coupons & Dynamic Deals -->

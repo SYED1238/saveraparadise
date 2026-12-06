@@ -249,6 +249,9 @@ export default async function handler(req, res) {
         if (decodedPayload.appliedPromo) addressDetails.appliedPromo = decodedPayload.appliedPromo;
         if (decodedPayload.appliedDeal) addressDetails.appliedDeal = decodedPayload.appliedDeal;
         if (decodedPayload.deliveryFee !== undefined) addressDetails.deliveryFee = decodedPayload.deliveryFee;
+        if (decodedPayload.baseDeliveryFee !== undefined) addressDetails.baseDeliveryFee = decodedPayload.baseDeliveryFee;
+        if (decodedPayload.extendedDistanceFee !== undefined && decodedPayload.extendedDistanceFee > 0) addressDetails.extendedDistanceFee = decodedPayload.extendedDistanceFee;
+        if (decodedPayload.distanceKm !== undefined && decodedPayload.distanceKm !== null) addressDetails.distanceKm = decodedPayload.distanceKm;
         if (decodedPayload.platformFee !== undefined) addressDetails.platformFee = decodedPayload.platformFee;
         if (decodedPayload.cornerAccounting) addressDetails.cornerAccounting = decodedPayload.cornerAccounting;
         if (typeof decodedPayload.kitchenPrepMinMins === 'number') addressDetails.kitchenPrepMinMins = decodedPayload.kitchenPrepMinMins;

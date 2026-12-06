@@ -18,7 +18,11 @@ import {
   normalizeKitchenPrepRange,
   parseDishPrepTimeRange,
   resolveCornerPrepTimeRange,
-  computeBagPrepTimeRange
+  computeBagPrepTimeRange,
+  computeExtendedDistanceSurcharge,
+  normalizeKitchenDistanceRules,
+  resolveOrderDistanceAndRules,
+  applyCornerDistanceConfigsMap
 } from './api/_corners.js';
 
 export {
@@ -27,7 +31,10 @@ export {
   resolveEffectiveDishInStock,
   parseDishPrepTimeRange,
   resolveCornerPrepTimeRange,
-  computeBagPrepTimeRange
+  computeBagPrepTimeRange,
+  computeExtendedDistanceSurcharge,
+  normalizeKitchenDistanceRules,
+  resolveOrderDistanceAndRules
 };
 
 const STORAGE_KEYS = {
@@ -226,6 +233,10 @@ export const DEFAULT_SETTINGS = {
   restaurantLat: RESTAURANT_COORDINATES.lat,
   restaurantLng: RESTAURANT_COORDINATES.lng,
   deliveryRadiusKm: 7,
+  deliveryBaseRadiusKm: 3,
+  deliveryExtraPerKmFee: 0,
+  codDistanceLimitEnabled: false,
+  codMaxDistanceKm: 3,
   restaurantPhone: '+91 98450 12345',
   helpline: '+91 98450 12345',
   // Delivery Settings & Free Delivery Threshold
@@ -7711,7 +7722,13 @@ class QuickBiteDataService {
       }
     }
 
-    // 3. Geofence Delivery Availability Check: reject if order has coordinates and is outside delivery zone
+    // 3. Geofence Delivery Availability Check & Distance-based COD Check
+    const isCodOrder = !isOrderPaidOnline &&
+      !orderData.isDemo &&
+      !orderData.bypassCodCheck &&
+      this.portalType === 'customer' &&
+      !this.isStaffAuthorized();
+
     if (orderData && (orderData.lat !== undefined || orderData.lng !== undefined) && !orderData.isDemo && !orderData.bypassGeofenceCheck) {
       const latNum = Number(orderData.lat);
       const lngNum = Number(orderData.lng);
@@ -7724,7 +7741,7 @@ class QuickBiteDataService {
           message: msg
         };
       }
-      const availability = this.checkDeliveryAvailability(latNum, lngNum);
+      const availability = this.checkDeliveryAvailability(latNum, lngNum, rawItems);
       if (availability && !availability.deliverable) {
         const msg = `Address is outside our delivery area (${availability.distanceKm} km exceeds our ${availability.maxRadiusKm} km limit).`;
         return {
@@ -7732,6 +7749,23 @@ class QuickBiteDataService {
           reason: 'out_of_zone',
           distance: availability.distanceKm,
           maxRadiusKm: availability.maxRadiusKm,
+          error: new Error(msg),
+          message: msg
+        };
+      }
+      if (isCodOrder && availability && availability.codDisabledByDistance) {
+        const originText = availability.distanceOriginType === 'corner'
+          ? ` of ${availability.distanceOriginName}`
+          : '';
+        const msg = `Cash on Delivery is available only within ${availability.codMaxDistanceKm} km${originText}. Your location is ${availability.distanceKm} km away — please pay online via UPI/Cards.`;
+        return {
+          success: false,
+          reason: 'cod_disabled_distance',
+          code: 'COD_DISABLED_DISTANCE',
+          codBlocked: true,
+          codDisabledByDistance: true,
+          codMaxDistanceKm: availability.codMaxDistanceKm,
+          distance: availability.distanceKm,
           error: new Error(msg),
           message: msg
         };
@@ -8826,6 +8860,12 @@ class QuickBiteDataService {
       const normalizedPrep = getKitchenPrepTimeRange(parsed);
       parsed.kitchenPrepMinMins = normalizedPrep.minMins;
       parsed.kitchenPrepMaxMins = normalizedPrep.maxMins;
+      const distRules = normalizeKitchenDistanceRules(parsed);
+      parsed.deliveryRadiusKm = distRules.maxRadiusKm;
+      parsed.deliveryBaseRadiusKm = distRules.baseRadiusKm;
+      parsed.deliveryExtraPerKmFee = distRules.extraPerKmFee;
+      parsed.codDistanceLimitEnabled = distRules.codDistanceLimitEnabled;
+      parsed.codMaxDistanceKm = distRules.codMaxDistanceKm;
 
       // Auto-expire rush pause if timer elapsed
       if (parsed.isRushPaused && parsed.pauseUntil && Date.now() >= parsed.pauseUntil) {
@@ -8853,6 +8893,7 @@ class QuickBiteDataService {
     }
     const phone = mergedInput.restaurantPhone || mergedInput.helpline || DEFAULT_SETTINGS.restaurantPhone;
     const normalizedPrep = getKitchenPrepTimeRange(mergedInput);
+    const distRules = normalizeKitchenDistanceRules(mergedInput);
     // Preserve fixed backend coordinates
     const toSave = {
       ...mergedInput,
@@ -8862,7 +8903,12 @@ class QuickBiteDataService {
       restaurantPhone: phone,
       helpline: phone,
       kitchenPrepMinMins: normalizedPrep.minMins,
-      kitchenPrepMaxMins: normalizedPrep.maxMins
+      kitchenPrepMaxMins: normalizedPrep.maxMins,
+      deliveryRadiusKm: distRules.maxRadiusKm,
+      deliveryBaseRadiusKm: distRules.baseRadiusKm,
+      deliveryExtraPerKmFee: distRules.extraPerKmFee,
+      codDistanceLimitEnabled: distRules.codDistanceLimitEnabled,
+      codMaxDistanceKm: distRules.codMaxDistanceKm
     };
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toSave));
     if (typeof this.refreshDishesEffectiveStock === 'function') {
@@ -8961,13 +9007,38 @@ class QuickBiteDataService {
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
-  setDeliveryRadius(km) {
+  setDeliveryRadius(kmOrConfig) {
     const current = this.getSettings();
+    const isObj = kmOrConfig && typeof kmOrConfig === 'object';
+    const rawMax = isObj
+      ? (kmOrConfig.maxRadiusKm ?? kmOrConfig.deliveryRadiusKm ?? kmOrConfig.radiusKm ?? current.deliveryRadiusKm)
+      : kmOrConfig;
+    const maxKm = Math.max(1, Math.min(100, Number(rawMax) || 7));
+    const rawBase = isObj
+      ? (kmOrConfig.baseRadiusKm ?? kmOrConfig.deliveryBaseRadiusKm ?? kmOrConfig.baseKm ?? current.deliveryBaseRadiusKm)
+      : Math.min(Number(current.deliveryBaseRadiusKm ?? maxKm), maxKm);
+    const baseKm = Math.max(1, Math.min(maxKm, Number(rawBase) || Math.min(3, maxKm)));
+    const rawExtra = isObj
+      ? (kmOrConfig.extraPerKmFee ?? kmOrConfig.deliveryExtraPerKmFee ?? current.deliveryExtraPerKmFee)
+      : current.deliveryExtraPerKmFee;
+    const extraPerKmFee = Math.max(0, Math.min(500, Math.round((Number(rawExtra) || 0) * 100) / 100));
+    const codLimitEnabled = isObj && kmOrConfig.codDistanceLimitEnabled !== undefined
+      ? Boolean(kmOrConfig.codDistanceLimitEnabled)
+      : Boolean(current.codDistanceLimitEnabled);
+    const rawCodMax = isObj && kmOrConfig.codMaxDistanceKm !== undefined
+      ? kmOrConfig.codMaxDistanceKm
+      : (current.codMaxDistanceKm ?? 3);
+    const codMaxKm = Math.max(1, Math.min(100, Number(rawCodMax) || 3));
+
     const updated = {
       ...current,
       restaurantLat: RESTAURANT_COORDINATES.lat,
       restaurantLng: RESTAURANT_COORDINATES.lng,
-      deliveryRadiusKm: Math.max(1, Math.min(100, Number(km) || 7))
+      deliveryRadiusKm: maxKm,
+      deliveryBaseRadiusKm: baseKm,
+      deliveryExtraPerKmFee: extraPerKmFee,
+      codDistanceLimitEnabled: codLimitEnabled,
+      codMaxDistanceKm: codMaxKm
     };
     const syncPromise = this.saveSettings(updated);
     return this._wrapWithSettingsPromise(updated, syncPromise);
@@ -9139,8 +9210,9 @@ class QuickBiteDataService {
   }
 
   // Check if a customer location is within current admin-adjusted KM radius (fails closed on unpinned/invalid coordinates)
-  checkDeliveryAvailability(userLat, userLng) {
-    const radius = Number(this.getSettings().deliveryRadiusKm || 7);
+  checkDeliveryAvailability(userLat, userLng, items = null) {
+    const settings = this.getSettings();
+    const radius = Number(settings.deliveryRadiusKm || 7);
     const numLat = Number(userLat);
     const numLng = Number(userLng);
     if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) {
@@ -9160,12 +9232,51 @@ class QuickBiteDataService {
         reason: 'unpinned'
       };
     }
-    const distance = Math.round(straight * 1.55 * 10) / 10;
+    const cornersMap = typeof this.getCornersMap === 'function' ? this.getCornersMap() : new Map();
+    const dishes = typeof this.getDishes === 'function' ? this.getDishes() : [];
+    const enrichedItems = Array.isArray(items) && items.length > 0
+      ? items.map(it => {
+          if (!it || typeof it !== 'object') return it;
+          const dish = dishes.find(d => d && (d.id === it.id || d.name === it.name));
+          const rawCid = it.cornerId ?? it.corner_id ?? dish?.cornerId ?? dish?.corner_id ?? null;
+          const cleanCid = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
+          const corner = cleanCid ? cornersMap.get(cleanCid) : null;
+          const cType = it.cornerType ?? it.corner_type ?? (corner ? corner.cornerType : (cleanCid ? 'outside' : null));
+          return {
+            ...it,
+            ...(cleanCid ? { cornerId: cleanCid } : {}),
+            ...(cType ? { cornerType: cType } : {})
+          };
+        })
+      : [];
+
+    const distEval = resolveOrderDistanceAndRules({
+      items: enrichedItems,
+      cornersMap,
+      storeSettings: settings,
+      customerCoords: { lat: numLat, lng: numLng },
+      anchorCoords: RESTAURANT_COORDINATES
+    });
+    const extendedDistanceFee = computeExtendedDistanceSurcharge(
+      distEval.distanceKm,
+      distEval.baseRadiusKm,
+      distEval.extraPerKmFee
+    );
     return {
-      deliverable: distance <= radius,
-      distanceKm: distance,
-      maxRadiusKm: radius,
-      reason: distance <= radius ? 'in_zone' : 'out_of_zone'
+      deliverable: distEval.deliverable,
+      distanceKm: distEval.distanceKm,
+      maxRadiusKm: distEval.maxRadiusKm,
+      baseRadiusKm: distEval.baseRadiusKm,
+      extraPerKmFee: distEval.extraPerKmFee,
+      extendedDistanceFee,
+      codDistanceLimitEnabled: distEval.codDistanceLimitEnabled,
+      codMaxDistanceKm: distEval.codMaxDistanceKm,
+      codDisabledByDistance: distEval.codDisabledByDistance,
+      distanceOriginType: distEval.distanceOriginType,
+      distanceOriginName: distEval.distanceOriginName,
+      failingCornerName: distEval.failingCornerName,
+      orderScope: distEval.orderScope,
+      reason: distEval.deliverable ? 'in_zone' : 'out_of_zone'
     };
   }
 
@@ -9423,6 +9534,21 @@ class QuickBiteDataService {
       }),
       ...(delivData.deliveryRadiusKm !== undefined && {
         deliveryRadiusKm: Math.max(1, Math.min(100, Number(delivData.deliveryRadiusKm)))
+      }),
+      ...(delivData.deliveryBaseRadiusKm !== undefined && {
+        deliveryBaseRadiusKm: Math.max(1, Math.min(
+          delivData.deliveryRadiusKm !== undefined ? Number(delivData.deliveryRadiusKm) : (current.deliveryRadiusKm || 7),
+          Number(delivData.deliveryBaseRadiusKm) || 1
+        ))
+      }),
+      ...(delivData.deliveryExtraPerKmFee !== undefined && {
+        deliveryExtraPerKmFee: Math.max(0, Math.min(500, Math.round((Number(delivData.deliveryExtraPerKmFee) || 0) * 100) / 100))
+      }),
+      ...(delivData.codDistanceLimitEnabled !== undefined && {
+        codDistanceLimitEnabled: Boolean(delivData.codDistanceLimitEnabled)
+      }),
+      ...(delivData.codMaxDistanceKm !== undefined && {
+        codMaxDistanceKm: Math.max(1, Math.min(100, Number(delivData.codMaxDistanceKm) || 3))
       }),
       ...(delivData.maxActiveOrdersPerCustomer !== undefined && {
         maxActiveOrdersPerCustomer: Math.max(1, Math.min(10, Number(delivData.maxActiveOrdersPerCustomer)))
@@ -9682,12 +9808,31 @@ class QuickBiteDataService {
       if (safeUserId) filters.push(`user_id.eq.${safeUserId}`);
       if (safeEmail) filters.push(`user_email.eq.${safeEmail}`);
 
+      const applyDefaultRow = () => {
+        supabase
+          .from('user_addresses')
+          .update({ is_default: true })
+          .eq('id', addressId)
+          .then(({ error }) => {
+            if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
+              console.warn('Supabase address set default:', error.message);
+            }
+          }, () => {});
+      };
+
       if (filters.length > 0) {
-        supabase.from('user_addresses').update({ is_default: false }).or(filters.join(',')).then(() => {
-          supabase.from('user_addresses').update({ is_default: true }).eq('id', addressId);
-        });
+        supabase
+          .from('user_addresses')
+          .update({ is_default: false })
+          .or(filters.join(','))
+          .then(({ error }) => {
+            if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
+              console.warn('Supabase address clear default:', error.message);
+            }
+            applyDefaultRow();
+          }, () => applyDefaultRow());
       } else {
-        supabase.from('user_addresses').update({ is_default: true }).eq('id', addressId);
+        applyDefaultRow();
       }
     } catch {}
 
@@ -12591,7 +12736,10 @@ class QuickBiteDataService {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          this.cornersCache = parsed.map(c => normalizeCornerRecord(c)).filter(Boolean)
+          const cfgMap = typeof this.getSettings === 'function' ? this.getSettings()?.cornerDistanceConfigs : null;
+          this.cornersCache = applyCornerDistanceConfigsMap(parsed, cfgMap)
+            .map(c => normalizeCornerRecord(c))
+            .filter(Boolean)
             .sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name));
           return this.cornersCache;
         }
@@ -12831,15 +12979,41 @@ class QuickBiteDataService {
     throw new Error(res?.error || 'Could not unblock COD for this customer');
   }
 
-  async checkCustomerCodEligibility({ phone = '', userId = '' } = {}) {
+  async checkCustomerCodEligibility({ phone = '', userId = '', lat = null, lng = null, items = null } = {}) {
+    const cleanItems = Array.isArray(items) && items.length > 0
+      ? items.map(it => {
+          const dish = (it?.id && typeof this.getDishById === 'function') ? this.getDishById(it.id) : null;
+          const cid = it?.cornerId ?? it?.corner_id ?? dish?.cornerId ?? dish?.corner_id ?? null;
+          return {
+            id: it?.id || dish?.id || null,
+            name: it?.name || dish?.name || '',
+            ...(cid ? { cornerId: String(cid).trim().toLowerCase() } : {})
+          };
+        })
+      : [];
+    const hasCoords = lat !== null && lng !== null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)) && (Number(lat) !== 0 || Number(lng) !== 0);
+    const localDistCheck = hasCoords ? this.checkDeliveryAvailability(Number(lat), Number(lng), cleanItems) : null;
     try {
-      const res = await this._orderAction('check_cod_eligibility', { phone, userId });
+      const res = await this._orderAction('check_cod_eligibility', {
+        phone,
+        userId,
+        ...(hasCoords ? { lat: Number(lat), lng: Number(lng) } : {}),
+        ...(cleanItems.length > 0 ? { items: cleanItems } : {})
+      });
       const serverCodEnabled = res?.codEnabled !== false && res?.codDisabledGlobal !== true;
       return {
         success: true,
         codBlocked: Boolean(res?.codBlocked),
         codDisabledGlobal: Boolean(res?.codDisabledGlobal || !serverCodEnabled),
         codEnabled: serverCodEnabled,
+        codDisabledByDistance: res?.codDisabledByDistance !== undefined
+          ? Boolean(res.codDisabledByDistance)
+          : Boolean(localDistCheck?.codDisabledByDistance),
+        codMaxDistanceKm: res?.codMaxDistanceKm ?? localDistCheck?.codMaxDistanceKm ?? null,
+        codDistanceKm: res?.codDistanceKm ?? localDistCheck?.distanceKm ?? null,
+        codDistanceOriginType: res?.codDistanceOriginType ?? localDistCheck?.distanceOriginType ?? 'kitchen',
+        codDistanceOriginName: res?.codDistanceOriginName ?? localDistCheck?.distanceOriginName ?? 'Savera Main Kitchen',
+        codDistanceReason: res?.codDistanceReason ?? null,
         reason: res?.reason || null
       };
     } catch (err) {
@@ -12850,6 +13024,14 @@ class QuickBiteDataService {
         codBlocked: false,
         codDisabledGlobal: !localCodEnabled,
         codEnabled: localCodEnabled,
+        codDisabledByDistance: Boolean(localDistCheck?.codDisabledByDistance),
+        codMaxDistanceKm: localDistCheck?.codMaxDistanceKm ?? null,
+        codDistanceKm: localDistCheck?.distanceKm ?? null,
+        codDistanceOriginType: localDistCheck?.distanceOriginType ?? 'kitchen',
+        codDistanceOriginName: localDistCheck?.distanceOriginName ?? 'Savera Main Kitchen',
+        codDistanceReason: localDistCheck?.codDisabledByDistance
+          ? `Cash on Delivery is available only within ${localDistCheck.codMaxDistanceKm} km. Your address is ${localDistCheck.distanceKm} km away.`
+          : null,
         reason: null
       };
     }

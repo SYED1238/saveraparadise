@@ -1598,6 +1598,9 @@ const initAdminApp = () => {
     const activeCount = orders.filter(o => isMainKitchenOrderVisible(o) && ['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(o.status)).length;
     if (topOrderCounter) topOrderCounter.textContent = activeCount;
     if (capsuleOrderBadge) capsuleOrderBadge.textContent = activeCount;
+    if (capsuleBtnOrders && capsuleBtnOrders.classList) {
+      capsuleBtnOrders.classList.toggle('has-live-orders', activeCount > 0);
+    }
     updateAppBadge(activeCount);
 
     // Update capsule offer, delivery & corners badges
@@ -4163,6 +4166,27 @@ const initAdminApp = () => {
     if (kpiDeliveredOrders) kpiDeliveredOrders.textContent = delivered;
     if (kpiUndeliveredOrders) kpiUndeliveredOrders.textContent = undelivered;
     if (kpiCancelledOrders) kpiCancelledOrders.textContent = cancelled;
+
+    // Highlight active pipeline stage KPI cards dynamically when they hold live orders (> 0)
+    const liveStageFlags = [
+      [kpiAcceptedOrders, accepted > 0],
+      [kpiCookingOrders, cooking > 0],
+      [kpiReadyOrders, ready > 0],
+      [kpiOutOrders, outForDelivery > 0]
+    ];
+    liveStageFlags.forEach(([valueEl, hasOrders]) => {
+      const cardEl = valueEl && typeof valueEl.closest === 'function' ? valueEl.closest('.kpi-card') : null;
+      if (cardEl && cardEl.classList) {
+        cardEl.classList.toggle('kpi-has-orders', Boolean(hasOrders));
+      }
+    });
+    [kpiDeliveredOrders, kpiUndeliveredOrders, kpiCancelledOrders].forEach((valueEl) => {
+      const cardEl = valueEl && typeof valueEl.closest === 'function' ? valueEl.closest('.kpi-card') : null;
+      if (cardEl && cardEl.classList) {
+        cardEl.classList.remove('kpi-has-orders');
+      }
+    });
+
     if (kpiTotalRevenue) kpiTotalRevenue.textContent = `₹${Math.round(todayRevenue)}`;
     const revScopeLabel = dataService._hasLoadedFullOrderHistory ? 'Recent History' : 'Last 2 days';
     if (kpiAlltimeRevenue) kpiAlltimeRevenue.textContent = `(${revScopeLabel}: ₹${Math.round(totalRevenue)})`;
@@ -7553,6 +7577,88 @@ const initAdminApp = () => {
     });
   }
 
+  // Kitchen Theme Switcher (Pearl Glass default <-> Dim Black Glassmorphic Backlit)
+  const KITCHEN_THEME_STORAGE_KEY = 'savera_kitchen_theme';
+  const btnAdminThemeToggle = document.getElementById('btn-admin-theme-toggle');
+  const themeToggleIconWrap = document.getElementById('theme-toggle-icon-wrap');
+  const themeToggleIcon = document.getElementById('theme-toggle-icon');
+  const themeToggleLabel = document.getElementById('theme-toggle-label');
+  const themeToggleDesc = document.getElementById('theme-toggle-desc');
+
+  function getSavedKitchenTheme() {
+    try {
+      return localStorage.getItem(KITCHEN_THEME_STORAGE_KEY) === 'dim-black' ? 'dim-black' : 'pearl';
+    } catch {
+      return document.documentElement?.dataset?.kitchenTheme === 'dim-black' ? 'dim-black' : 'pearl';
+    }
+  }
+
+  function applyKitchenTheme(themeName) {
+    const isDimBlack = themeName === 'dim-black';
+    if (isDimBlack) {
+      document.documentElement.dataset.kitchenTheme = 'dim-black';
+    } else {
+      delete document.documentElement.dataset.kitchenTheme;
+    }
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', isDimBlack ? '#06070B' : '#F5F0E7');
+    }
+    try {
+      localStorage.setItem(KITCHEN_THEME_STORAGE_KEY, isDimBlack ? 'dim-black' : 'pearl');
+    } catch {}
+    updateKitchenThemeUI(isDimBlack ? 'dim-black' : 'pearl');
+  }
+
+  function updateKitchenThemeUI(explicitTheme) {
+    const activeTheme = explicitTheme || getSavedKitchenTheme();
+    const isDimBlack = activeTheme === 'dim-black';
+    if (themeToggleIcon) {
+      themeToggleIcon.className = isDimBlack ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+    }
+    if (themeToggleIconWrap) {
+      themeToggleIconWrap.className = isDimBlack ? 'adi-icon adi-purple' : 'adi-icon adi-amber';
+    }
+    if (themeToggleLabel) {
+      themeToggleLabel.textContent = isDimBlack ? 'Theme: Dim Black' : 'Theme: Pearl Glass';
+    }
+    if (themeToggleDesc) {
+      themeToggleDesc.textContent = isDimBlack ? 'Tap for Pearl Glass' : 'Tap for Dim Black Glass';
+    }
+    if (btnAdminThemeToggle) {
+      btnAdminThemeToggle.setAttribute('aria-pressed', isDimBlack ? 'true' : 'false');
+      btnAdminThemeToggle.title = isDimBlack
+        ? 'Dim Black Glass active — Click to switch to Pearl Glass'
+        : 'Pearl Glass active — Click to switch to Dim Black Glass';
+    }
+  }
+
+  function toggleKitchenTheme() {
+    const nextTheme = getSavedKitchenTheme() === 'dim-black' ? 'pearl' : 'dim-black';
+    applyKitchenTheme(nextTheme);
+    showToast(
+      nextTheme === 'dim-black'
+        ? '🌙 Kitchen Theme: Dim Black Glass active'
+        : '☀️ Kitchen Theme: Pearl Glass active',
+      'info'
+    );
+  }
+
+  applyKitchenTheme(getSavedKitchenTheme());
+
+  if (btnAdminThemeToggle) {
+    btnAdminThemeToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleKitchenTheme();
+    });
+  }
+
+  window.addEventListener('storage', (e) => {
+    if (e.key === KITCHEN_THEME_STORAGE_KEY) {
+      applyKitchenTheme(e.newValue === 'dim-black' ? 'dim-black' : 'pearl');
+    }
+  });
+
   // Unlock audio on any user gesture across the admin portal (persists across gestures for iPad/tablet longevity)
   const unlockAudioOnGesture = () => {
     const ctx = getAudioContext();
@@ -8464,12 +8570,121 @@ const initAdminApp = () => {
   const previewDeliveryThreshDisplay = document.getElementById('preview-delivery-thresh-display');
   const btnSaveDelivery = document.getElementById('btn-save-delivery');
 
-  // Delivery Radius Slider Elements
+  // Delivery Radius Dual-Dot & COD Distance Limit Elements
+  const deliveryBaseRadiusSlider = document.getElementById('delivery-base-radius-slider');
   const deliveryRadiusSlider = document.getElementById('delivery-radius-slider');
+  const baseRadiusSliderVal = document.getElementById('base-radius-slider-val');
   const radiusSliderVal = document.getElementById('radius-slider-val');
+  const btnBaseKmMinus = document.getElementById('btn-base-km-minus');
+  const btnBaseKmPlus = document.getElementById('btn-base-km-plus');
+  const btnMaxKmMinus = document.getElementById('btn-max-km-minus');
+  const btnMaxKmPlus = document.getElementById('btn-max-km-plus');
+  const inputDeliveryExtraPerKm = document.getElementById('input-delivery-extra-per-km');
+  const dualRangeFillBase = document.getElementById('dual-range-fill-base');
+  const dualRangeFillExt = document.getElementById('dual-range-fill-ext');
+  const deliveryDistanceBreakdownMsg = document.getElementById('delivery-distance-breakdown-msg');
   const radiusInfoKm = document.getElementById('radius-info-km');
   const radiusPresetBtns = document.querySelectorAll('.radius-preset-btn');
+  const inputCodDistanceLimitEnabled = document.getElementById('input-cod-distance-limit-enabled');
+  const kitchenCodControlsWrap = document.getElementById('kitchen-cod-controls-wrap');
+  const codDistanceLimitSlider = document.getElementById('cod-distance-limit-slider');
+  const codSliderVal = document.getElementById('cod-slider-val');
+  const codPresetBtns = document.querySelectorAll('.cod-preset-btn');
+  const codDistanceInfoText = document.getElementById('cod-distance-info-text');
   const btnSaveRadius = document.getElementById('btn-save-radius');
+
+  function syncDualZoneSliderUI({
+    baseInput,
+    maxInput,
+    baseValEl,
+    maxValEl,
+    fillBaseEl,
+    fillExtEl,
+    rateInput,
+    breakdownEl,
+    presetBtns = null,
+    originLabel = 'Card 1',
+    maxCap = 30
+  }) {
+    if (!baseInput || !maxInput) return { baseKm: 3, maxKm: 7, extraRate: 0 };
+    let maxKm = Math.max(1, Math.min(maxCap, Math.round(Number(maxInput.value) || 7)));
+    let baseKm = Math.max(1, Math.min(maxKm, Math.round(Number(baseInput.value) || Math.min(3, maxKm))));
+    baseInput.value = baseKm;
+    maxInput.value = maxKm;
+
+    // Ensure overlapping thumbs stay separable
+    if (baseKm === maxKm) {
+      if (maxKm >= maxCap) {
+        baseInput.style.zIndex = '4';
+        maxInput.style.zIndex = '3';
+      } else {
+        baseInput.style.zIndex = '3';
+        maxInput.style.zIndex = '4';
+      }
+    } else {
+      baseInput.style.zIndex = '3';
+      maxInput.style.zIndex = '3';
+    }
+
+    const basePct = ((baseKm - 1) / Math.max(1, maxCap - 1)) * 100;
+    const maxPct = ((maxKm - 1) / Math.max(1, maxCap - 1)) * 100;
+    if (fillBaseEl) fillBaseEl.style.width = `${basePct}%`;
+    if (fillExtEl) {
+      fillExtEl.style.left = `${basePct}%`;
+      fillExtEl.style.width = `${Math.max(0, maxPct - basePct)}%`;
+    }
+
+    if (baseValEl) baseValEl.textContent = baseKm;
+    if (maxValEl) maxValEl.textContent = maxKm;
+    if (presetBtns) {
+      presetBtns.forEach(btn => {
+        btn.classList.toggle('active', Number(btn.getAttribute('data-km')) === maxKm);
+      });
+    }
+
+    const extraRate = Math.max(0, Math.min(500, Math.round((Number(rateInput?.value) || 0) * 100) / 100));
+    if (breakdownEl) {
+      if (maxKm > baseKm && extraRate > 0) {
+        const sampleMaxExtra = Math.round((maxKm - baseKm) * extraRate);
+        breakdownEl.innerHTML = `<span>0–<strong>${baseKm} km</strong>: ${escapeHtml(originLabel)} fee • <strong>${baseKm}–${maxKm} km</strong>: +₹${extraRate}/km (at ${maxKm} km = <strong>+₹${sampleMaxExtra}</strong>) • &gt;${maxKm} km: Blocked</span>`;
+      } else {
+        breakdownEl.innerHTML = `Delivery available within <strong id="${breakdownEl === deliveryDistanceBreakdownMsg ? 'radius-info-km' : ''}" style="color: var(--brand-primary); font-weight: 800;">${maxKm} km</strong> radius`;
+      }
+    }
+    return { baseKm, maxKm, extraRate };
+  }
+
+  function syncCodDistanceSliderUI({
+    toggleEl,
+    controlsWrapEl,
+    sliderEl,
+    valEl,
+    infoEl,
+    presetBtns = null,
+    maxDeliveryKm = 7,
+    scopeLabel = 'kitchen'
+  }) {
+    const enabled = Boolean(toggleEl?.checked);
+    const codKm = Math.max(1, Math.min(30, Math.round(Number(sliderEl?.value) || 3)));
+    if (sliderEl) sliderEl.value = codKm;
+    if (valEl) valEl.textContent = codKm;
+    if (controlsWrapEl) controlsWrapEl.classList.toggle('is-disabled', !enabled);
+    if (presetBtns) {
+      presetBtns.forEach(btn => {
+        btn.classList.toggle('active', Number(btn.getAttribute('data-km')) === codKm);
+      });
+    }
+    if (infoEl) {
+      if (!enabled) {
+        infoEl.innerHTML = `<i class="fa-solid fa-shield-halved" style="color: #6B7280;"></i><span>COD distance cutoff is OFF — COD allowed anywhere within ${maxDeliveryKm} km.</span>`;
+      } else if (codKm >= maxDeliveryKm) {
+        infoEl.innerHTML = `<i class="fa-solid fa-circle-check" style="color: var(--admin-success);"></i><span>COD allowed up to <strong>${codKm} km</strong> (covers entire ${maxDeliveryKm} km ${scopeLabel} zone).</span>`;
+      } else {
+        infoEl.innerHTML = `<i class="fa-solid fa-circle-exclamation" style="color: var(--brand-primary);"></i><span>💵 COD allowed up to <strong>${codKm} km</strong> • Online Payment only from <strong>${codKm}.1–${maxDeliveryKm} km</strong>.</span>`;
+      }
+    }
+    return { codEnabled: enabled, codMaxKm: codKm };
+  }
 
   const PERCENT_PRESETS = [10, 15, 20, 25, 30, 50];
   const FLAT_PRESETS = [50, 100, 150, 200, 250, 300];
@@ -8983,15 +9198,40 @@ const initAdminApp = () => {
       });
     }
 
-    // Populate delivery radius slider
-    const currentRadius = settings.deliveryRadiusKm || 7;
-    if (deliveryRadiusSlider) deliveryRadiusSlider.value = currentRadius;
-    if (radiusSliderVal) radiusSliderVal.textContent = currentRadius;
-    if (radiusInfoKm) radiusInfoKm.textContent = `${currentRadius} km`;
+    // Populate Dual-Dot delivery distance & COD distance limit sliders
+    const currentRadius = Math.max(1, Math.min(30, Math.round(Number(settings.deliveryRadiusKm || 7))));
+    const currentBaseRadius = Math.max(1, Math.min(currentRadius, Math.round(Number(settings.deliveryBaseRadiusKm ?? Math.min(3, currentRadius)))));
+    const currentExtraPerKm = Math.max(0, Number(settings.deliveryExtraPerKmFee || 0));
+    const currentCodLimitEnabled = Boolean(settings.codDistanceLimitEnabled === true);
+    const currentCodMaxKm = Math.max(1, Math.min(30, Math.round(Number(settings.codMaxDistanceKm || 3))));
 
-    radiusPresetBtns.forEach(btn => {
-      const km = Number(btn.getAttribute('data-km'));
-      btn.classList.toggle('active', km === currentRadius);
+    if (deliveryBaseRadiusSlider) deliveryBaseRadiusSlider.value = currentBaseRadius;
+    if (deliveryRadiusSlider) deliveryRadiusSlider.value = currentRadius;
+    if (inputDeliveryExtraPerKm) inputDeliveryExtraPerKm.value = currentExtraPerKm;
+    if (inputCodDistanceLimitEnabled) inputCodDistanceLimitEnabled.checked = currentCodLimitEnabled;
+    if (codDistanceLimitSlider) codDistanceLimitSlider.value = currentCodMaxKm;
+
+    syncDualZoneSliderUI({
+      baseInput: deliveryBaseRadiusSlider,
+      maxInput: deliveryRadiusSlider,
+      baseValEl: baseRadiusSliderVal,
+      maxValEl: radiusSliderVal,
+      fillBaseEl: dualRangeFillBase,
+      fillExtEl: dualRangeFillExt,
+      rateInput: inputDeliveryExtraPerKm,
+      breakdownEl: deliveryDistanceBreakdownMsg,
+      presetBtns: radiusPresetBtns,
+      originLabel: 'Card 1'
+    });
+    syncCodDistanceSliderUI({
+      toggleEl: inputCodDistanceLimitEnabled,
+      controlsWrapEl: kitchenCodControlsWrap,
+      sliderEl: codDistanceLimitSlider,
+      valEl: codSliderVal,
+      infoEl: codDistanceInfoText,
+      presetBtns: codPresetBtns,
+      maxDeliveryKm: currentRadius,
+      scopeLabel: 'kitchen'
     });
 
     // Populate Max Active Orders Per Customer
@@ -9215,35 +9455,116 @@ const initAdminApp = () => {
     });
   }
 
-  // Delivery Radius Slider Change Listener
-  if (deliveryRadiusSlider) {
-    deliveryRadiusSlider.addEventListener('input', (e) => {
-      const val = Number(e.target.value);
-      if (radiusSliderVal) radiusSliderVal.textContent = val;
-      if (radiusInfoKm) radiusInfoKm.textContent = `${val} km`;
-
-      radiusPresetBtns.forEach(btn => {
-        const km = Number(btn.getAttribute('data-km'));
-        btn.classList.toggle('active', km === val);
-      });
-      if (typeof syncDeliverySummaryChips === 'function') {
-        syncDeliverySummaryChips();
-      }
+  function refreshKitchenDualZoneControls() {
+    const zoneState = syncDualZoneSliderUI({
+      baseInput: deliveryBaseRadiusSlider,
+      maxInput: deliveryRadiusSlider,
+      baseValEl: baseRadiusSliderVal,
+      maxValEl: radiusSliderVal,
+      fillBaseEl: dualRangeFillBase,
+      fillExtEl: dualRangeFillExt,
+      rateInput: inputDeliveryExtraPerKm,
+      breakdownEl: deliveryDistanceBreakdownMsg,
+      presetBtns: radiusPresetBtns,
+      originLabel: 'Card 1'
     });
+    syncCodDistanceSliderUI({
+      toggleEl: inputCodDistanceLimitEnabled,
+      controlsWrapEl: kitchenCodControlsWrap,
+      sliderEl: codDistanceLimitSlider,
+      valEl: codSliderVal,
+      infoEl: codDistanceInfoText,
+      presetBtns: codPresetBtns,
+      maxDeliveryKm: zoneState.maxKm,
+      scopeLabel: 'kitchen'
+    });
+    if (typeof syncDeliverySummaryChips === 'function') {
+      syncDeliverySummaryChips();
+    }
+    return zoneState;
   }
 
-  // Delivery Radius Preset Buttons
+  // Dual-Dot Delivery Distance Slider Listeners
+  if (deliveryBaseRadiusSlider) {
+    deliveryBaseRadiusSlider.addEventListener('input', () => {
+      const maxKm = Number(deliveryRadiusSlider?.value || 7);
+      if (Number(deliveryBaseRadiusSlider.value) > maxKm) {
+        deliveryBaseRadiusSlider.value = maxKm;
+      }
+      refreshKitchenDualZoneControls();
+    });
+  }
+  if (deliveryRadiusSlider) {
+    deliveryRadiusSlider.addEventListener('input', () => {
+      const maxKm = Number(deliveryRadiusSlider.value || 7);
+      if (deliveryBaseRadiusSlider && Number(deliveryBaseRadiusSlider.value) > maxKm) {
+        deliveryBaseRadiusSlider.value = maxKm;
+      }
+      refreshKitchenDualZoneControls();
+    });
+  }
+  if (btnBaseKmMinus) {
+    btnBaseKmMinus.addEventListener('click', () => {
+      if (!deliveryBaseRadiusSlider) return;
+      deliveryBaseRadiusSlider.value = Math.max(1, Number(deliveryBaseRadiusSlider.value || 1) - 1);
+      refreshKitchenDualZoneControls();
+    });
+  }
+  if (btnBaseKmPlus) {
+    btnBaseKmPlus.addEventListener('click', () => {
+      if (!deliveryBaseRadiusSlider || !deliveryRadiusSlider) return;
+      const maxKm = Number(deliveryRadiusSlider.value || 7);
+      deliveryBaseRadiusSlider.value = Math.min(maxKm, Number(deliveryBaseRadiusSlider.value || 1) + 1);
+      refreshKitchenDualZoneControls();
+    });
+  }
+  if (btnMaxKmMinus) {
+    btnMaxKmMinus.addEventListener('click', () => {
+      if (!deliveryRadiusSlider) return;
+      const nextMax = Math.max(1, Number(deliveryRadiusSlider.value || 7) - 1);
+      deliveryRadiusSlider.value = nextMax;
+      if (deliveryBaseRadiusSlider && Number(deliveryBaseRadiusSlider.value) > nextMax) {
+        deliveryBaseRadiusSlider.value = nextMax;
+      }
+      refreshKitchenDualZoneControls();
+    });
+  }
+  if (btnMaxKmPlus) {
+    btnMaxKmPlus.addEventListener('click', () => {
+      if (!deliveryRadiusSlider) return;
+      deliveryRadiusSlider.value = Math.min(30, Number(deliveryRadiusSlider.value || 7) + 1);
+      refreshKitchenDualZoneControls();
+    });
+  }
+  if (inputDeliveryExtraPerKm) {
+    inputDeliveryExtraPerKm.addEventListener('input', refreshKitchenDualZoneControls);
+  }
+  if (inputCodDistanceLimitEnabled) {
+    inputCodDistanceLimitEnabled.addEventListener('change', refreshKitchenDualZoneControls);
+  }
+  if (codDistanceLimitSlider) {
+    codDistanceLimitSlider.addEventListener('input', refreshKitchenDualZoneControls);
+  }
+  codPresetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const km = Number(btn.getAttribute('data-km'));
+      if (codDistanceLimitSlider) codDistanceLimitSlider.value = km;
+      if (inputCodDistanceLimitEnabled && !inputCodDistanceLimitEnabled.checked) {
+        inputCodDistanceLimitEnabled.checked = true;
+      }
+      refreshKitchenDualZoneControls();
+    });
+  });
+
+  // Delivery Radius Preset Buttons (Max Limit)
   radiusPresetBtns.forEach(btn => {
     btn.addEventListener('click', () => {
       const km = Number(btn.getAttribute('data-km'));
       if (deliveryRadiusSlider) deliveryRadiusSlider.value = km;
-      if (radiusSliderVal) radiusSliderVal.textContent = km;
-      if (radiusInfoKm) radiusInfoKm.textContent = `${km} km`;
-
-      radiusPresetBtns.forEach(b => b.classList.toggle('active', b === btn));
-      if (typeof syncDeliverySummaryChips === 'function') {
-        syncDeliverySummaryChips();
+      if (deliveryBaseRadiusSlider && Number(deliveryBaseRadiusSlider.value) > km) {
+        deliveryBaseRadiusSlider.value = km;
       }
+      refreshKitchenDualZoneControls();
     });
   });
 
@@ -9251,16 +9572,28 @@ const initAdminApp = () => {
   if (btnSaveRadius) {
     btnSaveRadius.addEventListener('click', async () => {
       const km = Number(deliveryRadiusSlider?.value || 7);
+      const baseKm = Math.min(km, Math.max(1, Number(deliveryBaseRadiusSlider?.value || Math.min(3, km))));
+      const extraPerKmFee = Math.max(0, Math.round((Number(inputDeliveryExtraPerKm?.value) || 0) * 100) / 100);
+      const codDistanceLimitEnabled = Boolean(inputCodDistanceLimitEnabled?.checked);
+      const codMaxDistanceKm = Math.max(1, Math.min(30, Number(codDistanceLimitSlider?.value || 3)));
       const prevSettings = { ...(dataService.getSettings() || {}) };
       try {
-        const res = await dataService.setDeliveryRadius(km);
+        const res = await dataService.setDeliveryRadius({
+          baseRadiusKm: baseKm,
+          maxRadiusKm: km,
+          extraPerKmFee,
+          codDistanceLimitEnabled,
+          codMaxDistanceKm
+        });
         assertCloudSettingsSynced(res);
         if (typeof syncDeliverySummaryChips === 'function') {
           syncDeliverySummaryChips();
         }
         // Auto-close delivery radius panel on save
         document.querySelector('.btn-close-delivery-panel[data-target="delivery-card-radius"]')?.click();
-        showToast(`🛵 Maximum delivery radius saved: Delivering within ${km} km!`, 'success');
+        const extraStr = extraPerKmFee > 0 && km > baseKm ? ` (${baseKm} km base, +₹${extraPerKmFee}/km up to ${km} km)` : '';
+        const codStr = codDistanceLimitEnabled ? ` • COD ≤ ${codMaxDistanceKm} km` : '';
+        showToast(`🛵 Maximum delivery radius saved: Up to ${km} km${extraStr}${codStr}!`, 'success');
       } catch (err) {
         console.error('[Admin] setDeliveryRadius error:', err);
         dataService.settingsCache = prevSettings;
@@ -9780,15 +10113,26 @@ const initAdminApp = () => {
       }
     }
 
-    // 2. Delivery Radius chip
+    // 2. Delivery Radius & COD Limit chips
     const currentRadius = Number(deliveryRadiusSlider?.value || settings.deliveryRadiusKm || 7);
+    const currentBaseRadius = Math.min(currentRadius, Number(deliveryBaseRadiusSlider?.value || settings.deliveryBaseRadiusKm || Math.min(3, currentRadius)));
+    const currentExtraRate = Math.max(0, Number(inputDeliveryExtraPerKm?.value !== undefined && inputDeliveryExtraPerKm?.value !== '' ? inputDeliveryExtraPerKm.value : (settings.deliveryExtraPerKmFee || 0)));
+    const currentCodOn = inputCodDistanceLimitEnabled ? Boolean(inputCodDistanceLimitEnabled.checked) : Boolean(settings.codDistanceLimitEnabled);
+    const currentCodKm = Number(codDistanceLimitSlider?.value || settings.codMaxDistanceKm || 3);
+
+    const summaryBaseRadius = document.getElementById('summary-delivery-base-radius');
     const summaryRadius = document.getElementById('summary-delivery-radius');
+    const summaryExtraRate = document.getElementById('summary-delivery-extra-rate');
+    const summaryCodLimit = document.getElementById('summary-delivery-cod-limit');
     const deliveryRadiusBadge = document.getElementById('delivery-radius-badge');
-    if (summaryRadius) {
-      summaryRadius.textContent = `${currentRadius} km`;
-    }
+    if (summaryBaseRadius) summaryBaseRadius.textContent = `${currentBaseRadius} km`;
+    if (summaryRadius) summaryRadius.textContent = `${currentRadius} km`;
+    if (summaryExtraRate) summaryExtraRate.textContent = currentExtraRate > 0 ? `₹${currentExtraRate}/km` : '₹0/km';
+    if (summaryCodLimit) summaryCodLimit.textContent = currentCodOn ? `Up to ${currentCodKm} km` : 'All Zones';
     if (deliveryRadiusBadge) {
-      deliveryRadiusBadge.textContent = `${currentRadius} KM Limit`;
+      deliveryRadiusBadge.textContent = (currentExtraRate > 0 && currentRadius > currentBaseRadius)
+        ? `${currentBaseRadius}–${currentRadius} KM • +₹${currentExtraRate}/km`
+        : `${currentRadius} KM Limit`;
     }
 
     // 3. Delivery Fleet chip
@@ -9952,6 +10296,7 @@ const initAdminApp = () => {
         }
       }
 
+      const wasOpen = card.classList.contains('is-open');
       card.classList.toggle('is-open', shouldOpen);
       btn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
       const header = card.querySelector('.offer-collapsible-header');
@@ -9967,6 +10312,9 @@ const initAdminApp = () => {
         }
       }
       body.style.display = shouldOpen ? 'block' : 'none';
+      if (!shouldOpen && wasOpen && card === radiusCard && typeof renderDeliveryOptions === 'function') {
+        renderDeliveryOptions();
+      }
       if (card === fleetCard && shouldOpen && typeof dataService.syncRidersFromSupabase === 'function') {
         dataService.syncRidersFromSupabase(true).catch(() => {});
       }
@@ -10068,7 +10416,6 @@ const initAdminApp = () => {
       const freeDelivThreshold = Math.max(0, Number(inputFreeDeliveryThreshold?.value !== '' ? inputFreeDeliveryThreshold.value : 250));
       const minOrderVal = Math.max(0, Number(inputMinOrderValue?.value !== '' ? inputMinOrderValue.value : 0));
       const stdFee = Math.max(0, Number(inputDeliveryFeeStandard?.value !== '' ? inputDeliveryFeeStandard.value : 40));
-      const radiusKm = Number(deliveryRadiusSlider?.value || 7);
       const maxActive = Math.max(1, Number(inputMaxActiveOrders?.value || 2));
 
       const saveBtn = document.getElementById('btn-save-delivery');
@@ -10085,7 +10432,6 @@ const initAdminApp = () => {
           freeDeliveryThreshold: freeDelivThreshold,
           minOrderValue: minOrderVal,
           deliveryFeeStandard: stdFee,
-          deliveryRadiusKm: radiusKm,
           maxActiveOrdersPerCustomer: maxActive
         });
         assertCloudSettingsSynced(res);
@@ -10319,6 +10665,25 @@ const initAdminApp = () => {
   const cornerDeliveryMode = document.getElementById('corner-delivery-mode');
   const cornerFixedFeeGroup = document.getElementById('corner-fixed-fee-group');
   const cornerDeliveryFeeInput = document.getElementById('corner-delivery-fee-input');
+  const cornerCustomDeliveryRules = document.getElementById('corner-custom-delivery-rules');
+  const cornerCustomRulesBody = document.getElementById('corner-custom-rules-body');
+  const cornerBaseRadiusSlider = document.getElementById('corner-base-radius-slider');
+  const cornerMaxRadiusSlider = document.getElementById('corner-max-radius-slider');
+  const cornerBaseSliderVal = document.getElementById('corner-base-slider-val');
+  const cornerMaxSliderVal = document.getElementById('corner-max-slider-val');
+  const btnCornerBaseMinus = document.getElementById('btn-corner-base-minus');
+  const btnCornerBasePlus = document.getElementById('btn-corner-base-plus');
+  const btnCornerMaxMinus = document.getElementById('btn-corner-max-minus');
+  const btnCornerMaxPlus = document.getElementById('btn-corner-max-plus');
+  const cornerExtraPerKmInput = document.getElementById('corner-extra-per-km-input');
+  const cornerDualFillBase = document.getElementById('corner-dual-fill-base');
+  const cornerDualFillExt = document.getElementById('corner-dual-fill-ext');
+  const cornerDistanceFormulaPreview = document.getElementById('corner-distance-formula-preview');
+  const cornerCodLimitEnabled = document.getElementById('corner-cod-limit-enabled');
+  const cornerCodControlsWrap = document.getElementById('corner-cod-controls-wrap');
+  const cornerCodMaxSlider = document.getElementById('corner-cod-max-slider');
+  const cornerCodSliderVal = document.getElementById('corner-cod-slider-val');
+  const cornerCodInfoText = document.getElementById('corner-cod-info-text');
   const cornerPromoAllowed = document.getElementById('corner-promo-allowed');
   const cornerPromoCode = document.getElementById('corner-promo-code');
   const cornerCouponBearer = document.getElementById('corner-coupon-bearer');
@@ -10693,6 +11058,38 @@ const initAdminApp = () => {
     });
   }
 
+  function refreshCornerDualZoneControls() {
+    const customOn = Boolean(cornerCustomDeliveryRules?.checked);
+    if (cornerCustomRulesBody) cornerCustomRulesBody.style.display = customOn ? 'block' : 'none';
+    const modeVal = cornerDeliveryMode?.value || 'free';
+    const modeOriginLabel = modeVal === 'fixed'
+      ? `Fixed ₹${Math.max(0, Math.round(Number(cornerDeliveryFeeInput?.value) || 0))}`
+      : (modeVal === 'rider_distance' ? 'Rider Formula' : 'Corner Free');
+    const zoneState = syncDualZoneSliderUI({
+      baseInput: cornerBaseRadiusSlider,
+      maxInput: cornerMaxRadiusSlider,
+      baseValEl: cornerBaseSliderVal,
+      maxValEl: cornerMaxSliderVal,
+      fillBaseEl: cornerDualFillBase,
+      fillExtEl: cornerDualFillExt,
+      rateInput: cornerExtraPerKmInput,
+      breakdownEl: cornerDistanceFormulaPreview,
+      originLabel: modeOriginLabel
+    });
+    if (modeVal === 'rider_distance' && cornerDistanceFormulaPreview && customOn) {
+      cornerDistanceFormulaPreview.innerHTML = `Max Radius: <strong>${zoneState.maxKm} km</strong> from Corner GPS • Fee uses Owner Rider Distance Formula.`;
+    }
+    syncCodDistanceSliderUI({
+      toggleEl: cornerCodLimitEnabled,
+      controlsWrapEl: cornerCodControlsWrap,
+      sliderEl: cornerCodMaxSlider,
+      valEl: cornerCodSliderVal,
+      infoEl: cornerCodInfoText,
+      maxDeliveryKm: zoneState.maxKm,
+      scopeLabel: 'corner'
+    });
+  }
+
   function syncCornerFormTypeUI() {
     const isPersonal = Boolean(cornerTypePersonalRadio && cornerTypePersonalRadio.checked);
     if (cornerPersonalSection) cornerPersonalSection.style.display = isPersonal ? 'block' : 'none';
@@ -10701,6 +11098,7 @@ const initAdminApp = () => {
       if (cornerFixedFeeGroup && cornerDeliveryMode) {
         cornerFixedFeeGroup.style.display = cornerDeliveryMode.value === 'fixed' ? 'block' : 'none';
       }
+      refreshCornerDualZoneControls();
       setTimeout(() => {
         try { cornerLeafletMap?.invalidateSize(); } catch {}
       }, 160);
@@ -10712,8 +11110,58 @@ const initAdminApp = () => {
   if (cornerDeliveryMode) {
     cornerDeliveryMode.addEventListener('change', () => {
       if (cornerFixedFeeGroup) cornerFixedFeeGroup.style.display = cornerDeliveryMode.value === 'fixed' ? 'block' : 'none';
+      refreshCornerDualZoneControls();
     });
   }
+  if (cornerDeliveryFeeInput) cornerDeliveryFeeInput.addEventListener('input', refreshCornerDualZoneControls);
+  if (cornerCustomDeliveryRules) cornerCustomDeliveryRules.addEventListener('change', refreshCornerDualZoneControls);
+  if (cornerBaseRadiusSlider) {
+    cornerBaseRadiusSlider.addEventListener('input', () => {
+      const maxKm = Number(cornerMaxRadiusSlider?.value || 7);
+      if (Number(cornerBaseRadiusSlider.value) > maxKm) cornerBaseRadiusSlider.value = maxKm;
+      refreshCornerDualZoneControls();
+    });
+  }
+  if (cornerMaxRadiusSlider) {
+    cornerMaxRadiusSlider.addEventListener('input', () => {
+      const maxKm = Number(cornerMaxRadiusSlider.value || 7);
+      if (cornerBaseRadiusSlider && Number(cornerBaseRadiusSlider.value) > maxKm) cornerBaseRadiusSlider.value = maxKm;
+      refreshCornerDualZoneControls();
+    });
+  }
+  if (btnCornerBaseMinus) {
+    btnCornerBaseMinus.addEventListener('click', () => {
+      if (!cornerBaseRadiusSlider) return;
+      cornerBaseRadiusSlider.value = Math.max(1, Number(cornerBaseRadiusSlider.value || 1) - 1);
+      refreshCornerDualZoneControls();
+    });
+  }
+  if (btnCornerBasePlus) {
+    btnCornerBasePlus.addEventListener('click', () => {
+      if (!cornerBaseRadiusSlider || !cornerMaxRadiusSlider) return;
+      cornerBaseRadiusSlider.value = Math.min(Number(cornerMaxRadiusSlider.value || 7), Number(cornerBaseRadiusSlider.value || 1) + 1);
+      refreshCornerDualZoneControls();
+    });
+  }
+  if (btnCornerMaxMinus) {
+    btnCornerMaxMinus.addEventListener('click', () => {
+      if (!cornerMaxRadiusSlider) return;
+      const nextMax = Math.max(1, Number(cornerMaxRadiusSlider.value || 7) - 1);
+      cornerMaxRadiusSlider.value = nextMax;
+      if (cornerBaseRadiusSlider && Number(cornerBaseRadiusSlider.value) > nextMax) cornerBaseRadiusSlider.value = nextMax;
+      refreshCornerDualZoneControls();
+    });
+  }
+  if (btnCornerMaxPlus) {
+    btnCornerMaxPlus.addEventListener('click', () => {
+      if (!cornerMaxRadiusSlider) return;
+      cornerMaxRadiusSlider.value = Math.min(30, Number(cornerMaxRadiusSlider.value || 7) + 1);
+      refreshCornerDualZoneControls();
+    });
+  }
+  if (cornerExtraPerKmInput) cornerExtraPerKmInput.addEventListener('input', refreshCornerDualZoneControls);
+  if (cornerCodLimitEnabled) cornerCodLimitEnabled.addEventListener('change', refreshCornerDualZoneControls);
+  if (cornerCodMaxSlider) cornerCodMaxSlider.addEventListener('input', refreshCornerDualZoneControls);
   if (btnCornerMapAnchor) {
     btnCornerMapAnchor.addEventListener('click', () => {
       cornerUserEditedAddr = false;
@@ -10881,6 +11329,15 @@ const initAdminApp = () => {
     if (cornerHandoverMode) cornerHandoverMode.value = 'auto';
     if (cornerDeliveryMode) cornerDeliveryMode.value = 'free';
     if (cornerDeliveryFeeInput) cornerDeliveryFeeInput.value = '20';
+    const defSettings = dataService.getSettings();
+    const defMax = Math.max(1, Math.min(30, Math.round(Number(defSettings?.deliveryRadiusKm || 7))));
+    const defBase = Math.max(1, Math.min(defMax, Math.round(Number(defSettings?.deliveryBaseRadiusKm ?? Math.min(3, defMax)))));
+    if (cornerCustomDeliveryRules) cornerCustomDeliveryRules.checked = false;
+    if (cornerBaseRadiusSlider) cornerBaseRadiusSlider.value = defBase;
+    if (cornerMaxRadiusSlider) cornerMaxRadiusSlider.value = defMax;
+    if (cornerExtraPerKmInput) cornerExtraPerKmInput.value = String(defSettings?.deliveryExtraPerKmFee || 0);
+    if (cornerCodLimitEnabled) cornerCodLimitEnabled.checked = Boolean(defSettings?.codDistanceLimitEnabled);
+    if (cornerCodMaxSlider) cornerCodMaxSlider.value = Math.max(1, Math.min(30, Math.round(Number(defSettings?.codMaxDistanceKm || 3))));
     if (cornerPromoAllowed) cornerPromoAllowed.checked = false;
     if (cornerPromoCode) cornerPromoCode.value = '';
     if (cornerCouponBearer) cornerCouponBearer.value = 'savera';
@@ -10928,6 +11385,21 @@ const initAdminApp = () => {
     if (cornerHandoverMode) cornerHandoverMode.value = corner.handoverMode || 'auto';
     if (cornerDeliveryMode) cornerDeliveryMode.value = corner.cornerOnlyDeliveryMode || 'free';
     if (cornerDeliveryFeeInput) cornerDeliveryFeeInput.value = String(corner.cornerOnlyDeliveryFee ?? 20);
+    const kSet = dataService.getSettings();
+    const kMax = Math.max(1, Math.min(30, Math.round(Number(kSet?.deliveryRadiusKm || 7))));
+    const kBase = Math.max(1, Math.min(kMax, Math.round(Number(kSet?.deliveryBaseRadiusKm ?? Math.min(3, kMax)))));
+    const hasCustomDist = Boolean(corner.customDeliveryRulesEnabled);
+    const cMax = hasCustomDist ? Math.max(1, Math.min(30, Math.round(Number(corner.deliveryMaxRadiusKm || kMax)))) : kMax;
+    const cBase = hasCustomDist ? Math.max(1, Math.min(cMax, Math.round(Number(corner.deliveryBaseRadiusKm ?? Math.min(3, cMax))))) : kBase;
+    const cRate = hasCustomDist ? Math.max(0, Number(corner.deliveryExtraPerKmFee ?? 0)) : Math.max(0, Number(kSet?.deliveryExtraPerKmFee || 0));
+    const cCodOn = hasCustomDist ? Boolean(corner.codDistanceLimitEnabled) : Boolean(kSet?.codDistanceLimitEnabled);
+    const cCodKm = hasCustomDist ? Math.max(1, Math.min(30, Math.round(Number(corner.codMaxDistanceKm || 3)))) : Math.max(1, Math.min(30, Math.round(Number(kSet?.codMaxDistanceKm || 3))));
+    if (cornerCustomDeliveryRules) cornerCustomDeliveryRules.checked = hasCustomDist;
+    if (cornerBaseRadiusSlider) cornerBaseRadiusSlider.value = cBase;
+    if (cornerMaxRadiusSlider) cornerMaxRadiusSlider.value = cMax;
+    if (cornerExtraPerKmInput) cornerExtraPerKmInput.value = String(cRate);
+    if (cornerCodLimitEnabled) cornerCodLimitEnabled.checked = cCodOn;
+    if (cornerCodMaxSlider) cornerCodMaxSlider.value = cCodKm;
     if (cornerPromoAllowed) cornerPromoAllowed.checked = Boolean(corner.promoAllowed);
     if (cornerPromoCode) cornerPromoCode.value = corner.promoCode || '';
     if (cornerCouponBearer) cornerCouponBearer.value = corner.couponBearerMode || 'savera';
@@ -11246,6 +11718,11 @@ const initAdminApp = () => {
       const delivChip = !isPersonal
         ? `<span class="corner-chip">🚚 ${c.cornerOnlyDeliveryMode === 'fixed' ? `₹${c.cornerOnlyDeliveryFee} Fixed` : (c.cornerOnlyDeliveryMode === 'rider_distance' ? 'Distance Fee' : 'Free Delivery')}</span>`
         : `<span class="corner-chip">🎁 Offers: ${c.offersEnabled ? 'ON' : 'OFF'}</span>`;
+      const customDistChip = !isPersonal
+        ? (c.customDeliveryRulesEnabled
+            ? `<span class="corner-chip">🛵 ${c.deliveryBaseRadiusKm ?? c.deliveryMaxRadiusKm ?? 7}–${c.deliveryMaxRadiusKm ?? 7} km${Number(c.deliveryExtraPerKmFee) > 0 ? ` (+₹${c.deliveryExtraPerKmFee}/km)` : ''}${c.codDistanceLimitEnabled ? ` • COD ≤${c.codMaxDistanceKm ?? 3} km` : ''}</span>`
+            : `<span class="corner-chip" style="opacity:0.8;">🛵 Kitchen Zone/COD</span>`)
+        : '';
       const couponChip = !isPersonal && c.promoAllowed
         ? `<span class="corner-chip">🎟️ ${c.promoCode || 'Store Coupons'} (${c.couponBearerMode === 'split_50_50' ? '50/50 Split' : (c.couponBearerMode === 'corner' ? 'Corner Pays' : 'Savera Pays')})</span>`
         : '';
@@ -11281,6 +11758,7 @@ const initAdminApp = () => {
             ${menuCountChip}
             ${distChip}
             ${delivChip}
+            ${customDistChip}
             ${couponChip}
           </div>
 
@@ -11457,6 +11935,27 @@ const initAdminApp = () => {
           handover_mode: cornerHandoverMode ? cornerHandoverMode.value : 'auto',
           corner_only_delivery_mode: cornerDeliveryMode ? cornerDeliveryMode.value : 'free',
           corner_only_delivery_fee: cornerDeliveryFeeInput ? Math.max(0, Math.round(Number(cornerDeliveryFeeInput.value) || 0)) : 0,
+          custom_delivery_rules_enabled: Boolean(cornerCustomDeliveryRules?.checked),
+          ...(cornerCustomDeliveryRules?.checked ? (() => {
+            const cMax = Math.max(1, Math.min(30, Math.round(Number(cornerMaxRadiusSlider?.value || 7))));
+            const cBase = Math.max(1, Math.min(cMax, Math.round(Number(cornerBaseRadiusSlider?.value || Math.min(3, cMax)))));
+            const cExtra = Math.max(0, Math.round((Number(cornerExtraPerKmInput?.value) || 0) * 100) / 100);
+            const cCodOn = Boolean(cornerCodLimitEnabled?.checked);
+            const cCodKm = Math.max(1, Math.min(30, Math.round(Number(cornerCodMaxSlider?.value || 3))));
+            return {
+              delivery_base_radius_km: cBase,
+              delivery_max_radius_km: cMax,
+              delivery_extra_per_km_fee: cExtra,
+              cod_distance_limit_enabled: cCodOn,
+              cod_max_distance_km: cCodKm
+            };
+          })() : {
+            delivery_base_radius_km: null,
+            delivery_max_radius_km: null,
+            delivery_extra_per_km_fee: null,
+            cod_distance_limit_enabled: null,
+            cod_max_distance_km: null
+          }),
           default_software_fee: cornerSoftwareFeeInput ? Math.max(0, Math.round(Number(cornerSoftwareFeeInput.value) || 0)) : 0,
           promo_allowed: cornerPromoAllowed ? cornerPromoAllowed.checked : false,
           promo_code: cornerPromoCode && cornerPromoCode.value.trim() ? cornerPromoCode.value.trim().toUpperCase() : null,
