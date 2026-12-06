@@ -845,12 +845,18 @@ test('DUAL-DOT EXTENDED DISTANCE FEE, COD DISTANCE LIMIT & CORNER SEPARATION SUI
   await t.test('10. Bug-hunter regression guards: empty-cart summary clear, contextual address card distance, COD distance toast & admin Card 1/Card 2 isolation', () => {
     const mainJs = fs.readFileSync(path.join(rootDir, 'main.js'), 'utf8');
     const adminJs = fs.readFileSync(path.join(rootDir, 'admin.js'), 'utf8');
+    const fnAdminStoreJs = fs.readFileSync(path.join(rootDir, 'functions', 'api', 'admin-store.js'), 'utf8');
 
     assert.match(mainJs, /summaryDelivery\.textContent\s*=\s*'₹0';[\s\S]*?summaryDeliveryDetail\.style\.display\s*=\s*'none'/);
     assert.match(mainJs, /preview\?\.distanceEval\?\.feeDistanceKm\s*\?\?\s*preview\?\.distanceEval\?\.distanceKm/);
     assert.match(mainJs, /getCheckoutDistanceCodCheck\(\)[\s\S]*?codDistanceCheckoutReason/);
     assert.match(mainJs, /checkDeliveryAvailability\(addr\.lat,\s*addr\.lng,\s*cart\)/);
+    assert.match(mainJs, /function openCartDrawerInternal\(\)[\s\S]*?updateCartUI\(\)/);
+    assert.match(mainJs, /syncUserAddressesFromSupabase\(user\.id,\s*user\.email\)\.then\(\(\)\s*=>\s*\{[\s\S]*?updateCartUI\(\)/);
+    assert.match(mainJs, /dataService\.setDefaultAddress\(id,[\s\S]*?selectedAddressId\s*=\s*id;[\s\S]*?updateCartUI\(\)/);
     assert.match(adminJs, /if\s*\(!shouldOpen\s*&&\s*wasOpen\s*&&\s*card\s*===\s*radiusCard[\s\S]*?renderDeliveryOptions\(\)/);
     assert.doesNotMatch(adminJs, /formStoreDelivery\.addEventListener\('submit'[\s\S]*?deliveryRadiusSlider\?\.value/);
+    assert.match(fnAdminStoreJs, /case 'save_corner':[\s\S]*?purgeKitchenStoreSettingsEdgeCache\(request,\s*context\)/);
+    assert.match(fnAdminStoreJs, /case 'delete_corner':[\s\S]*?purgeKitchenStoreSettingsEdgeCache\(request,\s*context\)/);
   });
 });

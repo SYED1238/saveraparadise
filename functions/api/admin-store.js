@@ -2217,6 +2217,7 @@ export async function onRequest(context) {
             : null
         )[0] || prepEnriched;
         await purgePublicCornersEdgeCache(request, context);
+        await purgeKitchenStoreSettingsEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
         invalidateCheckoutSettingsCache();
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
@@ -2238,6 +2239,7 @@ export async function onRequest(context) {
         if (delErr) throw delErr;
         await purgePublicCornersEdgeCache(request, context);
         await purgePublicMenuEdgeCache(request, context);
+        await purgeKitchenStoreSettingsEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
         invalidateCheckoutSettingsCache();
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });

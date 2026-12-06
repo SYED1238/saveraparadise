@@ -4364,6 +4364,7 @@ function initStorefrontApp() {
     }
 
     renderCartAddresses();
+    if (typeof updateCartUI === 'function') updateCartUI();
   }
 
   function openCartDrawer() {
@@ -10649,9 +10650,10 @@ function initStorefrontApp() {
       }
     }
     if (e.key === 'quickbite_user_addresses' || e.key === 'quickbite_addresses_sync') {
-      renderCartAddresses();
       renderProfileAddresses();
       renderCheckoutAddresses();
+      if (typeof updateCartUI === 'function') updateCartUI();
+      else renderCartAddresses();
     }
     if (e.key === 'quickbite_cart') {
       try {
@@ -10746,9 +10748,10 @@ function initStorefrontApp() {
       }
     }
     if (e.detail?.type === 'addresses') {
-      renderCartAddresses();
       renderProfileAddresses();
       renderCheckoutAddresses();
+      if (typeof updateCartUI === 'function') updateCartUI();
+      else renderCartAddresses();
     }
   };
   window.addEventListener('quickbite_data_changed', window.__quickbite_data_changed_handler);
@@ -12312,9 +12315,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         updateUserStateUI(currentUser);
       }
 
-      renderCartAddresses();
       renderProfileAddresses();
       renderCheckoutAddresses();
+      if (typeof updateCartUI === 'function') updateCartUI();
+      else renderCartAddresses();
 
       showToast(`📍 Doorstep location pinned & saved successfully!`, 'success');
 
@@ -12661,9 +12665,11 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         const id = btn.getAttribute('data-id');
         if (id) {
           dataService.setDefaultAddress(id, currentUser?.id, currentUser?.email);
+          selectedAddressId = id;
           renderProfileAddresses();
-          renderCartAddresses();
           renderCheckoutAddresses();
+          if (typeof updateCartUI === 'function') updateCartUI();
+          else renderCartAddresses();
           showToast('⭐ Default delivery address updated!', 'success');
         }
       });
@@ -12683,9 +12689,13 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         const id = btn.getAttribute('data-id');
         if (id && confirm('Delete this saved permanent address?')) {
           dataService.deleteUserAddress(id, currentUser?.id, currentUser?.email);
+          if (selectedAddressId === id) {
+            selectedAddressId = null;
+          }
           renderProfileAddresses();
-          renderCartAddresses();
           renderCheckoutAddresses();
+          if (typeof updateCartUI === 'function') updateCartUI();
+          else renderCartAddresses();
           showToast('Delivery address removed', 'info');
         }
       });
@@ -13982,9 +13992,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
       // Synchronize addresses & active order limits
       syncActiveUserContextToStorage();
-      renderCartAddresses();
       renderProfileAddresses();
       renderCheckoutAddresses();
+      if (typeof updateCartUI === 'function') updateCartUI();
+      else renderCartAddresses();
       renderCartOrderLimitUI();
       updateLiveOrderTrackPulse();
       updateProfileStats();
@@ -13992,9 +14003,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       // Trigger cloud sync if Supabase is connected
       dataService.syncUserAddressesFromSupabase(user.id, user.email).then(() => {
         syncActiveUserContextToStorage();
-        renderCartAddresses();
         renderProfileAddresses();
         renderCheckoutAddresses();
+        if (typeof updateCartUI === 'function') updateCartUI();
+        else renderCartAddresses();
         updateProfileStats();
         dataService.syncCustomerOrdersFromSupabase(user.id, user.email, getCurrentUserPhone()).then(() => {
           renderCartOrderLimitUI();
@@ -14073,9 +14085,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         btn.onclick = openAuthModal;
       });
 
-      renderCartAddresses();
       renderProfileAddresses();
       renderCheckoutAddresses();
+      if (typeof updateCartUI === 'function') updateCartUI();
+      else renderCartAddresses();
       renderCartOrderLimitUI();
     updateLiveOrderTrackPulse();
     }
