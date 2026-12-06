@@ -19,6 +19,7 @@ import { onRequest as r2AudioHandler } from './functions/api/r2-audio.js';
 import { onRequest as adminStoreHandler } from './functions/api/admin-store.js';
 import { onRequest as orderActionHandler } from './functions/api/order-action.js';
 import { onRequest as customerEmailHandler } from './functions/api/customer-email.js';
+import { onRequest as deleteAccountHandler } from './functions/api/delete-account.js';
 
 const ROUTES = {
   '/api/admin-auth': adminAuthHandler,
@@ -29,6 +30,7 @@ const ROUTES = {
   '/api/cashfree-payout': cashfreePayoutHandler,
   '/api/cashfree-webhook': cashfreeWebhookHandler,
   '/api/customer-email': customerEmailHandler,
+  '/api/delete-account': deleteAccountHandler,
   '/api/ola-maps': olaMapsHandler,
   '/api/order-action': orderActionHandler,
   '/api/r2-upload': r2UploadHandler,
@@ -44,6 +46,7 @@ const CUSTOM_REWRITES = {
   '/poster': '/qr-standee.html',
   '/rider-qr': '/rider-qr-standee.html',
   '/rider-apk': '/rider-qr-standee.html',
+  '/delete-account': '/delete-account.html',
   '/corner': '/corner.html',
   '/corner/': '/corner.html'
 };

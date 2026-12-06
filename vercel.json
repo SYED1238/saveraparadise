@@ -13,6 +13,7 @@
     { "source": "/terms", "destination": "/terms.html" },
     { "source": "/refund", "destination": "/refund.html" },
     { "source": "/shipping", "destination": "/shipping.html" },
-    { "source": "/pricing", "destination": "/pricing.html" }
+    { "source": "/pricing", "destination": "/pricing.html" },
+    { "source": "/delete-account", "destination": "/delete-account.html" }
   ]
 }

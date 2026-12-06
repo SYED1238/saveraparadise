@@ -6022,6 +6022,12 @@ function initStorefrontApp() {
         backNav.stepBack();
         return;
       }
+      if (deleteAccountModalBackdrop && deleteAccountModalBackdrop.classList.contains('open')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (typeof closeDeleteAccountModal === 'function') closeDeleteAccountModal();
+        return;
+      }
       if (cartDrawer && cartDrawer.classList.contains('open')) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -10802,6 +10808,15 @@ function initStorefrontApp() {
   const authModalUserEmail = document.getElementById('auth-modal-user-email');
   const authModalUserPhone = document.getElementById('auth-modal-user-phone');
   const btnModalSignOut = document.getElementById('btn-modal-sign-out');
+  const btnOpenDeleteAccount = document.getElementById('btn-open-delete-account');
+  const deleteAccountModalBackdrop = document.getElementById('delete-account-modal-backdrop');
+  const deleteAccountModalCard = document.getElementById('delete-account-modal-card');
+  const deleteAccountModalClose = document.getElementById('delete-account-modal-close');
+  const deleteAccountConfirmCheckbox = document.getElementById('delete-account-confirm-checkbox');
+  const deleteAccountModalError = document.getElementById('delete-account-modal-error');
+  const btnCancelDeleteAccount = document.getElementById('btn-cancel-delete-account');
+  const btnConfirmDeleteAccount = document.getElementById('btn-confirm-delete-account');
+  let isDeletingAccount = false;
   const btnGoogleSignin = document.getElementById('btn-google-signin');
   const btnGuestContinue = document.getElementById('btn-guest-continue');
   const authQuickNameForm = document.getElementById('auth-quick-name-form');
@@ -11786,6 +11801,7 @@ function initStorefrontApp() {
     if (modalAddressBackdrop) {
       modalAddressBackdrop.classList.remove('open');
       const anyModalOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
+                           (deleteAccountModalBackdrop && deleteAccountModalBackdrop.classList.contains('open')) ||
                            (cartDrawerBackdrop && cartDrawerBackdrop.classList.contains('open')) ||
                            (cartDrawer && cartDrawer.classList.contains('open')) ||
                            (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) ||
@@ -12988,7 +13004,8 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       authModalBackdrop.classList.remove('open');
       document.body.classList.remove('auth-modal-open');
       document.documentElement.classList.remove('auth-modal-open');
-      const anyOtherModalOpen = (modalMyOrdersBackdrop && modalMyOrdersBackdrop.classList.contains('open')) ||
+      const anyOtherModalOpen = (deleteAccountModalBackdrop && deleteAccountModalBackdrop.classList.contains('open')) ||
+                                (modalMyOrdersBackdrop && modalMyOrdersBackdrop.classList.contains('open')) ||
                                 (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) ||
                                 (modalAddressBackdrop && modalAddressBackdrop.classList.contains('open')) ||
                                 (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) ||
@@ -13084,6 +13101,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   }
 
   attachModalScrollBoundaryGuard(authModalBackdrop, document.getElementById('auth-modal-card'));
+  attachModalScrollBoundaryGuard(deleteAccountModalBackdrop, deleteAccountModalCard);
   attachModalScrollBoundaryGuard(modalMyOrdersBackdrop, document.getElementById('my-orders-modal-card') || document.querySelector('.my-orders-modal-card'));
   attachModalScrollBoundaryGuard(cartDrawerBackdrop, cartDrawer);
 
@@ -14102,6 +14120,261 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     });
   }
 
+  function clearCustomerSessionAndStorage() {
+    const customerLocalKeys = [
+      'quickbite_custom_user',
+      'quickbite_current_user',
+      'quickbite_active_user_context',
+      'quickbite_user_addresses',
+      'quickbite_orders',
+      'quickbite_my_order_ids',
+      'quickbite_tracking_tokens',
+      'quickbite_latest_incoming_order',
+      'quickbite_order_status_sync',
+      'quickbite_customer_alerted_statuses',
+      'quickbite_cart',
+      'quickbite_applied_promo',
+      'quickbite_favorite_dishes',
+      'quickbite_recent_order_timestamps',
+      'savera_custom_gender',
+      'savera_custom_avatar_key',
+      'savera_custom_avatar_name',
+      'savera_weekly_welcome_email_map',
+      'savera_last_welcome_timestamp',
+      'savera_pending_online_order'
+    ];
+    try {
+      customerLocalKeys.forEach((key) => localStorage.removeItem(key));
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('sb-')) {
+          localStorage.removeItem(key);
+        }
+      }
+    } catch (storageErr) {
+      console.warn('[Delete Account] localStorage cleanup warning:', storageErr);
+    }
+
+    const customerSessionKeys = [
+      'savera_pending_online_order',
+      'quickbite_pending_checkout',
+      'savera_gender_prompt_dismissed'
+    ];
+    try {
+      customerSessionKeys.forEach((key) => sessionStorage.removeItem(key));
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key && (key.startsWith('sb-') || key.startsWith('savera_route_'))) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    } catch (sessionErr) {
+      console.warn('[Delete Account] sessionStorage cleanup warning:', sessionErr);
+    }
+
+    cart = [];
+    appliedPromo = null;
+    selectedAddressId = null;
+    currentUser = null;
+    if (dataService) {
+      dataService.ordersCache = null;
+      dataService._lastUserAddressesSyncTime = 0;
+    }
+  }
+
+  function resetDeleteAccountModalState() {
+    if (deleteAccountConfirmCheckbox) {
+      deleteAccountConfirmCheckbox.checked = false;
+      deleteAccountConfirmCheckbox.disabled = false;
+    }
+    if (btnConfirmDeleteAccount) {
+      btnConfirmDeleteAccount.disabled = true;
+      btnConfirmDeleteAccount.innerHTML = '<i class="fa-solid fa-trash-can"></i><span>Delete Permanently</span>';
+    }
+    if (btnCancelDeleteAccount) btnCancelDeleteAccount.disabled = false;
+    if (deleteAccountModalClose) deleteAccountModalClose.disabled = false;
+    if (deleteAccountModalError) {
+      deleteAccountModalError.textContent = '';
+      deleteAccountModalError.style.display = 'none';
+    }
+  }
+
+  function openDeleteAccountModalInternal() {
+    if (!deleteAccountModalBackdrop) return;
+    resetDeleteAccountModalState();
+    deleteAccountModalBackdrop.classList.add('open');
+    deleteAccountModalBackdrop.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('delete-account-modal-open');
+    document.documentElement.classList.add('delete-account-modal-open');
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+  }
+
+  function openDeleteAccountModal() {
+    if (!deleteAccountModalBackdrop) return;
+    openDeleteAccountModalInternal();
+    backNav.pushStep('delete-account-modal', () => closeDeleteAccountModalInternal(), () => openDeleteAccountModalInternal());
+  }
+
+  function closeDeleteAccountModalInternal() {
+    if (!deleteAccountModalBackdrop) return;
+    deleteAccountModalBackdrop.classList.remove('open');
+    deleteAccountModalBackdrop.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('delete-account-modal-open');
+    document.documentElement.classList.remove('delete-account-modal-open');
+    const anyOtherModalOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
+                              (avatarModalBackdrop && avatarModalBackdrop.classList.contains('open')) ||
+                              (genderPromptBackdrop && genderPromptBackdrop.classList.contains('open')) ||
+                              (modalMyOrdersBackdrop && modalMyOrdersBackdrop.classList.contains('open')) ||
+                              (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) ||
+                              (modalAddressBackdrop && modalAddressBackdrop.classList.contains('open')) ||
+                              (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) ||
+                              (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) ||
+                              (cartDrawer && cartDrawer.classList.contains('open')) ||
+                              (cornerPageView && cornerPageView.classList.contains('open'));
+    if (!anyOtherModalOpen) {
+      document.body.style.overflow = '';
+      document.documentElement.style.overflow = '';
+    }
+  }
+
+  function closeDeleteAccountModal(skipHistoryBack = false) {
+    if (isDeletingAccount && skipHistoryBack !== true) return;
+    if (skipHistoryBack === true) {
+      closeDeleteAccountModalInternal();
+      backNav.removeStepDirect('delete-account-modal');
+      return;
+    }
+    if (backNav.isTopStep('delete-account-modal')) {
+      backNav.stepBack();
+    } else {
+      closeDeleteAccountModalInternal();
+      backNav.removeStepDirect('delete-account-modal');
+    }
+  }
+
+  if (btnOpenDeleteAccount) {
+    btnOpenDeleteAccount.addEventListener('click', (e) => {
+      e.preventDefault();
+      openDeleteAccountModal();
+    });
+  }
+
+  if (deleteAccountModalClose) {
+    deleteAccountModalClose.addEventListener('click', () => {
+      if (!isDeletingAccount) closeDeleteAccountModal();
+    });
+  }
+
+  if (btnCancelDeleteAccount) {
+    btnCancelDeleteAccount.addEventListener('click', () => {
+      if (!isDeletingAccount) closeDeleteAccountModal();
+    });
+  }
+
+  if (deleteAccountModalBackdrop) {
+    deleteAccountModalBackdrop.addEventListener('click', (e) => {
+      if (e.target === deleteAccountModalBackdrop && !isDeletingAccount) {
+        closeDeleteAccountModal();
+      }
+    });
+  }
+
+  if (deleteAccountConfirmCheckbox) {
+    deleteAccountConfirmCheckbox.addEventListener('change', () => {
+      if (btnConfirmDeleteAccount && !isDeletingAccount) {
+        btnConfirmDeleteAccount.disabled = !deleteAccountConfirmCheckbox.checked;
+      }
+      if (deleteAccountConfirmCheckbox.checked && deleteAccountModalError) {
+        deleteAccountModalError.style.display = 'none';
+      }
+    });
+  }
+
+  if (btnConfirmDeleteAccount) {
+    btnConfirmDeleteAccount.addEventListener('click', async () => {
+      if (isDeletingAccount || !deleteAccountConfirmCheckbox || !deleteAccountConfirmCheckbox.checked) {
+        return;
+      }
+      isDeletingAccount = true;
+      btnConfirmDeleteAccount.disabled = true;
+      btnConfirmDeleteAccount.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Deleting Account...</span>';
+      if (btnCancelDeleteAccount) btnCancelDeleteAccount.disabled = true;
+      if (deleteAccountModalClose) deleteAccountModalClose.disabled = true;
+      deleteAccountConfirmCheckbox.disabled = true;
+      if (deleteAccountModalError) {
+        deleteAccountModalError.textContent = '';
+        deleteAccountModalError.style.display = 'none';
+      }
+
+      try {
+        let session = null;
+        try {
+          const { data } = await supabase.auth.getSession();
+          session = data?.session || null;
+          if (!session?.access_token) {
+            const { data: refreshed } = await supabase.auth.refreshSession();
+            session = refreshed?.session || null;
+          }
+        } catch (sessionErr) {
+          console.warn('[Delete Account] Failed to retrieve session:', sessionErr);
+        }
+
+        if (session?.access_token) {
+          const resp = await fetch('/api/delete-account', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${session.access_token}`
+            },
+            body: JSON.stringify({
+              action: 'delete_authenticated_account',
+              confirm: true
+            })
+          });
+          const payload = await resp.json().catch(() => ({}));
+          if (!resp.ok || !payload?.success) {
+            throw new Error(
+              payload?.error || 'Could not delete your account right now. Please try again or email motionauralis@gmail.com.'
+            );
+          }
+        } else if (!(isLocalhostEnv && (currentUser || localStorage.getItem('quickbite_custom_user')))) {
+          throw new Error('Your login session expired. Please sign in again and retry account deletion.');
+        }
+
+        try {
+          await supabase.auth.signOut({ scope: 'local' });
+        } catch (signOutErr) {
+          console.warn('[Delete Account SignOut]:', signOutErr);
+        }
+
+        clearCustomerSessionAndStorage();
+        closeDeleteAccountModal(true);
+        closeAuthModal(true);
+        applyCustomAvatarToUI();
+        updateUserStateUI(null);
+        renderCart();
+        showToast('Your Savera Paradise account has been permanently deleted.', 'info');
+      } catch (err) {
+        const message = err?.message || 'Unable to delete account right now. Please try again.';
+        if (deleteAccountModalError) {
+          deleteAccountModalError.textContent = message;
+          deleteAccountModalError.style.display = 'block';
+        }
+        showToast(message, 'error');
+      } finally {
+        isDeletingAccount = false;
+        if (deleteAccountConfirmCheckbox) deleteAccountConfirmCheckbox.disabled = false;
+        if (btnCancelDeleteAccount) btnCancelDeleteAccount.disabled = false;
+        if (deleteAccountModalClose) deleteAccountModalClose.disabled = false;
+        if (btnConfirmDeleteAccount) {
+          btnConfirmDeleteAccount.disabled = !(deleteAccountConfirmCheckbox && deleteAccountConfirmCheckbox.checked);
+          btnConfirmDeleteAccount.innerHTML = '<i class="fa-solid fa-trash-can"></i><span>Delete Permanently</span>';
+        }
+      }
+    });
+  }
+
   const isLocalhostEnv = 
     window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1' ||
@@ -15048,6 +15321,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   backNav.registerFallbackChecker({
     isOpen: () => modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open'),
     close: () => closeCheckoutModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => deleteAccountModalBackdrop && deleteAccountModalBackdrop.classList.contains('open'),
+    close: () => closeDeleteAccountModal()
   });
   backNav.registerFallbackChecker({
     isOpen: () => authModalBackdrop && authModalBackdrop.classList.contains('open'),

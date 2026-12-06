@@ -71,6 +71,7 @@ function r2DevMiddlewarePlugin() {
           '/privacy': '/privacy.html',
           '/refund': '/refund.html',
           '/shipping': '/shipping.html',
+          '/delete-account': '/delete-account.html',
           '/poster': '/qr-standee.html',
           '/rider-qr': '/rider-qr-standee.html',
           '/rider-apk': '/rider-qr-standee.html'
@@ -892,7 +893,8 @@ function r2DevMiddlewarePlugin() {
           '/api/cashfree-payout': './api/cashfree-payout.js',
           '/api/admin-store': './api/admin-store.js',
           '/api/order-action': './api/order-action.js',
-          '/api/customer-email': './api/customer-email.js'
+          '/api/customer-email': './api/customer-email.js',
+          '/api/delete-account': './api/delete-account.js'
         };
 
         if (devServerlessRoutes[url]) {

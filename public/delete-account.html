@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Delete Account &amp; Data Privacy — Savera Paradise</title>
+  <meta name="description" content="Request permanent deletion of your Savera Paradise customer account, login credentials, saved addresses, and personal data.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <style>
+    :root {
+      --font-heading: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-body: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --primary-color: #FF5A26;
+      --primary-hover: #E04818;
+      --primary-light: #FFF4F0;
+      --danger-color: #DC2626;
+      --danger-hover: #B91C1C;
+      --danger-bg: #FEF2F2;
+      --danger-border: #FECACA;
+      --text-main: #0F172A;
+      --text-muted: #64748B;
+      --bg-page: #F8FAFC;
+      --bg-card: #FFFFFF;
+      --border-color: #E2E8F0;
+      --success: #059669;
+      --info: #2563EB;
+    }
+
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: var(--font-body);
+      background-color: var(--bg-page);
+      color: var(--text-main);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .compliance-nav {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-color);
+      padding: 12px 24px;
+    }
+
+    .nav-container {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text-main);
+    }
+
+    .brand-icon {
+      font-size: 1.7rem;
+    }
+
+    .brand-text h1 {
+      font-family: var(--font-heading);
+      font-size: 1.25rem;
+      font-weight: 800;
+      line-height: 1.1;
+      color: var(--text-main);
+    }
+
+    .brand-text p {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn-support-top {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: #0F172A;
+      background: #F1F5F9;
+      padding: 8px 14px;
+      border-radius: 20px;
+      text-decoration: none;
+      transition: all 0.2s;
+    }
+
+    .btn-support-top:hover {
+      background: #E2E8F0;
+    }
+
+    .btn-home-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--primary-color);
+      color: #FFFFFF;
+      font-size: 0.85rem;
+      font-weight: 700;
+      padding: 8px 18px;
+      border-radius: 20px;
+      text-decoration: none;
+      box-shadow: 0 4px 12px rgba(255, 90, 38, 0.25);
+      transition: all 0.2s;
+    }
+
+    .btn-home-cta:hover {
+      background: var(--primary-hover);
+      transform: translateY(-1px);
+    }
+
+    .compliance-container {
+      max-width: 920px;
+      margin: 32px auto 60px;
+      padding: 0 20px;
+    }
+
+    .app-identity-banner {
+      background: linear-gradient(135deg, #FFF7ED, #FFEDD5);
+      border: 1.5px solid #FED7AA;
+      border-radius: 16px;
+      padding: 18px 22px;
+      margin-bottom: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .app-identity-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .app-logo-circle {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      background: #FFFFFF;
+      border: 1px solid #FED7AA;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .app-logo-circle img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .app-identity-title {
+      font-family: var(--font-heading);
+      font-size: 1.05rem;
+      font-weight: 800;
+      color: #7C2D12;
+    }
+
+    .app-identity-sub {
+      font-size: 0.84rem;
+      color: #9A3412;
+      font-weight: 600;
+    }
+
+    .app-identity-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #FFFFFF;
+      color: #9A3412;
+      border: 1px solid #FDBA74;
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    .compliance-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 20px;
+      padding: 34px 38px;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
+      margin-bottom: 24px;
+    }
+
+    .page-header {
+      margin-bottom: 24px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .page-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      font-weight: 800;
+      color: var(--danger-color);
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      padding: 4px 12px;
+      border-radius: 20px;
+      margin-bottom: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .page-header h1 {
+      font-family: var(--font-heading);
+      font-size: 1.9rem;
+      font-weight: 900;
+      color: var(--text-main);
+      line-height: 1.2;
+      margin-bottom: 8px;
+    }
+
+    .page-header p {
+      color: var(--text-muted);
+      font-size: 0.95rem;
+    }
+
+    .policy-section {
+      margin-bottom: 28px;
+    }
+
+    .policy-section:last-child {
+      margin-bottom: 0;
+    }
+
+    .policy-section h2 {
+      font-family: var(--font-heading);
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: #0F172A;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .policy-section p {
+      color: #334155;
+      font-size: 0.94rem;
+      line-height: 1.65;
+      margin-bottom: 12px;
+    }
+
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px;
+      margin: 16px 0;
+    }
+
+    .step-box {
+      background: #F8FAFC;
+      border: 1px solid var(--border-color);
+      border-radius: 14px;
+      padding: 16px;
+    }
+
+    .step-num {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--primary-color);
+      color: #FFFFFF;
+      font-weight: 800;
+      font-size: 0.82rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 8px;
+    }
+
+    .step-box strong {
+      display: block;
+      font-size: 0.92rem;
+      color: #0F172A;
+      margin-bottom: 4px;
+    }
+
+    .step-box span {
+      font-size: 0.83rem;
+      color: #475569;
+      line-height: 1.45;
+      display: block;
+    }
+
+    .data-split-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+      margin-top: 12px;
+    }
+
+    .data-box {
+      border-radius: 14px;
+      padding: 18px 20px;
+      border: 1px solid var(--border-color);
+    }
+
+    .data-box.deleted {
+      background: #FEF2F2;
+      border-color: #FECACA;
+    }
+
+    .data-box.retained {
+      background: #EFF6FF;
+      border-color: #BFDBFE;
+    }
+
+    .data-box h3 {
+      font-family: var(--font-heading);
+      font-size: 1rem;
+      font-weight: 800;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .data-box.deleted h3 {
+      color: #991B1B;
+    }
+
+    .data-box.retained h3 {
+      color: #1E40AF;
+    }
+
+    .data-box ul {
+      margin: 0 0 0 18px;
+      font-size: 0.88rem;
+      line-height: 1.6;
+    }
+
+    .data-box.deleted ul {
+      color: #7F1D1D;
+    }
+
+    .data-box.retained ul {
+      color: #1E3A8A;
+    }
+
+    .data-box li {
+      margin-bottom: 6px;
+    }
+
+    /* Web Deletion Request Form */
+    .deletion-form {
+      background: #F8FAFC;
+      border: 1.5px solid var(--border-color);
+      border-radius: 16px;
+      padding: 24px;
+      margin-top: 14px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .form-field label {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: #0F172A;
+    }
+
+    .form-field input,
+    .form-field select,
+    .form-field textarea {
+      width: 100%;
+      padding: 11px 14px;
+      border: 1.5px solid #CBD5E1;
+      border-radius: 10px;
+      font-family: var(--font-body);
+      font-size: 0.92rem;
+      color: #0F172A;
+      background: #FFFFFF;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .form-field input:focus,
+    .form-field select:focus,
+    .form-field textarea:focus {
+      outline: none;
+      border-color: var(--primary-color);
+      box-shadow: 0 0 0 3px rgba(255, 90, 38, 0.14);
+    }
+
+    .field-hint {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    .confirm-check-box {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      background: #FFFFFF;
+      border: 1.5px solid #FECACA;
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 14px 0 18px;
+      cursor: pointer;
+    }
+
+    .confirm-check-box input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      margin-top: 2px;
+      accent-color: var(--danger-color);
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .confirm-check-box span {
+      font-size: 0.86rem;
+      color: #334155;
+      line-height: 1.5;
+      font-weight: 600;
+    }
+
+    .btn-submit-delete {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      background: var(--danger-color);
+      color: #FFFFFF;
+      border: none;
+      border-radius: 12px;
+      padding: 13px 22px;
+      font-family: var(--font-body);
+      font-size: 0.96rem;
+      font-weight: 800;
+      cursor: pointer;
+      transition: background 0.2s, transform 0.15s;
+      box-shadow: 0 4px 14px rgba(220, 38, 38, 0.22);
+    }
+
+    .btn-submit-delete:hover:not(:disabled) {
+      background: var(--danger-hover);
+      transform: translateY(-1px);
+    }
+
+    .btn-submit-delete:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .status-banner {
+      display: none;
+      margin-top: 16px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      line-height: 1.5;
+    }
+
+    .status-banner.success {
+      display: block;
+      background: #ECFDF5;
+      border: 1px solid #A7F3D0;
+      color: #065F46;
+    }
+
+    .status-banner.error {
+      display: block;
+      background: #FEF2F2;
+      border: 1px solid #FECACA;
+      color: #991B1B;
+    }
+
+    .verify-token-card {
+      display: none;
+      background: #FFFBEB;
+      border: 1.5px solid #FDE68A;
+      border-radius: 16px;
+      padding: 22px 24px;
+      margin-bottom: 24px;
+    }
+
+    .verify-token-card.visible {
+      display: block;
+    }
+
+    .verify-token-card h2 {
+      font-family: var(--font-heading);
+      font-size: 1.2rem;
+      font-weight: 800;
+      color: #92400E;
+      margin-bottom: 8px;
+    }
+
+    .verify-token-card p {
+      font-size: 0.9rem;
+      color: #78350F;
+      margin-bottom: 14px;
+    }
+
+    .highlight-box.blue {
+      background: #EFF6FF;
+      border-left: 4px solid var(--info);
+      padding: 16px 20px;
+      border-radius: 0 12px 12px 0;
+      font-size: 0.9rem;
+      color: #1E3A8A;
+      line-height: 1.6;
+    }
+
+    .compliance-footer {
+      background: #0F172A;
+      color: #94A3B8;
+      padding: 40px 24px 30px;
+      margin-top: 60px;
+    }
+
+    .footer-inner {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .footer-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid #1E293B;
+    }
+
+    .footer-brand {
+      font-family: var(--font-heading);
+      font-size: 1.2rem;
+      font-weight: 800;
+      color: #FFFFFF;
+    }
+
+    .footer-nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .footer-nav-links a {
+      color: #CBD5E1;
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+
+    .footer-nav-links a:hover {
+      color: #FFFFFF;
+      text-decoration: underline;
+    }
+
+    .footer-legal-copy {
+      font-size: 0.8rem;
+      color: #64748B;
+      line-height: 1.6;
+    }
+
+    @media (max-width: 640px) {
+      .compliance-card {
+        padding: 22px 18px;
+      }
+      .page-header h1 {
+        font-size: 1.5rem;
+      }
+      .btn-support-top {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="compliance-nav">
+    <div class="nav-container">
+      <a href="/" class="brand-wrap">
+        <span class="brand-icon">🍗</span>
+        <div class="brand-text">
+          <h1>Savera Paradise</h1>
+          <p>Fresh Food &amp; Fast Delivery</p>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="mailto:motionauralis@gmail.com" class="btn-support-top">
+          <i class="fa-solid fa-envelope"></i> Privacy Support
+        </a>
+        <a href="/" class="btn-home-cta">
+          <i class="fa-solid fa-utensils"></i> Open Savera Paradise
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="compliance-container">
+
+    <div class="app-identity-banner">
+      <div class="app-identity-left">
+        <div class="app-logo-circle">
+          <img src="/savera-logo.png" alt="Savera Paradise Logo">
+        </div>
+        <div>
+          <div class="app-identity-title">Savera Paradise — Account &amp; Data Deletion Portal</div>
+          <div class="app-identity-sub">Official customer privacy portal for the Savera Paradise Google Play app &amp; web storefront</div>
+        </div>
+      </div>
+      <div class="app-identity-pill">
+        <i class="fa-solid fa-shield-halved"></i> Google Play Data Safety Compliant
+      </div>
+    </div>
+
+    <!-- Email Verification Completion Panel (shown when ?verify_token= is present) -->
+    <section class="verify-token-card" id="verify-token-section" aria-live="polite">
+      <h2><i class="fa-solid fa-envelope-circle-check"></i> Final Step: Confirm Permanent Account Deletion</h2>
+      <p>You opened a verified deletion link for your <strong>Savera Paradise</strong> account. Click below to permanently delete your profile, saved delivery addresses, and active login sessions right now.</p>
+      <button type="button" class="btn-submit-delete" id="btn-confirm-verify-token">
+        <i class="fa-solid fa-trash-can"></i> Confirm &amp; Permanently Delete My Account
+      </button>
+      <div class="status-banner" id="verify-token-status"></div>
+    </section>
+
+    <div class="compliance-card">
+      <div class="page-header">
+        <span class="page-badge"><i class="fa-solid fa-user-xmark"></i> Account Deletion</span>
+        <h1>Delete Your Savera Paradise Account</h1>
+        <p>Manage and permanently delete your Savera Paradise customer account directly in the app or submit a deletion request on the web below.</p>
+      </div>
+
+      <!-- Option 1: In-App Deletion Instructions -->
+      <section class="policy-section">
+        <h2><i class="fa-solid fa-mobile-screen-button" style="color:var(--primary-color);"></i> Option 1: Delete Directly Inside the Savera Paradise App</h2>
+        <p>If you are currently signed in to the <strong>Savera Paradise</strong> Android app or web app, you can permanently delete your account immediately in four steps:</p>
+        <div class="steps-grid">
+          <div class="step-box">
+            <span class="step-num">1</span>
+            <strong>Open Savera Paradise</strong>
+            <span>Launch the Savera Paradise app (or visit <strong>saveraparadise.foodbliz.in</strong>) while signed in.</span>
+          </div>
+          <div class="step-box">
+            <span class="step-num">2</span>
+            <strong>Go to Profile / Account</strong>
+            <span>Tap <strong>Profile</strong> in the bottom navigation bar to open your customer Account menu.</span>
+          </div>
+          <div class="step-box">
+            <span class="step-num">3</span>
+            <strong>Tap Delete Account</strong>
+            <span>Scroll to the bottom of your Profile menu below Log Out and tap <strong>Delete Account</strong>.</span>
+          </div>
+          <div class="step-box">
+            <span class="step-num">4</span>
+            <strong>Confirm Permanent Deletion</strong>
+            <span>Check the confirmation box and confirm. Your account, addresses, and sessions are deleted immediately.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Option 2: Web Deletion Request Form -->
+      <section class="policy-section">
+        <h2><i class="fa-solid fa-globe" style="color:var(--primary-color);"></i> Option 2: Request Account Deletion via Web (If You Uninstalled the App)</h2>
+        <p>If you uninstalled the <strong>Savera Paradise</strong> app or no longer have access to your signed-in device, submit your registered email address and/or mobile number below. Email submissions receive an instant verification link for immediate self-service deletion; phone-only requests are verified and processed within 72 hours.</p>
+
+        <form class="deletion-form" id="web-deletion-form" novalidate>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="del-email">Registered Email Address (Google Sign-In)</label>
+              <input type="email" id="del-email" name="email" placeholder="you@gmail.com" autocomplete="email">
+              <span class="field-hint">Recommended: we send a 1-click verification link for instant deletion.</span>
+            </div>
+            <div class="form-field">
+              <label for="del-phone">Registered Mobile Number (10 digits)</label>
+              <input type="tel" id="del-phone" name="phone" placeholder="10-digit mobile number (e.g. 9XXXXXXXXX)" inputmode="numeric" maxlength="15" autocomplete="tel">
+              <span class="field-hint">Optional if email is provided; required if you only used a phone number.</span>
+            </div>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 12px;">
+            <label for="del-reason">Reason for Deletion (Optional)</label>
+            <select id="del-reason" name="reason">
+              <option value="">Select a reason (optional)</option>
+              <option value="No longer using Savera Paradise">No longer using Savera Paradise</option>
+              <option value="Privacy or data minimization preference">Privacy or data minimization preference</option>
+              <option value="Switching or duplicate account">Switching or duplicate account</option>
+              <option value="Uninstalled the mobile app">Uninstalled the mobile app</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+
+          <label class="confirm-check-box" for="del-confirm-checkbox">
+            <input type="checkbox" id="del-confirm-checkbox" name="confirm" required>
+            <span>I understand and confirm that deleting my <strong>Savera Paradise</strong> account is permanent and irreversible. My account profile, login credentials, active sessions, and saved delivery addresses will be permanently deleted immediately, while anonymized past order invoices are retained strictly for statutory GST/tax compliance with zero personal login access.</span>
+          </label>
+
+          <button type="submit" class="btn-submit-delete" id="btn-submit-web-delete">
+            <i class="fa-solid fa-trash-can"></i> Submit Account Deletion Request
+          </button>
+
+          <div class="status-banner" id="web-delete-status" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+
+      <!-- What is Deleted vs Retained -->
+      <section class="policy-section">
+        <h2><i class="fa-solid fa-database" style="color:var(--primary-color);"></i> Data Deleted Immediately vs. Legal Retention</h2>
+        <div class="data-split-grid">
+          <div class="data-box deleted">
+            <h3><i class="fa-solid fa-circle-xmark"></i> Permanently Deleted Immediately</h3>
+            <ul>
+              <li><strong>Account Profile:</strong> Your Savera Paradise customer account record, display name, profile photo/avatar preferences, and user ID.</li>
+              <li><strong>Login Credentials &amp; Sessions:</strong> Your Google OAuth link, authentication tokens, refresh tokens, and active sign-in sessions across all devices.</li>
+              <li><strong>Saved Delivery Addresses:</strong> All saved addresses, flat/street details, receiver contact numbers, and GPS coordinates.</li>
+              <li><strong>Communication &amp; Local Cache:</strong> Email dispatch records linked to your account and local app/browser storage keys.</li>
+            </ul>
+          </div>
+          <div class="data-box retained">
+            <h3><i class="fa-solid fa-scale-balanced"></i> Retained for Legal, GST &amp; Accounting Compliance</h3>
+            <ul>
+              <li><strong>Anonymized Past Order Invoices:</strong> Order totals, itemized dish breakdowns, GST/tax, packaging/delivery fees, payment gateway transaction references, and timestamps are retained as required by Indian tax and accounting laws.</li>
+              <li><strong>Zero Personal Access:</strong> Personal identifiers (name, email, phone number, flat/street address, GPS coordinates, and user ID link) are scrubbed and replaced with <em>Deleted Customer</em> so retained tax records cannot be used to log in or identify you.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Support Contact -->
+      <section class="policy-section">
+        <h2><i class="fa-solid fa-headset" style="color:var(--primary-color);"></i> Privacy &amp; Account Deletion Support</h2>
+        <div class="highlight-box blue">
+          If you need help deleting your <strong>Savera Paradise</strong> account or have questions about data privacy and statutory invoice retention, please contact our privacy support desk:<br><br>
+          <strong>App &amp; Brand Name:</strong> Savera Paradise (Operated by ABDUL PEER SAB)<br>
+          <strong>Support Email:</strong> <a href="mailto:motionauralis@gmail.com" style="color:#1D4ED8;font-weight:800;">motionauralis@gmail.com</a><br>
+          <strong>Registered Address:</strong> AGA Building, Railway Station Main Road, Ramanagara, Karnataka 562159, India
+        </div>
+      </section>
+    </div>
+
+  </main>
+
+  <footer class="compliance-footer">
+    <div class="footer-inner">
+      <div class="footer-top-row">
+        <div class="footer-brand">Savera Paradise</div>
+        <nav class="footer-nav-links">
+          <a href="/">Home</a>
+          <a href="/pricing.html">Menu &amp; Pricing</a>
+          <a href="/terms.html">Terms &amp; Conditions</a>
+          <a href="/privacy.html">Privacy Policy</a>
+          <a href="/delete-account.html">Delete Account</a>
+          <a href="/refund.html">Refund Policy</a>
+          <a href="/shipping.html">Shipping Policy</a>
+          <a href="/contact.html">Contact Us</a>
+        </nav>
+      </div>
+      <div class="footer-legal-copy">
+        © 2026 Savera Paradise. All Rights Reserved. Owned and Operated by <strong>ABDUL PEER SAB</strong>.<br>
+        Support Email: <strong>motionauralis@gmail.com</strong>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const form = document.getElementById('web-deletion-form');
+      const emailInput = document.getElementById('del-email');
+      const phoneInput = document.getElementById('del-phone');
+      const reasonInput = document.getElementById('del-reason');
+      const confirmCheckbox = document.getElementById('del-confirm-checkbox');
+      const submitBtn = document.getElementById('btn-submit-web-delete');
+      const statusBanner = document.getElementById('web-delete-status');
+
+      const verifySection = document.getElementById('verify-token-section');
+      const verifyBtn = document.getElementById('btn-confirm-verify-token');
+      const verifyStatus = document.getElementById('verify-token-status');
+
+      function showBanner(el, type, msg) {
+        if (!el) return;
+        el.className = 'status-banner ' + type;
+        el.textContent = msg;
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const verifyToken = (params.get('verify_token') || '').trim();
+      if (verifyToken && verifySection) {
+        verifySection.classList.add('visible');
+        if (verifyBtn) {
+          verifyBtn.addEventListener('click', async function () {
+            verifyBtn.disabled = true;
+            verifyBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Deleting Account Permanently...';
+            try {
+              const resp = await fetch('/api/delete-account', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  action: 'confirm_web_deletion',
+                  token: verifyToken,
+                  confirm: true
+                })
+              });
+              const data = await resp.json().catch(function () { return {}; });
+              if (!resp.ok || !data.success) {
+                showBanner(verifyStatus, 'error', data.error || 'Could not verify deletion token. Please submit a new request below or email motionauralis@gmail.com.');
+                verifyBtn.disabled = false;
+                verifyBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Confirm & Permanently Delete My Account';
+                return;
+              }
+              try {
+                Object.keys(localStorage).forEach(function (k) {
+                  if (k.startsWith('sb-') || k.startsWith('quickbite_') || k.startsWith('savera_')) {
+                    if (k === 'quickbite_dishes' || k === 'quickbite_categories' || k === 'quickbite_settings' || k === 'quickbite_corners') return;
+                    localStorage.removeItem(k);
+                  }
+                });
+                sessionStorage.clear();
+              } catch (e) {}
+              showBanner(verifyStatus, 'success', data.message || 'Your Savera Paradise account has been permanently deleted.');
+              verifyBtn.style.display = 'none';
+              try {
+                window.history.replaceState(null, document.title, window.location.pathname);
+              } catch (e) {}
+            } catch (err) {
+              showBanner(verifyStatus, 'error', 'Network error while verifying deletion. Please try again or email motionauralis@gmail.com.');
+              verifyBtn.disabled = false;
+              verifyBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Confirm & Permanently Delete My Account';
+            }
+          });
+        }
+      }
+
+      if (form) {
+        form.addEventListener('submit', async function (e) {
+          e.preventDefault();
+          const email = (emailInput?.value || '').trim();
+          const phone = (phoneInput?.value || '').trim();
+          const reason = (reasonInput?.value || '').trim();
+          const confirmed = Boolean(confirmCheckbox?.checked);
+
+          if (!email && !phone) {
+            showBanner(statusBanner, 'error', 'Please enter your registered email address or 10-digit mobile number.');
+            return;
+          }
+          if (!confirmed) {
+            showBanner(statusBanner, 'error', 'Please check the confirmation box acknowledging that account deletion is permanent.');
+            return;
+          }
+
+          submitBtn.disabled = true;
+          submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Submitting Request...';
+          statusBanner.className = 'status-banner';
+          statusBanner.textContent = '';
+
+          try {
+            const resp = await fetch('/api/delete-account', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'web_request',
+                email: email,
+                phone: phone,
+                reason: reason,
+                confirm: true
+              })
+            });
+            const data = await resp.json().catch(function () { return {}; });
+            if (!resp.ok || !data.success) {
+              showBanner(statusBanner, 'error', data.error || 'Could not submit your deletion request. Please contact motionauralis@gmail.com.');
+              return;
+            }
+            showBanner(statusBanner, 'success', data.message || ('Deletion request logged (Reference: ' + (data.requestId || 'Submitted') + ').'));
+            form.reset();
+          } catch (err) {
+            showBanner(statusBanner, 'error', 'Network error submitting request. Please check your connection or email motionauralis@gmail.com.');
+          } finally {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Submit Account Deletion Request';
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

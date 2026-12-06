@@ -4098,6 +4098,7 @@
             <li><a href="/pricing.html">Menu &amp; Price List</a></li>
             <li><a href="/terms.html">Terms &amp; Conditions</a></li>
             <li><a href="/privacy.html">Privacy Policy</a></li>
+            <li><a href="/delete-account.html">Delete Account</a></li>
             <li><a href="/refund.html">Refund &amp; Cancellation</a></li>
             <li><a href="/shipping.html">Shipping &amp; Delivery</a></li>
           </ul>
@@ -4118,6 +4119,7 @@
         <div class="footer-legal">
           <a href="/terms.html">Terms &amp; Conditions</a>
           <a href="/privacy.html">Privacy Policy</a>
+          <a href="/delete-account.html">Delete Account</a>
           <a href="/refund.html">Refund Policy</a>
           <a href="/shipping.html">Shipping Policy</a>
           <a href="/contact.html">Contact Us</a>
@@ -5072,6 +5074,14 @@
             <span>Log out</span>
           </button>
         </div>
+
+        <!-- 6. Permanent Account Deletion -->
+        <div class="profile-delete-account-wrap">
+          <button type="button" class="profile-delete-account-btn" id="btn-open-delete-account">
+            <i class="fa-solid fa-user-slash"></i>
+            <span>Delete Account</span>
+          </button>
+        </div>
       </div>
 
       <!-- Guest / Login View (shown when unauthenticated) -->
@@ -5234,6 +5244,60 @@
       <div class="auth-security-badge">
         <i class="fa-solid fa-lock"></i>
         <span>Encrypted & Secured by Savera Paradise</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PERMANENT ACCOUNT DELETION CONFIRMATION -->
+  <div class="delete-account-modal-backdrop" id="delete-account-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-account-modal-title" aria-hidden="true">
+    <div class="delete-account-modal-card" id="delete-account-modal-card">
+      <button type="button" class="delete-account-modal-close" id="delete-account-modal-close" aria-label="Close delete account confirmation">&times;</button>
+
+      <div class="delete-account-modal-header">
+        <div class="delete-account-icon-ring" aria-hidden="true">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+        </div>
+        <h3 class="delete-account-modal-title" id="delete-account-modal-title">Delete Your Account Permanently?</h3>
+        <p class="delete-account-modal-subtitle">
+          This action is irreversible and permanently closes your <strong>Savera Paradise</strong> customer account.
+        </p>
+      </div>
+
+      <div class="delete-account-impact-box delete-account-impact-deleted">
+        <div class="delete-account-impact-heading">
+          <i class="fa-solid fa-trash-can"></i>
+          <span>Permanently Deleted Immediately</span>
+        </div>
+        <ul class="delete-account-impact-list">
+          <li>Your account profile, name, email, and login credentials/sessions</li>
+          <li>All saved delivery addresses, GPS pins, and delivery instructions</li>
+          <li>Account preference cache, saved cart/favourites, and notification logs</li>
+        </ul>
+      </div>
+
+      <div class="delete-account-impact-box delete-account-impact-retained">
+        <div class="delete-account-impact-heading">
+          <i class="fa-solid fa-file-invoice"></i>
+          <span>Anonymized Tax Records Retained (No Login Access)</span>
+        </div>
+        <p class="delete-account-impact-note">
+          Past order invoices and GST accounting totals remain anonymized for statutory compliance, with your name, email, phone number, and street address removed and zero login access remaining. Need help? Contact <a href="mailto:motionauralis@gmail.com">motionauralis@gmail.com</a>.
+        </p>
+      </div>
+
+      <label class="delete-account-confirm-label" for="delete-account-confirm-checkbox">
+        <input type="checkbox" id="delete-account-confirm-checkbox" class="delete-account-confirm-checkbox">
+        <span>I understand that deleting my Savera Paradise account is permanent and cannot be undone.</span>
+      </label>
+
+      <div class="delete-account-modal-error" id="delete-account-modal-error" role="alert" style="display: none;"></div>
+
+      <div class="delete-account-modal-actions">
+        <button type="button" class="delete-account-cancel-btn" id="btn-cancel-delete-account">Cancel</button>
+        <button type="button" class="delete-account-confirm-btn" id="btn-confirm-delete-account" disabled>
+          <i class="fa-solid fa-trash-can"></i>
+          <span>Delete Permanently</span>
+        </button>
       </div>
     </div>
   </div>
