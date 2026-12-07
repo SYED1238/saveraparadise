@@ -55,15 +55,33 @@ export function resolveEffectiveDishInStock(dish, settings = null, refTime = Dat
   return todayKey > effectiveAnchor;
 }
 
-export function computeRoadDistanceKm(lat1, lng1, lat2, lng2) {
+const LIVE_ROAD_ROUTE_CACHE = new Map();
+const IN_FLIGHT_ROAD_ROUTES = new Map();
+const LIVE_ROAD_ROUTE_TTL_MS = 30 * 60 * 1000;
+const LIVE_ROAD_ROUTE_MAX_ENTRIES = 500;
+const OSRM_ROUTE_ENDPOINTS = [
+  'https://router.project-osrm.org/route/v1/driving',
+  'https://routing.openstreetmap.de/routed-car/route/v1/driving'
+];
+
+function isValidCoordPair(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+}
+
+function isRestaurantOriginCoords(lat, lng) {
+  return Math.abs(lat - RESTAURANT_ANCHOR.lat) < 0.0002 && Math.abs(lng - RESTAURANT_ANCHOR.lng) < 0.0002;
+}
+
+function buildRoadRoutePairKey(lat1, lng1, lat2, lng2) {
+  return `${lat1.toFixed(4)},${lng1.toFixed(4)}->${lat2.toFixed(4)},${lng2.toFixed(4)}`;
+}
+
+export function computeStraightDistanceKm(lat1, lng1, lat2, lng2) {
   const aLat = Number(lat1);
   const aLng = Number(lng1);
   const bLat = Number(lat2);
   const bLng = Number(lng2);
-  if (!Number.isFinite(aLat) || !Number.isFinite(aLng) || !Number.isFinite(bLat) || !Number.isFinite(bLng)) {
-    return null;
-  }
-  if ((aLat === 0 && aLng === 0) || (bLat === 0 && bLng === 0)) {
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) {
     return null;
   }
   const R = 6371;
@@ -75,7 +93,217 @@ export function computeRoadDistanceKm(lat1, lng1, lat2, lng2) {
     Math.cos(bLat * (Math.PI / 180)) *
     Math.sin(dLng / 2) * Math.sin(dLng / 2);
   const c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-  return Math.round(R * c * 1.55 * 10) / 10;
+  return R * c;
+}
+
+export function clearRoadRouteCache() {
+  LIVE_ROAD_ROUTE_CACHE.clear();
+  IN_FLIGHT_ROAD_ROUTES.clear();
+}
+
+export function getCachedRoadRoute(lat1, lng1, lat2, lng2) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) {
+    return null;
+  }
+
+  const pairKey = buildRoadRoutePairKey(aLat, aLng, bLat, bLng);
+  const memEntry = LIVE_ROAD_ROUTE_CACHE.get(pairKey);
+  if (memEntry) {
+    if (Date.now() - memEntry.cachedAt < LIVE_ROAD_ROUTE_TTL_MS) {
+      return memEntry.route;
+    }
+    LIVE_ROAD_ROUTE_CACHE.delete(pairKey);
+  }
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const storageKeys = [`sb_road_route_pair_${pairKey}`];
+      if (isRestaurantOriginCoords(aLat, aLng)) {
+        storageKeys.push(`sb_road_route_${bLat.toFixed(4)}_${bLng.toFixed(4)}`);
+      }
+      for (const sKey of storageKeys) {
+        const raw = sessionStorage.getItem(sKey);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          typeof parsed.distanceMeters === 'number' &&
+          Number.isFinite(parsed.distanceMeters) &&
+          parsed.distanceMeters >= 0 &&
+          parsed.source !== 'calibrated_road'
+        ) {
+          if (LIVE_ROAD_ROUTE_CACHE.size >= LIVE_ROAD_ROUTE_MAX_ENTRIES) {
+            const oldestKey = LIVE_ROAD_ROUTE_CACHE.keys().next().value;
+            if (oldestKey) LIVE_ROAD_ROUTE_CACHE.delete(oldestKey);
+          }
+          LIVE_ROAD_ROUTE_CACHE.set(pairKey, { route: parsed, cachedAt: Date.now() });
+          return parsed;
+        }
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
+export function setCachedRoadRoute(lat1, lng1, lat2, lng2, routeData) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) return;
+  if (!routeData || typeof routeData.distanceMeters !== 'number' || !Number.isFinite(routeData.distanceMeters) || routeData.source === 'calibrated_road') {
+    return;
+  }
+
+  const pairKey = buildRoadRoutePairKey(aLat, aLng, bLat, bLng);
+  if (LIVE_ROAD_ROUTE_CACHE.size >= LIVE_ROAD_ROUTE_MAX_ENTRIES) {
+    const oldestKey = LIVE_ROAD_ROUTE_CACHE.keys().next().value;
+    if (oldestKey) LIVE_ROAD_ROUTE_CACHE.delete(oldestKey);
+  }
+  LIVE_ROAD_ROUTE_CACHE.set(pairKey, { route: routeData, cachedAt: Date.now() });
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const serialized = JSON.stringify(routeData);
+      sessionStorage.setItem(`sb_road_route_pair_${pairKey}`, serialized);
+      if (isRestaurantOriginCoords(aLat, aLng)) {
+        sessionStorage.setItem(`sb_road_route_${bLat.toFixed(4)}_${bLng.toFixed(4)}`, serialized);
+      }
+    }
+  } catch {}
+}
+
+export function computeRoadDistanceKm(lat1, lng1, lat2, lng2) {
+  const straightKm = computeStraightDistanceKm(lat1, lng1, lat2, lng2);
+  if (straightKm === null) {
+    return null;
+  }
+  if (straightKm < 0.02) {
+    return 0;
+  }
+  const cached = getCachedRoadRoute(lat1, lng1, lat2, lng2);
+  if (cached && typeof cached.distanceMeters === 'number' && cached.distanceMeters > 0) {
+    return Math.round((cached.distanceMeters / 1000) * 10) / 10;
+  }
+  return Math.round(straightKm * 1.55 * 10) / 10;
+}
+
+export async function fetchLiveRoadRoute(lat1, lng1, lat2, lng2, options = {}) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) {
+    return null;
+  }
+
+  const straightKm = computeStraightDistanceKm(aLat, aLng, bLat, bLng);
+  if (straightKm === null) return null;
+  if (straightKm < 0.02) {
+    return {
+      distanceKm: 0,
+      roundedKm: 0,
+      distanceMeters: 0,
+      durationMins: 3,
+      distanceDisplay: '0 m',
+      source: 'same_origin'
+    };
+  }
+
+  const cached = getCachedRoadRoute(aLat, aLng, bLat, bLng);
+  if (cached) {
+    return cached;
+  }
+
+  const syncRoadKm = Math.round(straightKm * 1.55 * 100) / 100;
+  const syncRoundedKm = Math.round(straightKm * 1.55 * 10) / 10;
+  const syncMeters = Math.round(syncRoadKm * 1000);
+  const syncDurationMins = Math.max(3, Math.round(syncRoadKm * 3.5));
+  const fallbackResult = {
+    distanceKm: syncRoadKm,
+    roundedKm: syncRoundedKm,
+    distanceMeters: syncMeters,
+    durationMins: syncDurationMins,
+    distanceDisplay: syncMeters < 1000 ? `${syncMeters} m` : `${syncRoundedKm.toFixed(1)} km`,
+    source: 'calibrated_road'
+  };
+
+  const isTestRuntime = typeof process !== 'undefined' && Boolean(process?.env) && (
+    process.env.NODE_ENV === 'test' ||
+    process.env.npm_lifecycle_event === 'test' ||
+    (Array.isArray(process.argv) && process.argv.some(a => typeof a === 'string' && a.includes('test')))
+  );
+  const allowNetwork = Boolean(options.forceNetwork || globalThis.__ENABLE_TEST_LIVE_ROAD_ROUTING__ || !isTestRuntime);
+  if (!allowNetwork || typeof fetch === 'undefined') {
+    return fallbackResult;
+  }
+
+  const pairKey = buildRoadRoutePairKey(aLat, aLng, bLat, bLng);
+  const existingInFlight = IN_FLIGHT_ROAD_ROUTES.get(pairKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const timeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+    ? Number(options.timeoutMs)
+    : 2500;
+  const headers = typeof window === 'undefined' ? { 'User-Agent': 'SaveraParadise/1.0' } : undefined;
+
+  const routePromise = (async () => {
+    for (const baseEndpoint of OSRM_ROUTE_ENDPOINTS) {
+      let timeoutId = null;
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        if (controller) {
+          timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        }
+        const url = `${baseEndpoint}/${aLng},${aLat};${bLng},${bLat}?overview=false`;
+        const response = await fetch(url, {
+          ...(headers ? { headers } : {}),
+          ...(controller ? { signal: controller.signal } : {})
+        });
+        if (timeoutId) clearTimeout(timeoutId);
+
+        if (!response || !response.ok) continue;
+        const data = await response.json();
+        const route = data && data.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0
+          ? data.routes[0]
+          : null;
+        const rawMeters = Number(route?.distance);
+        if (!route || !Number.isFinite(rawMeters) || rawMeters < Math.max(0, straightKm * 1000 - 250)) {
+          continue;
+        }
+
+        const roadMeters = Math.round(rawMeters);
+        const roadKm = Math.round((roadMeters / 1000) * 100) / 100;
+        const roundedKm = Math.round((roadMeters / 1000) * 10) / 10;
+        const durationMins = Math.max(3, Math.round((Number(route.duration) || 0) / 60) + 1);
+        const result = {
+          distanceKm: roadKm,
+          roundedKm,
+          distanceMeters: roadMeters,
+          durationMins,
+          distanceDisplay: roadMeters < 1000 ? `${roadMeters} m` : `${roundedKm.toFixed(1)} km`,
+          source: 'osrm_live_road'
+        };
+        setCachedRoadRoute(aLat, aLng, bLat, bLng, result);
+        return result;
+      } catch {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    }
+    return fallbackResult;
+  })().finally(() => {
+    IN_FLIGHT_ROAD_ROUTES.delete(pairKey);
+  });
+
+  IN_FLIGHT_ROAD_ROUTES.set(pairKey, routePromise);
+  return routePromise;
 }
 
 export function computeCornerRiderDistanceFee(distanceKm, storeSettings = {}) {
@@ -302,6 +530,66 @@ export function resolveOrderDistanceAndRules({
     failingCornerName: failingCorner ? failingCorner.cornerName : null,
     perCorner
   };
+}
+
+export async function resolveOrderDistanceAndRulesAsync({
+  items = [],
+  cornersMap = new Map(),
+  storeSettings = {},
+  customerCoords = null,
+  anchorCoords = RESTAURANT_ANCHOR,
+  routingOverride = null,
+  roadDistOverride = null,
+  forceNetwork = false,
+  timeoutMs = 2500
+} = {}) {
+  const safeAnchor = (anchorCoords && Number.isFinite(Number(anchorCoords.lat)) && Number.isFinite(Number(anchorCoords.lng)))
+    ? { lat: Number(anchorCoords.lat), lng: Number(anchorCoords.lng) }
+    : RESTAURANT_ANCHOR;
+  const safeItems = Array.isArray(items) ? items : [];
+  const routing = routingOverride || buildOrderCornerRouting(safeItems, cornersMap, storeSettings);
+  const validCoords = customerCoords &&
+    Number.isFinite(Number(customerCoords.lat)) &&
+    Number.isFinite(Number(customerCoords.lng)) &&
+    (Number(customerCoords.lat) !== 0 || Number(customerCoords.lng) !== 0)
+    ? { lat: Number(customerCoords.lat), lng: Number(customerCoords.lng) }
+    : null;
+
+  if (validCoords) {
+    const originsMap = new Map();
+    if (routing.orderScope !== 'outside_only') {
+      originsMap.set(`${safeAnchor.lat.toFixed(4)},${safeAnchor.lng.toFixed(4)}`, safeAnchor);
+    } else {
+      const cornerIds = Array.isArray(routing.outsideCornerIds) ? routing.outsideCornerIds : [];
+      for (const cid of cornerIds) {
+        const corner = cornersMap.get(cid);
+        const cLat = Number(corner?.lat);
+        const cLng = Number(corner?.lng);
+        const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
+        const origin = hasCornerCoords ? { lat: cLat, lng: cLng } : safeAnchor;
+        originsMap.set(`${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}`, origin);
+      }
+      if (originsMap.size === 0) {
+        originsMap.set(`${safeAnchor.lat.toFixed(4)},${safeAnchor.lng.toFixed(4)}`, safeAnchor);
+      }
+    }
+
+    await Promise.all(
+      Array.from(originsMap.values()).map((origin) =>
+        fetchLiveRoadRoute(origin.lat, origin.lng, validCoords.lat, validCoords.lng, { forceNetwork, timeoutMs }).catch(() => null)
+      )
+    );
+  }
+
+  return resolveOrderDistanceAndRules({
+    items: safeItems,
+    cornersMap,
+    storeSettings,
+    customerCoords: validCoords,
+    anchorCoords: safeAnchor,
+    routingOverride: routing,
+    roadDistOverride
+  });
 }
 
 export function normalizeCornerRecord(row) {

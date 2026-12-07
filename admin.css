@@ -2172,7 +2172,7 @@
   background: rgba(18, 15, 12, 0.7);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  z-index: 2000;
+  z-index: 100500;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5983,7 +5983,7 @@ label.btn-file-upload i {
   left: 0;
   right: 0;
   width: 100%;
-  z-index: 100010;
+  z-index: 101000;
   background: linear-gradient(90deg, #7F1D1D 0%, #B91C1C 50%, #DC2626 100%);
   border-bottom: 1px solid #FCA5A5;
   padding: calc(12px + env(safe-area-inset-top, 0px)) 28px 12px;
@@ -7127,7 +7127,7 @@ body.admin-body .kitchen-alarm-banner button:focus-visible {
    ORDER CANCELLATION MODAL STYLING
    ======================================================== */
 #modal-cancel-order-backdrop {
-  z-index: 3100 !important;
+  z-index: 100600 !important;
 }
 
 #modal-cancel-order-backdrop.open {
@@ -10678,7 +10678,7 @@ body.is-grid-reordering * {
 
 .reorder-drag-ghost {
   position: fixed !important;
-  z-index: 99999 !important;
+  z-index: 100700 !important;
   margin: 0 !important;
   pointer-events: none !important;
   box-shadow: 0 24px 54px rgba(25, 24, 23, 0.34), 0 0 0 2.5px #EA580C !important;

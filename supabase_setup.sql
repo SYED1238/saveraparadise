@@ -463,7 +463,7 @@ BEGIN
 
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_prevent_order_status_reversal ON public.orders;
 CREATE TRIGGER trg_prevent_order_status_reversal
@@ -572,7 +572,7 @@ BEGIN
   END IF;
   RAISE EXCEPTION 'Orders cannot be deleted: Orders are permanent financial and audit records.';
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_prevent_order_deletion ON public.orders;
 CREATE TRIGGER trg_prevent_order_deletion

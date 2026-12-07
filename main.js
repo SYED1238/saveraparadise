@@ -4,7 +4,7 @@
 import './performanceGovernor.js';
 import './performanceTier.css';
 import confetti from 'canvas-confetti';
-import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText, computeEstimatedDeliveryEta, computeBagPrepTimeRange, resolveCornerPrepTimeRange } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText, computeEstimatedDeliveryEta, computeBagPrepTimeRange, resolveCornerPrepTimeRange, getCachedRoadRoute } from './dataService.js';
 import { supabase } from './supabaseClient.js';
 import {
   playNotificationSound,
@@ -8745,14 +8745,20 @@ function initStorefrontApp() {
     const selAddr = distInfo.selAddr;
     const phone = selAddr?.phone || getCurrentUserPhone() || '';
     const userId = currentUser?.id || '';
-    const result = await dataService.checkCustomerCodEligibility({
-      phone,
-      userId,
-      lat: selAddr?.lat ?? null,
-      lng: selAddr?.lng ?? null,
-      items: cart
-    });
+    const [result] = await Promise.all([
+      dataService.checkCustomerCodEligibility({
+        phone,
+        userId,
+        lat: selAddr?.lat ?? null,
+        lng: selAddr?.lng ?? null,
+        items: cart
+      }),
+      (selAddr?.lat && selAddr?.lng && typeof dataService.resolveDeliveryAvailabilityAsync === 'function')
+        ? dataService.resolveDeliveryAvailabilityAsync(selAddr.lat, selAddr.lng, cart).catch(() => null)
+        : Promise.resolve(null)
+    ]);
     if (reqId !== codEligibilityRequestSeq) return;
+    const freshDistInfo = getCheckoutDistanceCodCheck(addressOverride);
     const freshLocalGlobalOff = typeof dataService?.isCodEnabled === 'function'
       ? !dataService.isCodEnabled()
       : (dataService?.getSettings?.()?.codEnabled === false);
@@ -8765,9 +8771,9 @@ function initStorefrontApp() {
     const customerBlocked = Boolean(result?.codBlocked);
     const serverDistanceBlocked = result?.codDisabledByDistance !== undefined
       ? Boolean(result.codDisabledByDistance)
-      : distInfo.distanceBlocked;
-    const serverMaxKm = result?.codMaxDistanceKm ?? distInfo.codMaxDistanceKm;
-    const serverDistanceReason = result?.codDistanceReason || distInfo.distanceReason;
+      : freshDistInfo.distanceBlocked;
+    const serverMaxKm = result?.codMaxDistanceKm ?? freshDistInfo.codMaxDistanceKm;
+    const serverDistanceReason = result?.codDistanceReason || freshDistInfo.distanceReason;
     applyCheckoutCodRestriction(globalOff || customerBlocked || serverDistanceBlocked, result?.reason || '', {
       globalOff,
       customerBlocked,
@@ -8884,6 +8890,10 @@ function initStorefrontApp() {
         }
         if (btnPlaceOrderFinal) btnPlaceOrderFinal.disabled = true;
       }
+    }
+
+    if (typeof warmAddressesRoadRoutes === 'function') {
+      warmAddressesRoadRoutes(addresses, cart);
     }
   }
 
@@ -9691,7 +9701,12 @@ function initStorefrontApp() {
           return;
         }
 
-        // 5. Store / Corner Delivery Radius Check
+        // 5. Store / Corner Delivery Radius Check (resolve live OSRM road route first so distance & fees match Google Maps)
+        if (typeof dataService.resolveDeliveryAvailabilityAsync === 'function' && selectedAddr?.lat && selectedAddr?.lng) {
+          try {
+            await dataService.resolveDeliveryAvailabilityAsync(selectedAddr.lat, selectedAddr.lng, cart);
+          } catch {}
+        }
         const delivCheck = dataService.checkDeliveryAvailability(selectedAddr.lat, selectedAddr.lng, cart);
         if (!delivCheck.deliverable) {
           if (delivCheck.reason === 'unpinned' || delivCheck.distanceKm === null) {
@@ -11248,6 +11263,30 @@ function initStorefrontApp() {
   let reverseGeocodeTimer = null;
   let reverseGeocodeSeq = 0;
   let reverseGeocodeAbort = null;
+  let modalRoadRouteTimer = null;
+  let modalRoadRouteSeq = 0;
+
+  function renderModalMapDistanceBadge(check) {
+    if (!modalMapDistanceBadge || !modalDistanceText || !modalDistanceDot) return;
+    modalMapDistanceBadge.style.display = 'flex';
+    if (hasPinnedLocation) {
+      const originLabel = check.distanceOriginName || (check.distanceOriginType === 'corner' ? 'corner' : 'kitchen');
+      if (check.deliverable) {
+        modalDistanceDot.className = 'distance-dot in-zone';
+        const extNote = check.extendedDistanceFee > 0 ? ` (+₹${Math.round(check.extendedDistanceFee)} ext. fee)` : '';
+        const codNote = check.codDisabledByDistance ? ` • Online Pay only (>${check.codMaxDistanceKm} km)` : '';
+        modalDistanceText.innerHTML = `<strong>${check.distanceKm} km</strong> from <span class="dist-origin-name"></span> • Within delivery zone${extNote}${codNote}`;
+      } else {
+        modalDistanceDot.className = 'distance-dot out-zone';
+        modalDistanceText.innerHTML = `<strong>${check.distanceKm} km</strong> from <span class="dist-origin-name"></span> • Outside ${check.maxRadiusKm} km zone`;
+      }
+      const originSpan = modalDistanceText.querySelector('.dist-origin-name');
+      if (originSpan) originSpan.textContent = originLabel;
+    } else {
+      modalDistanceDot.className = 'distance-dot out-zone';
+      modalDistanceText.innerHTML = `<strong>Compulsory:</strong> Please pin your location on map`;
+    }
+  }
 
   function reverseGeocode(lat, lng) {
     if (reverseGeocodeTimer) clearTimeout(reverseGeocodeTimer);
@@ -11276,25 +11315,28 @@ function initStorefrontApp() {
       addressMarker.setLatLng([lat, lng]);
     }
 
-    const check = dataService.checkDeliveryAvailability(lat, lng, cart.length > 0 ? cart : null);
-    if (modalMapDistanceBadge && modalDistanceText && modalDistanceDot) {
-      modalMapDistanceBadge.style.display = 'flex';
-      if (hasPinnedLocation) {
-        const originLabel = check.distanceOriginName || (check.distanceOriginType === 'corner' ? 'corner' : 'kitchen');
-        if (check.deliverable) {
-          modalDistanceDot.className = 'distance-dot in-zone';
-          const extNote = check.extendedDistanceFee > 0 ? ` (+₹${Math.round(check.extendedDistanceFee)} ext. fee)` : '';
-          const codNote = check.codDisabledByDistance ? ` • Online Pay only (>${check.codMaxDistanceKm} km)` : '';
-          modalDistanceText.innerHTML = `<strong>${check.distanceKm} km</strong> from <span class="dist-origin-name"></span> • Within delivery zone${extNote}${codNote}`;
-        } else {
-          modalDistanceDot.className = 'distance-dot out-zone';
-          modalDistanceText.innerHTML = `<strong>${check.distanceKm} km</strong> from <span class="dist-origin-name"></span> • Outside ${check.maxRadiusKm} km zone`;
-        }
-        const originSpan = modalDistanceText.querySelector('.dist-origin-name');
-        if (originSpan) originSpan.textContent = originLabel;
+    const cartSnapshot = cart.length > 0 ? cart : null;
+    const check = dataService.checkDeliveryAvailability(lat, lng, cartSnapshot);
+    renderModalMapDistanceBadge(check);
+
+    if (modalRoadRouteTimer) clearTimeout(modalRoadRouteTimer);
+    if (hasPinnedLocation && typeof dataService.resolveDeliveryAvailabilityAsync === 'function') {
+      const routeSeq = ++modalRoadRouteSeq;
+      const runLiveRoute = async () => {
+        try {
+          const liveCheck = await dataService.resolveDeliveryAvailabilityAsync(lat, lng, cart.length > 0 ? cart : null);
+          if (routeSeq !== modalRoadRouteSeq) return;
+          if (Math.abs(Number(currentAddressCoords.lat) - lat) < 0.0001 && Math.abs(Number(currentAddressCoords.lng) - lng) < 0.0001) {
+            renderModalMapDistanceBadge(liveCheck);
+          }
+        } catch {}
+      };
+      const isAlreadyCached = typeof getCachedRoadRoute === 'function' &&
+        Boolean(getCachedRoadRoute(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, lat, lng));
+      if (isAlreadyCached) {
+        runLiveRoute();
       } else {
-        modalDistanceDot.className = 'distance-dot out-zone';
-        modalDistanceText.innerHTML = `<strong>Compulsory:</strong> Please pin your location on map`;
+        modalRoadRouteTimer = setTimeout(runLiveRoute, 180);
       }
     }
 
@@ -11834,7 +11876,7 @@ function initStorefrontApp() {
   // SWIGGY STEP 1 -> STEP 2 (Confirm & Proceed)
   const btnProceedToDetails = document.getElementById('btn-proceed-to-details');
   if (btnProceedToDetails) {
-    btnProceedToDetails.addEventListener('click', () => {
+    btnProceedToDetails.addEventListener('click', async () => {
       if (!hasPinnedLocation && !hasDetectedLocation) {
         showToast('📍 Please tap "Use current location" or drag the map pin to your doorstep first!', 'warning');
         return;
@@ -11842,7 +11884,10 @@ function initStorefrontApp() {
 
       const lat = Number(addrInputLat?.value) || currentAddressCoords.lat || RESTAURANT_COORDINATES.lat;
       const lng = Number(addrInputLng?.value) || currentAddressCoords.lng || RESTAURANT_COORDINATES.lng;
-      const check = dataService.checkDeliveryAvailability(lat, lng, cart.length > 0 ? cart : null);
+      const check = (typeof dataService.resolveDeliveryAvailabilityAsync === 'function')
+        ? await dataService.resolveDeliveryAvailabilityAsync(lat, lng, cart.length > 0 ? cart : null)
+        : dataService.checkDeliveryAvailability(lat, lng, cart.length > 0 ? cart : null);
+      renderModalMapDistanceBadge(check);
       if (!check.deliverable) {
         const originLabel = check.distanceOriginName || (check.distanceOriginType === 'corner' ? 'corner' : 'kitchen');
         showToast(`⚠️ Location is ${check.distanceKm} km from ${originLabel}, exceeding our ${check.maxRadiusKm} km delivery limit. Please pin closer!`, 'error');
@@ -12220,7 +12265,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
   // Save Permanent Delivery Address Form (Swiggy 2-Step Workflow)
   if (formDeliveryAddress) {
-    formDeliveryAddress.addEventListener('submit', (e) => {
+    formDeliveryAddress.addEventListener('submit', async (e) => {
       e.preventDefault();
 
       const swiggyInputStreet = document.getElementById('swiggy-input-street');
@@ -12273,8 +12318,15 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       const lat = Number(addrInputLat?.value) || currentAddressCoords.lat || RESTAURANT_COORDINATES.lat;
       const lng = Number(addrInputLng?.value) || currentAddressCoords.lng || RESTAURANT_COORDINATES.lng;
 
-      // Deliverability check
-      const check = dataService.checkDeliveryAvailability(lat, lng, cart.length > 0 ? cart : null);
+      // Deliverability check (ensure live OSRM road route is resolved for both active origin and main restaurant)
+      if (typeof dataService.calculateRoadRoute === 'function') {
+        try {
+          await dataService.calculateRoadRoute(lat, lng);
+        } catch {}
+      }
+      const check = (typeof dataService.resolveDeliveryAvailabilityAsync === 'function')
+        ? await dataService.resolveDeliveryAvailabilityAsync(lat, lng, cart.length > 0 ? cart : null)
+        : dataService.checkDeliveryAvailability(lat, lng, cart.length > 0 ? cart : null);
       if (!check.deliverable) {
         const originLabel = check.distanceOriginName || (check.distanceOriginType === 'corner' ? 'corner' : 'kitchen');
         showToast(`⚠️ Location is ${check.distanceKm} km from ${originLabel}, which exceeds our ${check.maxRadiusKm} km delivery limit. Please pin closer!`, 'error');
@@ -12362,6 +12414,79 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         closeAddressModal();
       }
     });
+  }
+
+  const attemptedRoadRouteKeys = new Set();
+  let activeRoadWarmPromise = null;
+
+  function warmAddressesRoadRoutes(addresses, cartItems = []) {
+    if (!Array.isArray(addresses) || addresses.length === 0) return;
+    if (typeof dataService.resolveDeliveryAvailabilityAsync !== 'function' && typeof dataService.calculateRoadRoute !== 'function') {
+      return;
+    }
+
+    const scopeSig = Array.isArray(cartItems) && cartItems.length > 0
+      ? Array.from(new Set(cartItems.map(i => String(i?.cornerId || i?.corner_id || 'main').toLowerCase()))).sort().join(',')
+      : 'main';
+
+    const missing = addresses.filter(addr => {
+      const lat = Number(addr?.lat);
+      const lng = Number(addr?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return false;
+      const attemptKey = `${lat.toFixed(4)},${lng.toFixed(4)}|${scopeSig}`;
+      if (attemptedRoadRouteKeys.has(attemptKey)) return false;
+      if (scopeSig === 'main' && typeof getCachedRoadRoute === 'function') {
+        const cached = getCachedRoadRoute(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, lat, lng);
+        if (cached) {
+          attemptedRoadRouteKeys.add(attemptKey);
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (missing.length === 0 || activeRoadWarmPromise) return;
+
+    missing.forEach(addr => {
+      const attemptKey = `${Number(addr.lat).toFixed(4)},${Number(addr.lng).toFixed(4)}|${scopeSig}`;
+      attemptedRoadRouteKeys.add(attemptKey);
+    });
+
+    activeRoadWarmPromise = (async () => {
+      let didResolveAny = false;
+      try {
+        await Promise.all(missing.map(async (addr) => {
+          const lat = Number(addr.lat);
+          const lng = Number(addr.lng);
+          try {
+            const route = typeof dataService.calculateRoadRoute === 'function'
+              ? await dataService.calculateRoadRoute(lat, lng)
+              : null;
+            if (Array.isArray(cartItems) && cartItems.length > 0 && typeof dataService.resolveDeliveryAvailabilityAsync === 'function') {
+              await dataService.resolveDeliveryAvailabilityAsync(lat, lng, cartItems);
+              didResolveAny = true;
+            }
+            if (route && route.source === 'osrm_live_road') {
+              didResolveAny = true;
+              if (addr.id && typeof dataService.updateAddressRoadDistance === 'function') {
+                dataService.updateAddressRoadDistance(addr.id, route.distanceKm);
+              }
+            }
+          } catch {}
+        }));
+      } finally {
+        activeRoadWarmPromise = null;
+      }
+      if (didResolveAny) {
+        if (typeof renderProfileAddresses === 'function') renderProfileAddresses();
+        if (typeof renderCheckoutAddresses === 'function') renderCheckoutAddresses();
+        if (typeof updateCartUI === 'function') updateCartUI();
+        else if (typeof renderCartAddresses === 'function') renderCartAddresses();
+        if (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open') && typeof refreshCheckoutCodEligibility === 'function') {
+          refreshCheckoutCodEligibility();
+        }
+      }
+    })();
   }
 
   // Render Delivery Address Cards in Cart Drawer (Radio Selection for 2+ addresses)
@@ -12479,6 +12604,8 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         if (originSpan) originSpan.textContent = originLabel;
       }
     }
+
+    warmAddressesRoadRoutes(addresses, cart);
   }
 
   // ==========================================
@@ -12606,7 +12733,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       const safeArea = escapeHtml(addr.area || '');
       const safeCity = addr.city ? ', ' + escapeHtml(addr.city) : '';
       const safePincode = addr.pincode ? ' - ' + escapeHtml(addr.pincode) : '';
-      const dist = Math.round((parseFloat(addr.distanceKm) || 0) * 10) / 10;
+      const liveRoadKm = (addr.lat && addr.lng && typeof dataService?.calculateDistanceToRestaurant === 'function')
+        ? dataService.calculateDistanceToRestaurant(addr.lat, addr.lng)
+        : null;
+      const dist = Math.round(((liveRoadKm !== null && Number.isFinite(liveRoadKm)) ? liveRoadKm : (parseFloat(addr.distanceKm) || 0)) * 10) / 10;
 
       // Clean, concise address formatting (strips repetitive boilerplate like "Doorstep Area", "Ramanagara Taluk", pincodes, etc.)
       const fullAddrText = String(addr.details || addr.fullText || `${addr.flatNo || addr.street || ''}, ${addr.area || ''}${safeCity}${safePincode}`).trim();
@@ -12716,6 +12846,8 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         }
       });
     });
+
+    warmAddressesRoadRoutes(addresses, cart);
   }
 
   // Address Triggers
@@ -12793,7 +12925,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
     const syncDistDisplay = (syncRoadDist < 1.0)
       ? `${Math.round(syncRoadDist * 1000)} m`
-      : `${syncRoadDist.toFixed(1)} km`;
+      : `${(Math.round(syncRoadDist * 10) / 10).toFixed(1)} km`;
 
     const activeSettings = typeof dataService.getSettings === 'function' ? dataService.getSettings() : {};
     const cleanActiveCidForPrep = (
@@ -12839,18 +12971,22 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     if (typeof dataService.calculateRoadRoute === 'function') {
       try {
         const roadRoute = await dataService.calculateRoadRoute(lat, lng);
-        if (roadRoute && roadRoute.distanceMeters) {
+        if (roadRoute && typeof roadRoute.distanceMeters === 'number') {
+          if (roadRoute.source === 'osrm_live_road' && activeAddr.id && typeof dataService.updateAddressRoadDistance === 'function') {
+            dataService.updateAddressRoadDistance(activeAddr.id, roadRoute.distanceKm);
+          }
           // Verify user hasn't logged out or switched address while routing was fetching
           if (!currentUser) return;
-          const currentCheck = (selectedAddressId && addresses.find(a => a.id === selectedAddressId))
-            || addresses.find(a => a.isDefault)
-            || addresses[0];
+          const freshAddresses = getCurrentAddresses();
+          const currentCheck = (selectedAddressId && freshAddresses.find(a => a.id === selectedAddressId))
+            || freshAddresses.find(a => a.isDefault)
+            || freshAddresses[0];
 
           if (currentCheck && Math.abs(Number(currentCheck.lat) - lat) < 0.0001 && Math.abs(Number(currentCheck.lng) - lng) < 0.0001) {
             const meters = Math.round(roadRoute.distanceMeters);
             const liveDistDisplay = (meters < 1000)
               ? `${Math.round(meters / 10) * 10} m`
-              : `${(meters / 1000).toFixed(1)} km`;
+              : `${(Math.round((meters / 1000) * 10) / 10).toFixed(1)} km`;
 
             // Calculate total delivery ETA: Kitchen Preparing Time (configured in Hours) + bike transit minutes from road route
             const liveSettings = typeof dataService.getSettings === 'function' ? dataService.getSettings() : activeSettings;

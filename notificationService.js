@@ -1479,6 +1479,13 @@ export function speakOrderSpeechText(text, { onStart = null, onEnd = null, onErr
     if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.speakText === 'function') {
       if (typeof onStart === 'function') onStart();
       window.AndroidNative.speakText(clean);
+      // Native WebView TTS has no JS completion callback; reset speech UI state cleanly after estimated readout
+      const wordCount = clean.split(/\s+/).filter(Boolean).length;
+      const estimatedMs = Math.max(2500, Math.min(18000, wordCount * 480 + 1200));
+      pendingSpeakTimer = setTimeout(() => {
+        pendingSpeakTimer = null;
+        if (typeof onEnd === 'function') onEnd();
+      }, estimatedMs);
       return true;
     }
   } catch {}

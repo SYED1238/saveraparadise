@@ -13,6 +13,8 @@ import {
   applyCornerPrepTimesMap,
   applyCornerDistanceConfigsMap,
   resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync,
+  getCachedRoadRoute,
   computeBagPrepTimeRange
 } from './_corners.js';
 import { checkCustomerCodBlockedRest } from './_codBlock.js';
@@ -590,12 +592,21 @@ export async function onRequest(context) {
       }
 
       customerCoords = { lat: rawLat, lng: rawLng };
-      const preDistEval = resolveOrderDistanceAndRules({
-        items: verifiedItems,
-        cornersMap,
-        storeSettings,
-        customerCoords
-      });
+      const useLiveRouting = Boolean(!isTestEnv || body?.__testLiveRoadRouting === true);
+      const preDistEval = useLiveRouting
+        ? await resolveOrderDistanceAndRulesAsync({
+            items: verifiedItems,
+            cornersMap,
+            storeSettings,
+            customerCoords,
+            forceNetwork: Boolean(body?.__testLiveRoadRouting === true)
+          })
+        : resolveOrderDistanceAndRules({
+            items: verifiedItems,
+            cornersMap,
+            storeSettings,
+            customerCoords
+          });
 
       if (preDistEval.orderScope === 'outside_only') {
         roadDist = preDistEval.distanceKm;
@@ -607,7 +618,7 @@ export async function onRequest(context) {
         }
       } else {
         const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || storeSettings?.deliveryRadius || 7);
-        roadDist = computeRoadDistanceKm(12.7208891, 77.2805103, rawLat, rawLng);
+        roadDist = preDistEval.distanceKm ?? computeRoadDistanceKm(12.7208891, 77.2805103, rawLat, rawLng);
         if (roadDist > maxRadiusKm) {
           return jsonResponse({
             error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
@@ -682,9 +693,14 @@ export async function onRequest(context) {
     const prepMinMins = bagPrep.minMins;
     const prepMaxMins = bagPrep.maxMins;
     const etaRoadDist = distEval.distanceKm ?? roadDist;
-    const estRideMin = (etaRoadDist !== null && Number.isFinite(etaRoadDist))
-      ? (etaRoadDist <= 1.2 ? 4 : Math.max(3, Math.round(etaRoadDist * 2.8)))
-      : 5;
+    const cachedRouteForEta = (distEval.orderScope !== 'outside_only' && customerCoords && (!isTestEnv || body?.__testLiveRoadRouting === true))
+      ? getCachedRoadRoute(12.7208891, 77.2805103, customerCoords.lat, customerCoords.lng)
+      : null;
+    const estRideMin = (cachedRouteForEta && Number.isFinite(Number(cachedRouteForEta.durationMins)) && Number(cachedRouteForEta.durationMins) > 0)
+      ? Math.max(3, Math.round(Number(cachedRouteForEta.durationMins)))
+      : ((etaRoadDist !== null && Number.isFinite(etaRoadDist))
+          ? (etaRoadDist <= 1.2 ? 4 : Math.max(3, Math.round(etaRoadDist * 2.8)))
+          : 5);
     const estRideMax = (etaRoadDist !== null && Number.isFinite(etaRoadDist)) ? estRideMin : 8;
     const etaTotalMin = prepMinMins + estRideMin;
     const etaTotalMax = Math.max(etaTotalMin, prepMaxMins + estRideMax);

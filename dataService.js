@@ -22,6 +22,10 @@ import {
   computeExtendedDistanceSurcharge,
   normalizeKitchenDistanceRules,
   resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync,
+  fetchLiveRoadRoute,
+  getCachedRoadRoute,
+  clearRoadRouteCache,
   applyCornerDistanceConfigsMap
 } from './api/_corners.js';
 
@@ -34,7 +38,11 @@ export {
   computeBagPrepTimeRange,
   computeExtendedDistanceSurcharge,
   normalizeKitchenDistanceRules,
-  resolveOrderDistanceAndRules
+  resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync,
+  fetchLiveRoadRoute,
+  getCachedRoadRoute,
+  clearRoadRouteCache
 };
 
 const STORAGE_KEYS = {
@@ -83,6 +91,48 @@ export const STATUS_TO_LABEL_MAP = {
   'undelivered': 'Undelivered (Returned)',
   'cancelled': 'Cancelled'
 };
+
+function resolveCancelRejectionFallback(errMsg = '', prevStatus = null) {
+  const msg = String(errMsg || '').toLowerCase();
+  let status = null;
+  if (/\bundelivered\b/.test(msg)) {
+    status = 'undelivered';
+  } else if (/\bdelivered\b/.test(msg)) {
+    status = 'delivered';
+  } else if (/on_the_way|out for delivery|dispatched/.test(msg)) {
+    status = 'on_the_way';
+  } else if (/ready_for_pickup|ready for pickup|ready to dispatch/.test(msg)) {
+    status = 'ready_for_pickup';
+  } else if (/\bcooking\b/.test(msg)) {
+    status = 'cooking';
+  } else if (prevStatus && ['cooking', 'ready_for_pickup', 'on_the_way', 'delivered', 'undelivered'].includes(prevStatus)) {
+    status = prevStatus;
+  } else {
+    status = 'cooking';
+  }
+  return {
+    status,
+    statusLabel: status === 'cooking' ? 'Cooking in Kitchen' : (STATUS_TO_LABEL_MAP[status] || 'Cooking in Kitchen'),
+    stepIndex: STATUS_TO_STEP_INDEX[status] !== undefined ? STATUS_TO_STEP_INDEX[status] : 1
+  };
+}
+
+function extractCornerOrderFields(remote = {}, local = null) {
+  return {
+    orderScope: remote.order_scope || remote.orderScope || remote.address_details?.orderScope || local?.orderScope || 'main_only',
+    cornerStatuses: remote.corner_statuses || remote.cornerStatuses || remote.address_details?.cornerStatuses || local?.cornerStatuses || null,
+    pickupLocationType: remote.pickup_location_type || remote.pickupLocationType || remote.address_details?.pickupLocationType || local?.pickupLocationType || 'savera_main',
+    pickupCornerId: remote.pickup_corner_id || remote.pickupCornerId || remote.address_details?.pickupCornerId || local?.pickupCornerId || null,
+    settledCorners: remote.settled_corners || remote.settledCorners || local?.settledCorners || {},
+    cornerAccounting: remote.address_details?.cornerAccounting || remote.cornerAccounting || local?.cornerAccounting || null,
+    cornerSubtotal: remote.corner_subtotal !== undefined ? Number(remote.corner_subtotal) : (local?.cornerSubtotal ?? null),
+    cornerDeduction: remote.corner_deduction !== undefined ? Number(remote.corner_deduction) : (local?.cornerDeduction ?? 0),
+    cornerPromoDiscount: remote.corner_promo_discount !== undefined ? Number(remote.corner_promo_discount) : (local?.cornerPromoDiscount ?? 0),
+    cornerDealDiscount: remote.corner_deal_discount !== undefined ? Number(remote.corner_deal_discount) : (local?.cornerDealDiscount ?? 0),
+    cornerBearerMode: remote.corner_bearer_mode || local?.cornerBearerMode || null,
+    cornerNetShare: remote.corner_net_share !== undefined ? Number(remote.corner_net_share) : (local?.cornerNetShare ?? null)
+  };
+}
 
 export const DEFAULT_PAYOUT_CONFIG = {
   activeMethod: 'tiered_standard', // 'tiered_standard' | 'tiered_milestone' | 'flat_linear'
@@ -3849,18 +3899,7 @@ class QuickBiteDataService {
               alarmStoppedAt: local?.alarmStoppedAt || null,
               distanceKm: Number(remote.distance_km || remote.address_details?.distanceKm || local?.distanceKm || local?.addressDetails?.distanceKm || 0) || undefined,
               distance_km: Number(remote.distance_km || remote.address_details?.distanceKm || local?.distanceKm || local?.addressDetails?.distanceKm || 0) || undefined,
-              orderScope: remote.order_scope || remote.orderScope || remote.address_details?.orderScope || local?.orderScope || 'main_only',
-              cornerStatuses: remote.corner_statuses || remote.cornerStatuses || remote.address_details?.cornerStatuses || local?.cornerStatuses || null,
-              pickupLocationType: remote.pickup_location_type || remote.pickupLocationType || remote.address_details?.pickupLocationType || local?.pickupLocationType || 'savera_main',
-              pickupCornerId: remote.pickup_corner_id || remote.pickupCornerId || remote.address_details?.pickupCornerId || local?.pickupCornerId || null,
-              settledCorners: remote.settled_corners || remote.settledCorners || local?.settledCorners || {},
-              cornerAccounting: remote.address_details?.cornerAccounting || remote.cornerAccounting || local?.cornerAccounting || null,
-              cornerSubtotal: remote.corner_subtotal !== undefined ? Number(remote.corner_subtotal) : (local?.cornerSubtotal ?? null),
-              cornerDeduction: remote.corner_deduction !== undefined ? Number(remote.corner_deduction) : (local?.cornerDeduction ?? 0),
-              cornerPromoDiscount: remote.corner_promo_discount !== undefined ? Number(remote.corner_promo_discount) : (local?.cornerPromoDiscount ?? 0),
-              cornerDealDiscount: remote.corner_deal_discount !== undefined ? Number(remote.corner_deal_discount) : (local?.cornerDealDiscount ?? 0),
-              cornerBearerMode: remote.corner_bearer_mode || local?.cornerBearerMode || null,
-              cornerNetShare: remote.corner_net_share !== undefined ? Number(remote.corner_net_share) : (local?.cornerNetShare ?? null),
+              ...extractCornerOrderFields(remote, local),
               customerFirstName: remote.customer_first_name || local?.customerFirstName || null,
               riderPayoutAmount: local?.riderPayoutAmount || null,
               riderPayoutFormula: local?.riderPayoutFormula || null
@@ -4699,7 +4738,8 @@ class QuickBiteDataService {
         cancellationReason: remote.cancellation_reason !== undefined ? remote.cancellation_reason : (local?.cancellationReason || null),
         trackingToken: remote.tracking_token || local?.trackingToken || null,
         alarmAcknowledged: local?.alarmAcknowledged || false,
-        alarmStoppedAt: local?.alarmStoppedAt || null
+        alarmStoppedAt: local?.alarmStoppedAt || null,
+        ...extractCornerOrderFields(remote, local)
       };
 
       if (localIdx !== -1) {
@@ -4713,7 +4753,10 @@ class QuickBiteDataService {
                         local.riderWaitingAtDoorstep !== mergedOrder.riderWaitingAtDoorstep ||
                         local.paymentStatus !== mergedOrder.paymentStatus ||
                         local.cfPaymentStatus !== mergedOrder.cfPaymentStatus ||
-                        (local.addressDetails?.refund_status || null) !== (mergedOrder.addressDetails?.refund_status || null);
+                        (local.addressDetails?.refund_status || null) !== (mergedOrder.addressDetails?.refund_status || null) ||
+                        JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
+                        JSON.stringify(local.settledCorners || {}) !== JSON.stringify(mergedOrder.settledCorners || {}) ||
+                        local.orderScope !== mergedOrder.orderScope;
         orders[localIdx] = mergedOrder;
         this.ordersCache = orders;
         try { localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders)); } catch {}
@@ -4886,12 +4929,15 @@ class QuickBiteDataService {
                     console.log(`[DataService] Successfully synced offline cancellation for order ${orderData.id}`);
                   } else {
                     const errStr = String(cancelRes?.error || '').toLowerCase();
-                    if (errStr.includes('cooking') || errStr.includes('preparation') || errStr.includes('cannot cancel')) {
-                      console.warn(`[DataService] Offline cancellation rejected for ${orderData.id} because cooking started:`, cancelRes?.error);
+                    if (/cooking|preparation|cannot cancel|ready_for_pickup|on_the_way|delivered|undelivered/.test(errStr)) {
+                      const resolvedState = resolveCancelRejectionFallback(errStr);
+                      console.warn(`[DataService] Offline cancellation rejected for ${orderData.id} (status: ${resolvedState.status}):`, cancelRes?.error);
                       delete orderData.pendingStatusSync;
-                      orderData.status = 'cooking';
-                      orderData.statusLabel = 'Cooking in Kitchen';
-                      orderData.stepIndex = 1;
+                      orderData.status = resolvedState.status;
+                      orderData.statusLabel = resolvedState.statusLabel;
+                      orderData.stepIndex = resolvedState.stepIndex;
+                      delete orderData.cancellationReason;
+                      delete orderData.cancelledAt;
                       anySynced = true;
                     } else if (errStr.includes('forbidden') || errStr.includes('token')) {
                       console.warn(`[DataService] Offline cancellation rejected for ${orderData.id} due to invalid token:`, cancelRes?.error);
@@ -4901,15 +4947,18 @@ class QuickBiteDataService {
                   }
                 } catch (actionErr) {
                   const errMsg = String(actionErr?.message || '').toLowerCase();
-                  if (errMsg.includes('fetch failed') || errMsg.includes('networkerror') || errMsg.includes('network') || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+                  if (errMsg.includes('fetch failed') || errMsg.includes('networkerror') || errMsg.includes('network') || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
                     console.warn(`[DataService] Network unavailable while retrying cancellation for ${orderData.id}. Retaining pendingStatusSync.`);
                     break;
-                  } else if (errMsg.includes('cooking') || errMsg.includes('preparation') || errMsg.includes('cannot cancel')) {
-                    console.warn(`[DataService] Offline cancellation rejected for ${orderData.id} because cooking started:`, actionErr?.message);
+                  } else if (/cooking|preparation|cannot cancel|ready_for_pickup|on_the_way|delivered|undelivered/.test(errMsg)) {
+                    const resolvedState = resolveCancelRejectionFallback(errMsg);
+                    console.warn(`[DataService] Offline cancellation rejected for ${orderData.id} (status: ${resolvedState.status}):`, actionErr?.message);
                     delete orderData.pendingStatusSync;
-                    orderData.status = 'cooking';
-                    orderData.statusLabel = 'Cooking in Kitchen';
-                    orderData.stepIndex = 1;
+                    orderData.status = resolvedState.status;
+                    orderData.statusLabel = resolvedState.statusLabel;
+                    orderData.stepIndex = resolvedState.stepIndex;
+                    delete orderData.cancellationReason;
+                    delete orderData.cancelledAt;
                     anySynced = true;
                   } else if (errMsg.includes('forbidden') || errMsg.includes('token')) {
                     delete orderData.pendingStatusSync;
@@ -8196,7 +8245,7 @@ class QuickBiteDataService {
       throw new Error(res?.error || 'Server rejected cancellation');
     } catch (err) {
       const errMsg = String(err?.message || '').toLowerCase();
-      const isNetwork = errMsg.includes('fetch') || errMsg.includes('network') || (typeof navigator !== 'undefined' && !navigator.onLine);
+      const isNetwork = errMsg.includes('fetch') || errMsg.includes('network') || (typeof navigator !== 'undefined' && navigator.onLine === false);
       if (isNetwork) {
         targetOrder.pendingStatusSync = true;
         this.saveOrders(list);
@@ -8205,13 +8254,15 @@ class QuickBiteDataService {
 
       delete targetOrder.pendingStatusSync;
       delete targetOrder._optimisticTimestamp;
-      if (errMsg.includes('cooking') || errMsg.includes('preparation') || errMsg.includes('cannot cancel')) {
-        targetOrder.status = 'cooking';
-        targetOrder.statusLabel = 'Cooking in Kitchen';
-        targetOrder.stepIndex = 1;
+      if (/cooking|preparation|cannot cancel|ready_for_pickup|on_the_way|delivered|undelivered/.test(errMsg)) {
+        const resolvedState = resolveCancelRejectionFallback(errMsg, prevStatus);
+        targetOrder.status = resolvedState.status;
+        targetOrder.statusLabel = resolvedState.statusLabel;
+        targetOrder.stepIndex = resolvedState.stepIndex;
         targetOrder.cancellationReason = prevCancellationReason;
         targetOrder.cancelledBy = prevCancelledBy;
-        this.saveOrders(list, { action: 'order_status_updated', orderId: targetOrder.id, status: 'cooking' });
+        this.saveOrders(list, { action: 'order_status_updated', orderId: targetOrder.id, status: resolvedState.status });
+        this.syncOrdersFromSupabase(true).catch(() => {});
         return { success: false, error: 'cooking_started', message: err.message };
       }
 
@@ -8386,18 +8437,23 @@ class QuickBiteDataService {
           throw new Error(res?.error || 'Server rejected cancellation');
         } catch (gatewayErr) {
           const errMsg = String(gatewayErr?.message || '').toLowerCase();
-          const isNetwork = errMsg.includes('fetch') || errMsg.includes('network') || (typeof navigator !== 'undefined' && !navigator.onLine);
+          const isNetwork = errMsg.includes('fetch') || errMsg.includes('network') || (typeof navigator !== 'undefined' && navigator.onLine === false);
           if (isNetwork) {
             // Keep pendingStatusSync = true for background retry on reconnect
             order.pendingStatusSync = true;
             this.saveOrders(list);
-          } else if (errMsg.includes('cooking') || errMsg.includes('preparation') || errMsg.includes('cannot cancel')) {
-            // Server rejected because cooking started concurrently
+          } else if (/cooking|preparation|cannot cancel|ready_for_pickup|on_the_way|delivered|undelivered/.test(errMsg)) {
+            // Server rejected because preparation, dispatch, or delivery already progressed concurrently
+            const resolvedState = resolveCancelRejectionFallback(errMsg, prevStatus);
             delete order.pendingStatusSync;
-            order.status = 'cooking';
-            order.statusLabel = 'Cooking in Kitchen';
-            order.stepIndex = 1;
+            delete order._optimisticTimestamp;
+            order.status = resolvedState.status;
+            order.statusLabel = resolvedState.statusLabel;
+            order.stepIndex = resolvedState.stepIndex;
+            delete order.cancellationReason;
+            delete order.cancelledAt;
             this.saveOrders(list);
+            this.syncOrdersFromSupabase(true).catch(() => {});
             throw gatewayErr;
           } else {
             // Other server rejection (e.g. 401/403/400): roll back state!
@@ -8594,7 +8650,7 @@ class QuickBiteDataService {
           const cleanId = String(targetId).replace(/^#/, '');
           const trackingToken = order.trackingToken || tokens[targetId] || tokens[cleanId] || tokens[`#${cleanId}`];
 
-          await this._orderAction('update_status', {
+          const res = await this._orderAction('update_status', {
             orderId: targetId,
             status: order.status,
             stepIndex: order.stepIndex,
@@ -8604,11 +8660,59 @@ class QuickBiteDataService {
             cancellationReason: order.cancellationReason || order.undeliveredReason,
             paymentStatus: order.paymentStatus,
             cashCollected: extraData?.cashCollected ?? order.cashCollected,
-              isPaidOnline: order.isPaidOnline,
-              doorstepUpi: order.doorstepUpi,
-              safeDrop: extraData?.safeDrop ?? order.safeDrop,
-              safeDropNote: extraData?.safeDropNote ?? order.safeDropNote
+            isPaidOnline: order.isPaidOnline,
+            doorstepUpi: order.doorstepUpi,
+            safeDrop: extraData?.safeDrop ?? order.safeDrop,
+            safeDropNote: extraData?.safeDropNote ?? order.safeDropNote
+          });
+
+          const serverOrder = res && res.order && typeof res.order === 'object' ? res.order : null;
+          if (serverOrder) {
+            delete order.pendingStatusSync;
+            const serverStatus = serverOrder.status;
+            const serverCornerStatuses = serverOrder.corner_statuses || serverOrder.cornerStatuses || serverOrder.address_details?.cornerStatuses;
+            if (serverCornerStatuses) {
+              order.cornerStatuses = serverCornerStatuses;
+            }
+            if (serverOrder.address_details && typeof serverOrder.address_details === 'object') {
+              order.addressDetails = serverOrder.address_details;
+              order.address_details = serverOrder.address_details;
+            }
+            if (serverStatus && serverStatus !== order.status) {
+              // Mixed-corner lobby reconciliation: server keeps overall status (e.g. 'cooking') while main kitchen is ready
+              delete order._optimisticTimestamp;
+              order.status = serverStatus;
+              order.stepIndex = typeof serverOrder.step_index === 'number'
+                ? serverOrder.step_index
+                : (STATUS_TO_STEP_INDEX[serverStatus] !== undefined ? STATUS_TO_STEP_INDEX[serverStatus] : order.stepIndex);
+              if (serverOrder.status_label || serverOrder.statusLabel) {
+                order.statusLabel = serverOrder.status_label || serverOrder.statusLabel;
+              }
+              if (serverOrder.eta) {
+                order.eta = serverOrder.eta;
+              }
+            } else {
+              if (serverOrder.status_label || serverOrder.statusLabel) {
+                order.statusLabel = serverOrder.status_label || serverOrder.statusLabel;
+              }
+              if (serverOrder.eta) {
+                order.eta = serverOrder.eta;
+              }
+            }
+            this.saveOrders(list, {
+              action: 'status_updated',
+              orderId: order.id,
+              order,
+              prevStatus,
+              source: 'server_reconcile',
+              timestamp: Date.now()
             });
+          } else if (res && (res.success || res.idempotent)) {
+            delete order.pendingStatusSync;
+            this.saveOrders(list);
+          }
+
+          return serverOrder || order;
         } catch (actionErr) {
           console.warn('[DataService] updateOrderStatus server sync error:', actionErr?.message || actionErr);
           const httpStatus = Number(actionErr?.status || actionErr?.data?.status);
@@ -9105,23 +9209,15 @@ class QuickBiteDataService {
     const numLng = Number(userLng);
     if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) return null;
 
-    // 1. Check if real OSRM street route distance was already measured and cached
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        const cacheKey = `sb_road_route_${numLat.toFixed(4)}_${numLng.toFixed(4)}`;
-        const cached = sessionStorage.getItem(cacheKey);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && typeof parsed.distanceMeters === 'number' && parsed.distanceMeters > 0) {
-            return Math.round((parsed.distanceMeters / 1000) * 100) / 100;
-          }
-        }
-      }
-    } catch {}
+    const cached = getCachedRoadRoute(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, numLat, numLng);
+    if (cached && typeof cached.distanceMeters === 'number') {
+      return cached.distanceMeters > 0 ? Math.round((cached.distanceMeters / 1000) * 100) / 100 : 0;
+    }
 
     const straight = this.calculateStraightDistance(userLat, userLng);
     if (straight === null) return null;
-    // Calibrated urban street routing factor for Ramanagara grid: 1.55x with 2-decimal precision (prevents truncating 850m to 700m)
+    if (straight < 0.02) return 0;
+    // Calibrated urban street routing fallback when live OSRM route is not yet cached
     return Math.round(straight * 1.55 * 100) / 100;
   }
 
@@ -9130,83 +9226,58 @@ class QuickBiteDataService {
     return this.calculateRoadDistanceSync(userLat, userLng);
   }
 
-  // Asynchronous real-time road routing via Open Source Routing Machine (OSRM)
-  // Calculates exact street path (e.g. Railway Station Road), turn distance in meters, and bike travel duration
-  async calculateRoadRoute(userLat, userLng) {
+  // Asynchronous real-time road routing via OSRM (matching Google Maps driving distance & ETA)
+  async calculateRoadRoute(userLat, userLng, options = {}) {
+    return fetchLiveRoadRoute(
+      RESTAURANT_COORDINATES.lat,
+      RESTAURANT_COORDINATES.lng,
+      userLat,
+      userLng,
+      options
+    );
+  }
+
+  async resolveRoadRouteForPair(originLat, originLng, destLat, destLng, options = {}) {
+    return fetchLiveRoadRoute(originLat, originLng, destLat, destLng, options);
+  }
+
+  async resolveDeliveryAvailabilityAsync(userLat, userLng, items = null, options = {}) {
     const numLat = Number(userLat);
     const numLng = Number(userLng);
     if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) {
-      return null;
+      return this.checkDeliveryAvailability(userLat, userLng, items);
     }
 
-    const cacheKey = `sb_road_route_${numLat.toFixed(4)}_${numLng.toFixed(4)}`;
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        const cached = sessionStorage.getItem(cacheKey);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && typeof parsed.distanceMeters === 'number') {
-            return parsed;
-          }
-        }
-      }
-    } catch {}
+    const settings = this.getSettings();
+    const cornersMap = typeof this.getCornersMap === 'function' ? this.getCornersMap() : new Map();
+    const dishes = typeof this.getDishes === 'function' ? this.getDishes() : [];
+    const enrichedItems = Array.isArray(items) && items.length > 0
+      ? items.map(it => {
+          if (!it || typeof it !== 'object') return it;
+          const dish = dishes.find(d => d && (d.id === it.id || d.name === it.name));
+          const rawCid = it.cornerId ?? it.corner_id ?? dish?.cornerId ?? dish?.corner_id ?? null;
+          const cleanCid = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
+          const corner = cleanCid ? cornersMap.get(cleanCid) : null;
+          const cType = it.cornerType ?? it.corner_type ?? (corner ? corner.cornerType : (cleanCid ? 'outside' : null));
+          return {
+            ...it,
+            ...(cleanCid ? { cornerId: cleanCid } : {}),
+            ...(cType ? { cornerType: cType } : {})
+          };
+        })
+      : [];
 
-    const straightKm = this.calculateStraightDistance(numLat, numLng) || 0.55;
-    const syncRoadKm = Math.round(straightKm * 1.55 * 100) / 100;
-    const syncMeters = Math.round(syncRoadKm * 1000);
-    const syncDurationMins = Math.max(3, Math.round(syncRoadKm * 3.5));
+    await resolveOrderDistanceAndRulesAsync({
+      items: enrichedItems,
+      cornersMap,
+      storeSettings: settings,
+      customerCoords: { lat: numLat, lng: numLng },
+      anchorCoords: RESTAURANT_COORDINATES,
+      forceNetwork: options.forceNetwork,
+      timeoutMs: options.timeoutMs
+    });
 
-    const fallbackResult = {
-      distanceKm: syncRoadKm,
-      distanceMeters: syncMeters,
-      durationMins: syncDurationMins,
-      distanceDisplay: syncMeters < 1000 ? `${syncMeters} m` : `${syncRoadKm} km`,
-      source: 'calibrated_road'
-    };
-
-    try {
-      if (typeof fetch !== 'undefined') {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2500);
-        const rest = RESTAURANT_COORDINATES;
-        const url = `https://router.project-osrm.org/route/v1/driving/${rest.lng},${rest.lat};${numLng},${numLat}?overview=false`;
-
-        const response = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeoutId);
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data && data.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0) {
-            const route = data.routes[0];
-            const roadMeters = Math.round(route.distance);
-            const roadKm = Math.round((roadMeters / 1000) * 100) / 100;
-            // Realistic two-wheeler duration including road turns / intersections
-            const durationMins = Math.max(3, Math.round(route.duration / 60) + 1);
-
-            const result = {
-              distanceKm: roadKm,
-              distanceMeters: roadMeters,
-              durationMins: durationMins,
-              distanceDisplay: roadMeters < 1000 ? `${roadMeters} m` : `${roadKm} km`,
-              source: 'osrm_live_road'
-            };
-
-            try {
-              if (typeof sessionStorage !== 'undefined') {
-                sessionStorage.setItem(cacheKey, JSON.stringify(result));
-              }
-            } catch {}
-
-            return result;
-          }
-        }
-      }
-    } catch (e) {
-      // Fallback returned safely
-    }
-
-    return fallbackResult;
+    return this.checkDeliveryAvailability(numLat, numLng, items);
   }
 
   // Check if a customer location is within current admin-adjusted KM radius (fails closed on unpinned/invalid coordinates)
@@ -9737,6 +9808,32 @@ class QuickBiteDataService {
     this.notifyChange('addresses', { action: 'saved', address: newAddress });
 
     return newAddress;
+  }
+
+  updateAddressRoadDistance(addressId, distanceKm) {
+    if (!addressId) return false;
+    const cleanKm = Number(distanceKm);
+    if (!Number.isFinite(cleanKm) || cleanKm < 0) return false;
+    const roundedKm = Math.round(cleanKm * 100) / 100;
+    const list = this.getAllAddressesRaw();
+    const idx = list.findIndex(a => a && a.id === addressId);
+    if (idx < 0) return false;
+
+    const existing = list[idx];
+    const prevKm = Number(existing.distanceKm);
+    if (Number.isFinite(prevKm) && Math.abs(prevKm - roundedKm) < 0.05) {
+      return false;
+    }
+
+    const updatedAddr = { ...existing, distanceKm: roundedKm };
+    list[idx] = updatedAddr;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEYS.ADDRESSES, JSON.stringify(list));
+      }
+    } catch {}
+    this.syncSingleAddressToSupabase(updatedAddr);
+    return true;
   }
 
   deleteUserAddress(addressId, userId = null, userEmail = null) {

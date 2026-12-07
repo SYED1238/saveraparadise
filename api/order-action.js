@@ -16,7 +16,8 @@ import {
   applyCornerLobbyTransition,
   normalizeCornerRecord,
   applyCornerDistanceConfigsMap,
-  resolveOrderDistanceAndRules
+  resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync
 } from './_corners.js';
 import {
   checkCustomerCodBlocked,
@@ -572,7 +573,7 @@ async function getCodCornersMap(sb, now = Date.now(), isTestMode = false, storeS
   return map;
 }
 
-function evaluateCodDistanceBlock({ items = [], lat = null, lng = null, cornersMap = new Map(), storeSettings = {} } = {}) {
+async function evaluateCodDistanceBlock({ items = [], lat = null, lng = null, cornersMap = new Map(), storeSettings = {}, useLiveRouting = false, forceNetwork = false } = {}) {
   const numLat = (lat === null || lat === undefined || lat === '') ? NaN : Number(lat);
   const numLng = (lng === null || lng === undefined || lng === '') ? NaN : Number(lng);
   if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) {
@@ -585,12 +586,20 @@ function evaluateCodDistanceBlock({ items = [], lat = null, lng = null, cornersM
       codDistanceReason: null
     };
   }
-  const distEval = resolveOrderDistanceAndRules({
-    items: Array.isArray(items) ? items : [],
-    cornersMap: cornersMap instanceof Map ? cornersMap : new Map(),
-    storeSettings: storeSettings || {},
-    customerCoords: { lat: numLat, lng: numLng }
-  });
+  const distEval = useLiveRouting
+    ? await resolveOrderDistanceAndRulesAsync({
+        items: Array.isArray(items) ? items : [],
+        cornersMap: cornersMap instanceof Map ? cornersMap : new Map(),
+        storeSettings: storeSettings || {},
+        customerCoords: { lat: numLat, lng: numLng },
+        forceNetwork: Boolean(forceNetwork)
+      })
+    : resolveOrderDistanceAndRules({
+        items: Array.isArray(items) ? items : [],
+        cornersMap: cornersMap instanceof Map ? cornersMap : new Map(),
+        storeSettings: storeSettings || {},
+        customerCoords: { lat: numLat, lng: numLng }
+      });
   const codDisabledByDistance = Boolean(distEval.codDisabledByDistance);
   const codMaxDistanceKm = distEval.codDistanceLimitEnabled ? distEval.codMaxDistanceKm : null;
   const codDistanceKm = distEval.distanceKm ?? null;
@@ -825,12 +834,14 @@ export default async function handler(req, res) {
       });
       const codDisabledGlobal = Boolean(body?.storeSettings?.codEnabled === false || globalThis.__TEST_COD_ENABLED__ === false);
       const testCornersMap = await getCodCornersMap(null, Date.now(), true, body?.storeSettings || {}, body?.simulateCorners);
-      const distCheck = evaluateCodDistanceBlock({
+      const distCheck = await evaluateCodDistanceBlock({
         items: Array.isArray(body?.items) ? body.items : [],
         lat: body?.lat ?? body?.customerLat,
         lng: body?.lng ?? body?.customerLng,
         cornersMap: testCornersMap,
-        storeSettings: body?.storeSettings || {}
+        storeSettings: body?.storeSettings || {},
+        useLiveRouting: Boolean(body?.__testLiveRoadRouting === true),
+        forceNetwork: Boolean(body?.__testLiveRoadRouting === true)
       });
       res.setHeader('Cache-Control', 'private, no-store');
       return res.status(200).json({
@@ -976,12 +987,14 @@ export default async function handler(req, res) {
         const testLat = orderData.lat ?? orderData.address_details?.lat ?? orderData.addressDetails?.lat;
         const testLng = orderData.lng ?? orderData.address_details?.lng ?? orderData.addressDetails?.lng;
         const testCornersMap = await getCodCornersMap(null, Date.now(), true, body?.storeSettings || {}, body?.simulateCorners);
-        const testDistCheck = evaluateCodDistanceBlock({
+        const testDistCheck = await evaluateCodDistanceBlock({
           items: testItemsForCod,
           lat: testLat,
           lng: testLng,
           cornersMap: testCornersMap,
-          storeSettings: body?.storeSettings || {}
+          storeSettings: body?.storeSettings || {},
+          useLiveRouting: Boolean(body?.__testLiveRoadRouting === true),
+          forceNetwork: Boolean(body?.__testLiveRoadRouting === true)
         });
         if (decoded?.codDisabledByDistance === true || testDistCheck.codDisabledByDistance === true) {
           const distMsg = testDistCheck.codDistanceReason || decoded?.codDistanceReason || 'Cash on Delivery is not available at this delivery distance. Please pay online via UPI/Cards to place your order.';
@@ -2743,12 +2756,14 @@ export default async function handler(req, res) {
         const cornersMap = (hasCornersInItems && reqLat !== undefined && reqLng !== undefined)
           ? await getCodCornersMap(sb, Date.now(), isTestEnv, storeSettings, body?.simulateCorners)
           : new Map();
-        const distCheck = evaluateCodDistanceBlock({
+        const distCheck = await evaluateCodDistanceBlock({
           items: reqItems,
           lat: reqLat,
           lng: reqLng,
           cornersMap,
-          storeSettings: storeSettings || {}
+          storeSettings: storeSettings || {},
+          useLiveRouting: Boolean(!isTestEnv || body?.__testLiveRoadRouting === true),
+          forceNetwork: Boolean(body?.__testLiveRoadRouting === true)
         });
         const codDisabledGlobal = Boolean(storeSettings && storeSettings.codEnabled === false);
         res.setHeader('Cache-Control', 'private, no-store');
@@ -3921,12 +3936,14 @@ export default async function handler(req, res) {
           const codCornersMap = (needsCornerLookup && orderLat !== undefined && orderLng !== undefined)
             ? await getCodCornersMap(sb, Date.now(), isTestEnv, storeSettings, body?.simulateCorners)
             : new Map();
-          const liveDistCheck = evaluateCodDistanceBlock({
+          const liveDistCheck = await evaluateCodDistanceBlock({
             items: enforcedItems,
             lat: orderLat,
             lng: orderLng,
             cornersMap: codCornersMap,
-            storeSettings: storeSettings || {}
+            storeSettings: storeSettings || {},
+            useLiveRouting: Boolean(!isTestEnv || body?.__testLiveRoadRouting === true),
+            forceNetwork: Boolean(body?.__testLiveRoadRouting === true)
           });
           if (decoded.codDisabledByDistance === true || liveDistCheck.codDisabledByDistance === true) {
             const distMsg = liveDistCheck.codDistanceReason || decoded?.codDistanceReason || 'Cash on Delivery is not available at this delivery distance. Please pay online via UPI/Cards to place your order.';

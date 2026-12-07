@@ -65,6 +65,17 @@ BEGIN
   END IF;
 END $$;
 
+-- 1.3 Lock search_path on Order Immutability Triggers (Resolves Advisor Warning)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid WHERE n.nspname = 'public' AND p.proname = 'prevent_order_deletion') THEN
+    ALTER FUNCTION public.prevent_order_deletion() SET search_path = public, pg_temp;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid WHERE n.nspname = 'public' AND p.proname = 'prevent_order_status_reversal') THEN
+    ALTER FUNCTION public.prevent_order_status_reversal() SET search_path = public, pg_temp;
+  END IF;
+END $$;
+
 
 -- ------------------------------------------------------------------------------
 -- 2. LOCK DOWN RIDERS TABLE (public.riders)

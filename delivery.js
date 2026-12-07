@@ -5862,6 +5862,22 @@ const initDeliveryApp = () => {
     if (previewOrderId) previewOrderId.textContent = `Order #${String(order.id || code).replace(/^#/, '')}`;
     if (previewDistVal) previewDistVal.textContent = `${distanceKm} km away`;
     if (previewEtaVal) previewEtaVal.textContent = `~${estimatedMins} mins ride`;
+
+    if (
+      (!savedDist || isNaN(savedDist) || savedDist <= 0) &&
+      dropCoords.hasCustomerCoords &&
+      typeof dataService.calculateRoadRoute === 'function'
+    ) {
+      const targetOrderId = String(order.id || code);
+      dataService.calculateRoadRoute(dropCoords.lat, dropCoords.lng).then((route) => {
+        if (!route || route.source !== 'osrm_live_road') return;
+        const liveDistKm = Math.round((route.distanceMeters / 1000) * 10) / 10;
+        const currentModalOrderText = previewOrderId ? previewOrderId.textContent : '';
+        if (currentModalOrderText && !currentModalOrderText.includes(targetOrderId.replace(/^#/, ''))) return;
+        if (previewDistVal) previewDistVal.textContent = `${liveDistKm} km away`;
+        if (previewEtaVal) previewEtaVal.textContent = `~${Math.max(3, route.durationMins || Math.round(liveDistKm * 3.5))} mins ride`;
+      }).catch(() => {});
+    }
     if (previewDistRouteDesc) {
       previewDistRouteDesc.textContent = `Direct distance to customer destination`;
     }

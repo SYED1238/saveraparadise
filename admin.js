@@ -1593,6 +1593,29 @@ const initAdminApp = () => {
     return scope !== 'outside_only';
   }
 
+  function isMixedOrderMainReady(order) {
+    if (!order) return false;
+    const scope = String(order.orderScope || order.order_scope || order.addressDetails?.orderScope || 'main_only').toLowerCase();
+    if (scope !== 'mixed') return false;
+    const cs = order.cornerStatuses || order.corner_statuses || order.addressDetails?.cornerStatuses;
+    return String(cs?.main?.status || '').toLowerCase() === 'ready';
+  }
+
+  function reconcileServerAdvanceUI(orderId, targetNext, resOrder, { isModal = false } = {}) {
+    const effStatus = resOrder?.status || targetNext;
+    const effLabel = resOrder?.status_label || resOrder?.statusLabel || '';
+    if (effStatus === 'cooking' && targetNext === 'ready_for_pickup') {
+      showToast(`⏳ Savera items packed! ${effLabel || 'Waiting for Outside Corner handover before notifying riders.'}`, 'info');
+      const latestOrder = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
+      if (latestOrder && (isModal || (orderEditId && orderEditId.value === orderId))) {
+        updateModalStatusUI(latestOrder);
+      }
+      renderOrders();
+      checkOverduePendingOrders();
+      updateOrderBadges();
+    }
+  }
+
   function updateOrderBadges() {
     const orders = dataService.getOrders();
     const activeCount = orders.filter(o => isMainKitchenOrderVisible(o) && ['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(o.status)).length;
@@ -1967,7 +1990,7 @@ const initAdminApp = () => {
     categoryModalSaved = false;
     updateCatModalImagePreview('', '🍗');
     modalCategoryBackdrop.classList.add('open');
-    backNav.pushStep('modal-category', () => modalCategoryBackdrop.classList.remove('open'));
+    backNav.pushStep('modal-category', () => closeCategoryModal());
     catNameInput.focus();
   }
 
@@ -1995,7 +2018,7 @@ const initAdminApp = () => {
       categoryModalSaved = false;
       updateCatModalImagePreview(allImg, '🍽️');
       modalCategoryBackdrop.classList.add('open');
-      backNav.pushStep('modal-category', () => modalCategoryBackdrop.classList.remove('open'));
+      backNav.pushStep('modal-category', () => closeCategoryModal());
       return;
     }
 
@@ -2023,7 +2046,7 @@ const initAdminApp = () => {
     categoryModalSaved = false;
     updateCatModalImagePreview(cat.image || '', cat.emoji || '🍽️');
     modalCategoryBackdrop.classList.add('open');
-    backNav.pushStep('modal-category', () => modalCategoryBackdrop.classList.remove('open'));
+    backNav.pushStep('modal-category', () => closeCategoryModal());
     catNameInput.focus();
   }
 
@@ -2313,15 +2336,19 @@ const initAdminApp = () => {
         const prevCat = dataService.getCategories().find(c => c.id === editId);
         const prevSortOrder = prevCat ? normalizeSortOrder(prevCat.sortOrder ?? prevCat.sort_order) : null;
         const prevCornerId = prevCat ? ((prevCat.cornerId || prevCat.corner_id) ? String(prevCat.cornerId || prevCat.corner_id).trim().toLowerCase() : null) : null;
-        if (catCornerId !== prevCornerId) {
+        const movedCorners = catCornerId !== prevCornerId;
+        if (movedCorners) {
           await dataService.updateCategory(editId, { name, emoji, image, sortOrder, cornerId: catCornerId });
         } else if (sortOrder !== prevSortOrder) {
           await dataService.updateCategory(editId, { name, emoji, image, sortOrder });
         } else {
           await dataService.updateCategory(editId, { name, emoji, image });
         }
-        if (sortOrder !== null && sortOrder !== prevSortOrder && typeof dataService.placeCategoryAtPosition === 'function') {
-          await dataService.placeCategoryAtPosition(editId, sortOrder, prevOrderedCatIds);
+        if (sortOrder !== null && (sortOrder !== prevSortOrder || movedCorners) && typeof dataService.placeCategoryAtPosition === 'function') {
+          const targetOrderedCatIds = prevOrderedCatIds.includes(editId)
+            ? prevOrderedCatIds
+            : [...prevOrderedCatIds, editId];
+          await dataService.placeCategoryAtPosition(editId, sortOrder, targetOrderedCatIds);
         }
         showToast(`Category updated to "${name}"!`, 'success');
       } else {
@@ -3210,7 +3237,7 @@ const initAdminApp = () => {
 
     renderPresetGalleryStrip(defaultImg);
     modalDishBackdrop.classList.add('open');
-    backNav.pushStep('modal-dish', () => modalDishBackdrop.classList.remove('open'));
+    backNav.pushStep('modal-dish', () => closeDishModal());
     dishNameInput.focus();
   }
 
@@ -3343,13 +3370,18 @@ const initAdminApp = () => {
 
     renderPresetGalleryStrip(currentImg);
     modalDishBackdrop.classList.add('open');
-    backNav.pushStep('modal-dish', () => modalDishBackdrop.classList.remove('open'));
+    backNav.pushStep('modal-dish', () => closeDishModal());
     dishNameInput.focus();
   }
 
   let pendingDishUploadedR2Key = '';
 
   function closeDishModal() {
+    isUploadingDishPhoto = false;
+    if (btnSaveDish) btnSaveDish.disabled = false;
+    const dishUploadSpinnerEl = document.getElementById('dish-upload-spinner');
+    if (dishUploadSpinnerEl) dishUploadSpinnerEl.style.display = 'none';
+    if (dishFileUpload) dishFileUpload.value = '';
     if (pendingDishUploadedR2Key) {
       const orphanKey = pendingDishUploadedR2Key;
       pendingDishUploadedR2Key = '';
@@ -3593,14 +3625,7 @@ const initAdminApp = () => {
     if (e.target === modalDishBackdrop) closeDishModal();
   });
 
-  // URL input change updates preview
-  dishImageUrl.addEventListener('input', (e) => {
-    const val = e.target.value.trim();
-    if (val) {
-      dishPreviewImg.src = val;
-      renderPresetGalleryStrip(val);
-    }
-  });
+  // (Image URL is stored in hidden #dish-image-url via upload / gallery selection)
 
   // Compress image file: preserve alpha transparency (PNG/WebP) with empty margin trim so transparent category/corner icons never turn black, strip accidental black corners on circular icons, while compressing opaque photos to lightweight JPEG
   function compressImageFile(file, maxWidth = 640, quality = 0.72, options = {}) {
@@ -3778,6 +3803,12 @@ const initAdminApp = () => {
           try {
             const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000));
             const r2Res = await Promise.race([cloudflareR2Service.uploadImage(compressedDataUrl || file, file.name), timeoutPromise]);
+            if (files.length === 1 && !modalDishBackdrop?.classList.contains('open')) {
+              if (r2Res?.key && typeof cloudflareR2Service.deleteImage === 'function') {
+                cloudflareR2Service.deleteImage(r2Res.key).catch(() => {});
+              }
+              return;
+            }
             if (r2Res?.url) {
               if (files.length === 1 && pendingDishUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
                 cloudflareR2Service.deleteImage(pendingDishUploadedR2Key).catch(() => {});
@@ -3994,22 +4025,6 @@ const initAdminApp = () => {
       }
     }
 
-    // Ensure Combos category exists in database/storage when saving a dish into Combos
-    if (isComboCategory(category) && typeof dataService.ensureCombosCategory === 'function') {
-      await dataService.ensureCombosCategory();
-    }
-
-    const categories = dataService.getCategories();
-    const catObj = categories.find(c => c.slug === category || c.id === category);
-    const categoryName = catObj ? catObj.name : (isComboCategory(category) ? 'Combos' : category);
-
-    // Ensure custom uploaded image is saved in the gallery (never pollute uploaded_images with built-in presets/defaults)
-    const isBuiltInPresetImg = Array.isArray(PRESET_FOOD_IMAGES) && PRESET_FOOD_IMAGES.some(p => p.path === image);
-    const isDefaultFallbackImg = image === '/images/crispy-chicken.jpg' || image === '/api/r2-image?key=dishes/crispy-chicken.jpg';
-    if (image && !image.startsWith('data:') && !isBuiltInPresetImg && !isDefaultFallbackImg) {
-      dataService.saveUploadedImage(image, name);
-    }
-
     isSubmittingDish = true;
     const submitBtn = formDish.querySelector('button[type="submit"]') || btnSaveDish;
     const origBtnContent = submitBtn ? submitBtn.innerHTML : '';
@@ -4019,6 +4034,22 @@ const initAdminApp = () => {
     }
 
     try {
+      // Ensure Combos category exists in database/storage when saving a dish into Combos
+      if (isComboCategory(category) && typeof dataService.ensureCombosCategory === 'function') {
+        await dataService.ensureCombosCategory();
+      }
+
+      const categories = dataService.getCategories();
+      const catObj = categories.find(c => c.slug === category || c.id === category);
+      const categoryName = catObj ? catObj.name : (isComboCategory(category) ? 'Combos' : category);
+
+      // Ensure custom uploaded image is saved in the gallery (never pollute uploaded_images with built-in presets/defaults)
+      const isBuiltInPresetImg = Array.isArray(PRESET_FOOD_IMAGES) && PRESET_FOOD_IMAGES.some(p => p.path === image);
+      const isDefaultFallbackImg = image === '/images/crispy-chicken.jpg' || image === '/api/r2-image?key=dishes/crispy-chicken.jpg';
+      if (image && !image.startsWith('data:') && !isBuiltInPresetImg && !isDefaultFallbackImg) {
+        dataService.saveUploadedImage(image, name);
+      }
+
       const allDishesSnapshot = dataService.getDishes() || [];
       const prevOrderedDishIds = (dishCornerId
         ? allDishesSnapshot.filter(d => String(d?.cornerId || d?.corner_id || '').trim().toLowerCase() === dishCornerId)
@@ -4027,6 +4058,11 @@ const initAdminApp = () => {
       if (editId) {
         const prevDish = dataService.getDishes().find(d => d.id === editId);
         const prevSortOrder = prevDish ? normalizeSortOrder(prevDish.sortOrder ?? prevDish.sort_order) : null;
+        const prevDishMatchedCat = prevDish ? categories.find(c => c.slug === prevDish.category || c.id === prevDish.category) : null;
+        const prevDishCornerId = prevDish
+          ? (String(prevDish.cornerId || prevDish.corner_id || '').trim().toLowerCase() || String(prevDishMatchedCat?.cornerId || prevDishMatchedCat?.corner_id || '').trim().toLowerCase())
+          : '';
+        const movedDishCorners = String(dishCornerId || '') !== prevDishCornerId;
         const prevImg = prevDish?.image || '';
         const prevR2Key = prevDish?.r2Key || prevDish?.gdriveFileId || (prevImg.includes('key=') ? decodeURIComponent(prevImg.split('key=')[1].split('&')[0]) : '');
         await dataService.updateDish(editId, {
@@ -4054,8 +4090,11 @@ const initAdminApp = () => {
           r2Key: currentDishGdriveFileId,
           gdriveFileId
         });
-        if (sortOrder !== null && sortOrder !== prevSortOrder && typeof dataService.placeDishAtPosition === 'function') {
-          await dataService.placeDishAtPosition(editId, sortOrder, prevOrderedDishIds);
+        if (sortOrder !== null && (sortOrder !== prevSortOrder || movedDishCorners) && typeof dataService.placeDishAtPosition === 'function') {
+          const targetOrderedDishIds = prevOrderedDishIds.includes(editId)
+            ? prevOrderedDishIds
+            : [...prevOrderedDishIds, editId];
+          await dataService.placeDishAtPosition(editId, sortOrder, targetOrderedDishIds);
         }
         if (prevR2Key && prevImg !== image) {
           const remaining = dataService.getDishes();
@@ -4311,6 +4350,10 @@ const initAdminApp = () => {
           checkOverduePendingOrders();
           renderOrders();
           if (updated.serverPromise) {
+            updated.serverPromise.then(
+              resOrder => reconcileServerAdvanceUI(first.id, nextTarget, resOrder),
+              () => {}
+            );
             updated.serverPromise.catch(err => {
               showToast(`⚠️ Could not update order ${firstDisplayId}: ${err?.message || 'Server rejected transition'}`, 'error');
               renderOrders();
@@ -4354,7 +4397,7 @@ const initAdminApp = () => {
     const now = new Date();
     const todayStart = getShiftStartTimeMs(now);
     const staleShiftOrders = (orders || []).filter(o => {
-      if (!o) return false;
+      if (!o || !isMainKitchenOrderVisible(o)) return false;
       const isUnresolved = ['pending', 'accepted', 'cooking', 'ready', 'ready_for_pickup'].includes(o.status);
       if (!isUnresolved) return false;
       const rawCreated = o.createdAt ?? o.created_at;
@@ -4471,7 +4514,7 @@ const initAdminApp = () => {
       const rawStatusLabelStr = String(order.statusLabel || '');
       if (order.status === 'cancelled') statusLabel = 'Cancelled';
       else if (order.status === 'undelivered') statusLabel = 'Undelivered (Returned)';
-      else if (order.status === 'cooking') statusLabel = rawStatusLabelStr.startsWith('Waiting for') ? rawStatusLabelStr : 'Preparing';
+      else if (order.status === 'cooking') statusLabel = (rawStatusLabelStr.includes('Waiting for') || isMixedOrderMainReady(order)) ? (rawStatusLabelStr.includes('Waiting for') ? rawStatusLabelStr : 'Savera Ready • Waiting for Corner') : 'Preparing';
       else if (order.status === 'ready_for_pickup') statusLabel = 'Ready to Dispatch';
       else if (order.status === 'on_the_way') statusLabel = 'Dispatched';
       else if (order.status === 'delivered') statusLabel = 'Delivered';
@@ -4536,7 +4579,11 @@ const initAdminApp = () => {
           nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="cooking">🔥 Start Preparing</button>`;
         }
       } else if (order.status === 'cooking') {
-        nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="ready_for_pickup">📦 Pack & Ready to Dispatch</button>`;
+        if (isMixedOrderMainReady(order)) {
+          nextActionBtn = `<span class="btn-advance-status" style="background:#EEF2FF; color:#4338CA; border:1px solid #C7D2FE; cursor:default;" title="Savera Main Kitchen items are packed. Waiting for Outside Corner handover before riders are alerted.">⏳ Savera Packed • Waiting for Corner</span>`;
+        } else {
+          nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="ready_for_pickup">📦 Pack & Ready to Dispatch</button>`;
+        }
       } else if (order.status === 'ready_for_pickup') {
         const bagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000');
         const safeBagCode = escapeHtml(String(bagCode));
@@ -5128,15 +5175,11 @@ const initAdminApp = () => {
             checkOverduePendingOrders();
             renderOrders();
             if (updated.serverPromise) {
-              updated.serverPromise.then(resOrder => {
-                const effStatus = resOrder?.status || next;
-                const effLabel = resOrder?.status_label || resOrder?.statusLabel || '';
-                if (effStatus === 'cooking' && next === 'ready_for_pickup') {
-                  showToast(`⏳ Savera items packed! ${effLabel || 'Waiting for Outside Corner handover before notifying riders.'}`, 'info');
-                  renderOrders();
-                  updateOrderBadges();
-                }
-              }).catch(err => {
+              updated.serverPromise.then(
+                resOrder => reconcileServerAdvanceUI(id, next, resOrder),
+                () => {}
+              );
+              updated.serverPromise.catch(err => {
                 showToast(`⚠️ Could not advance order ${dispId}: ${err?.message || 'Server rejected transition'}`, 'error');
                 renderOrders();
                 checkOverduePendingOrders();
@@ -5424,7 +5467,7 @@ const initAdminApp = () => {
       statusLabel = isRefundCompleted ? 'Cancelled • Refund Completed' : (isOnline ? 'Cancelled • Refund Initiated' : 'Cancelled');
     }
     else if (status === 'undelivered') statusLabel = 'Undelivered (Returned)';
-    else if (status === 'cooking') statusLabel = 'Preparing';
+    else if (status === 'cooking') statusLabel = isMixedOrderMainReady(order) ? (String(order.statusLabel || '').includes('Waiting for') ? order.statusLabel : 'Savera Ready • Waiting for Corner') : 'Preparing';
     else if (status === 'ready_for_pickup') statusLabel = 'Ready to Dispatch';
     else if (status === 'on_the_way') statusLabel = 'Dispatched';
     else if (status === 'delivered') statusLabel = 'Delivered';
@@ -5516,9 +5559,15 @@ const initAdminApp = () => {
             btnModalAdvanceText.textContent = '🔥 Start Preparing';
           }
         } else if (status === 'cooking') {
-          btnModalAdvanceStatus.disabled = false;
-          btnModalAdvanceStatus.setAttribute('data-next', 'ready_for_pickup');
-          btnModalAdvanceText.textContent = '📦 Pack & Ready to Dispatch';
+          if (isMixedOrderMainReady(order)) {
+            btnModalAdvanceStatus.disabled = true;
+            btnModalAdvanceStatus.removeAttribute('data-next');
+            btnModalAdvanceText.textContent = '⏳ Savera Packed • Waiting for Corner';
+          } else {
+            btnModalAdvanceStatus.disabled = false;
+            btnModalAdvanceStatus.setAttribute('data-next', 'ready_for_pickup');
+            btnModalAdvanceText.textContent = '📦 Pack & Ready to Dispatch';
+          }
         } else if (status === 'ready_for_pickup') {
           btnModalAdvanceStatus.disabled = true;
           btnModalAdvanceStatus.removeAttribute('data-next');
@@ -5606,6 +5655,10 @@ const initAdminApp = () => {
         showToast(`Order status updated to "${updated.statusLabel || targetStatus}"!`, 'success');
         renderOrders();
         if (updated.serverPromise) {
+          updated.serverPromise.then(
+            resOrder => reconcileServerAdvanceUI(orderId, targetStatus, resOrder, { isModal: true }),
+            () => {}
+          );
           updated.serverPromise.catch(err => {
             showToast(`⚠️ Could not update order ${orderId}: ${err?.message || 'Server rejected transition'}`, 'error');
             const latestOrder = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
@@ -5653,13 +5706,23 @@ const initAdminApp = () => {
         showToast(`Order advanced to "${updated.statusLabel || nextStatus}"!`, 'success');
         renderOrders();
         if (updated.serverPromise) {
+          const resetModalAdvanceBtn = () => {
+            btnModalAdvanceStatus.disabled = false;
+            const latestOrder = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
+            if (latestOrder && isMixedOrderMainReady(latestOrder)) {
+              btnModalAdvanceStatus.disabled = true;
+            }
+          };
+          updated.serverPromise.then(resOrder => {
+            resetModalAdvanceBtn();
+            reconcileServerAdvanceUI(orderId, nextStatus, resOrder, { isModal: true });
+          }, () => {});
           updated.serverPromise.catch(err => {
+            resetModalAdvanceBtn();
             showToast(`⚠️ Could not advance order ${orderId}: ${err?.message || 'Server rejected transition'}`, 'error');
             const latestOrder = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
             if (latestOrder) updateModalStatusUI(latestOrder);
             renderOrders();
-          }).finally(() => {
-            btnModalAdvanceStatus.disabled = false;
           });
         } else {
           btnModalAdvanceStatus.disabled = false;
@@ -10726,6 +10789,8 @@ const initAdminApp = () => {
     cornerImagePreview.src = clean || '/savera-logo.png';
   }
 
+  let cornerDistanceRouteSeq = 0;
+
   function updateCornerDistanceReadout(lat, lng) {
     if (!cornerDistanceBadge) return;
     const pLat = Number(lat);
@@ -10734,15 +10799,29 @@ const initAdminApp = () => {
       cornerDistanceBadge.textContent = '📍 Tap map to set pin';
       return;
     }
+    const formatBadge = (distKm) => {
+      const meters = Math.round(distKm * 1000);
+      return meters < 1000
+        ? `📍 ${meters} m from Savera Main`
+        : `📍 ${distKm.toFixed(1)} km from Savera Main`;
+    };
     const km = computeRoadDistanceKm(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, pLat, pLng);
     if (km === null) {
       cornerDistanceBadge.textContent = '📍 Custom GPS Pin';
       return;
     }
-    const meters = Math.round(km * 1000);
-    cornerDistanceBadge.textContent = meters < 1000
-      ? `📍 ${meters} m from Savera Main`
-      : `📍 ${km.toFixed(2)} km from Savera Main`;
+    cornerDistanceBadge.textContent = formatBadge(km);
+
+    if (typeof dataService.calculateRoadRoute === 'function') {
+      const seq = ++cornerDistanceRouteSeq;
+      dataService.calculateRoadRoute(pLat, pLng).then((route) => {
+        if (seq !== cornerDistanceRouteSeq || !cornerDistanceBadge) return;
+        if (route && route.source === 'osrm_live_road') {
+          const liveKm = Math.round((route.distanceMeters / 1000) * 10) / 10;
+          cornerDistanceBadge.textContent = formatBadge(liveKm);
+        }
+      }).catch(() => {});
+    }
   }
 
   let cornerReverseGeocodeSeq = 0;
@@ -11295,7 +11374,7 @@ const initAdminApp = () => {
   }
 
   function closeCornerModal(skipR2Cleanup = false) {
-    if (!skipR2Cleanup && pendingCornerUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
+    if (skipR2Cleanup !== true && pendingCornerUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
       cloudflareR2Service.deleteImage(pendingCornerUploadedR2Key).catch(() => {});
     }
     pendingCornerUploadedR2Key = '';
@@ -11348,7 +11427,7 @@ const initAdminApp = () => {
     if (cornerDynamicPct) cornerDynamicPct.value = '';
 
     modalCornerBackdrop.classList.add('open');
-    backNav.pushStep('modal-corner', closeCornerModal);
+    backNav.pushStep('modal-corner', () => closeCornerModal(false));
     syncCornerFormTypeUI();
     initCornerMapPicker(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng);
   }
@@ -11410,7 +11489,7 @@ const initAdminApp = () => {
     if (cornerDynamicPct) cornerDynamicPct.value = corner.dynamicPricingDiscountPct ?? '';
 
     modalCornerBackdrop.classList.add('open');
-    backNav.pushStep('modal-corner', closeCornerModal);
+    backNav.pushStep('modal-corner', () => closeCornerModal(false));
     syncCornerFormTypeUI();
     initCornerMapPicker(corner.lat ?? RESTAURANT_COORDINATES.lat, corner.lng ?? RESTAURANT_COORDINATES.lng);
   }
@@ -11864,11 +11943,11 @@ const initAdminApp = () => {
 
   if (btnOpenAddCorner) btnOpenAddCorner.addEventListener('click', openAddCornerModal);
   if (btnEmptyAddCorner) btnEmptyAddCorner.addEventListener('click', openAddCornerModal);
-  if (modalCornerClose) modalCornerClose.addEventListener('click', closeCornerModal);
-  if (btnCancelCorner) btnCancelCorner.addEventListener('click', closeCornerModal);
+  if (modalCornerClose) modalCornerClose.addEventListener('click', () => closeCornerModal(false));
+  if (btnCancelCorner) btnCancelCorner.addEventListener('click', () => closeCornerModal(false));
   if (modalCornerBackdrop) {
     modalCornerBackdrop.addEventListener('click', (e) => {
-      if (e.target === modalCornerBackdrop) closeCornerModal();
+      if (e.target === modalCornerBackdrop) closeCornerModal(false);
     });
   }
 
