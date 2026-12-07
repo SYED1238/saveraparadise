@@ -3024,6 +3024,82 @@ body.pwa-customer-installed .header-pwa-dock {
   font-size: 1.05rem;
 }
 
+/* Storefront Half / Full Portion Pills */
+.card-portion-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 4px 0 6px;
+  padding: 2px;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  max-width: 100%;
+  overflow: hidden;
+  position: relative;
+  z-index: 6;
+}
+
+.card-portion-pill {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.88);
+  font-family: var(--font-sans);
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  cursor: pointer;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+
+.card-portion-pill:hover:not(:disabled) {
+  color: #FFFFFF;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.card-portion-pill.active {
+  background: #FFFFFF;
+  color: #EA580C;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+.card-portion-pill.is-portion-sold-out,
+.card-portion-pill:disabled {
+  opacity: 0.46;
+  text-decoration: line-through;
+  cursor: not-allowed;
+}
+
+.recent-order-card .card-portion-pills {
+  margin: 2px 0 4px;
+  padding: 2px;
+}
+
+.recent-order-card .card-portion-pill {
+  font-size: 0.65rem;
+  padding: 2px 7px;
+}
+
+.custom-choice-pill.is-portion-sold-out,
+.custom-choice-pill:disabled {
+  opacity: 0.48;
+  text-decoration: line-through;
+  cursor: not-allowed;
+}
+
+@media (max-width: 520px) {
+  .card-portion-pill {
+    font-size: 0.64rem;
+    padding: 2px 7px;
+  }
+}
+
 .meta-dot,
 .meta-rating,
 .rating-badge,

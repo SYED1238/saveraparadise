@@ -29,6 +29,19 @@ import {
   applyCornerDistanceConfigsMap
 } from './api/_corners.js';
 
+import {
+  normalizePortionVariants,
+  getDishPortions,
+  resolveDishPortion,
+  resolveDishDefaultPrice,
+  resolveEffectivePortionsInStock,
+  formatDishNameWithPortion,
+  stripHalfFullFromDishName,
+  detectHalfFullDishPairs,
+  buildMergedHalfFullDish,
+  restoreLegacyHalfFullPair
+} from './api/_portions.js';
+
 export {
   getOperationalDayKey,
   normalizeOperationalDayKey,
@@ -42,7 +55,17 @@ export {
   resolveOrderDistanceAndRulesAsync,
   fetchLiveRoadRoute,
   getCachedRoadRoute,
-  clearRoadRouteCache
+  clearRoadRouteCache,
+  normalizePortionVariants,
+  getDishPortions,
+  resolveDishPortion,
+  resolveDishDefaultPrice,
+  resolveEffectivePortionsInStock,
+  formatDishNameWithPortion,
+  stripHalfFullFromDishName,
+  detectHalfFullDishPairs,
+  buildMergedHalfFullDish,
+  restoreLegacyHalfFullPair
 };
 
 const STORAGE_KEYS = {
@@ -3462,7 +3485,7 @@ class QuickBiteDataService {
         let data = null;
         let error = null;
         const menuBundle = await this._fetchPublicMenuBundle();
-        if (menuBundle && Array.isArray(menuBundle.categories)) {
+        if (menuBundle && Array.isArray(menuBundle.categories) && menuBundle.categories.length > 0) {
           data = menuBundle.categories;
         } else {
           const res = await supabase
@@ -3517,7 +3540,7 @@ class QuickBiteDataService {
         let data = null;
         let error = null;
         const menuBundle = await this._fetchPublicMenuBundle();
-        if (menuBundle && Array.isArray(menuBundle.dishes)) {
+        if (menuBundle && Array.isArray(menuBundle.dishes) && menuBundle.dishes.length > 0) {
           data = menuBundle.dishes;
         } else {
           const res = await supabase
@@ -3565,6 +3588,11 @@ class QuickBiteDataService {
               : (d.comboItems !== undefined
                   ? normalizeComboItems(d.comboItems)
                   : normalizeComboItems(localMatch?.comboItems));
+            const portionVariants = d.portion_variants !== undefined
+              ? normalizePortionVariants(d.portion_variants)
+              : (d.portionVariants !== undefined
+                  ? normalizePortionVariants(d.portionVariants)
+                  : normalizePortionVariants(localMatch?.portionVariants));
             const pRow = staffAuthorized ? pricingMap.get(String(d.id)) : null;
             const parsedPrice = parseFloat(d.price) || 0;
             const canKeepLocalTwoPrice = Boolean(
@@ -3607,10 +3635,11 @@ class QuickBiteDataService {
               diet: d.diet || '',
               desc: d.description || d.desc || (comboItems.length > 0 ? comboItems.join(' + ') : ''),
               comboItems,
+              ...(portionVariants ? { portionVariants } : {}),
               rawInStock,
               stockOutDate,
               stockOutMode,
-              inStock: effectiveInStock,
+              inStock: resolveEffectivePortionsInStock({ portionVariants }, effectiveInStock),
                 availableDays: (Array.isArray(d.available_days) && d.available_days.length > 0) ? d.available_days.map(x => String(x).toLowerCase()) : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
                 timeRestricted: Boolean(d.time_restricted),
                 availableFrom: d.available_from || '',
@@ -6959,15 +6988,18 @@ class QuickBiteDataService {
       const stockOutDate = normalizeOperationalDayKey(d.stockOutDate ?? d.stock_out_date) || null;
       const stockOutMode = (d.stockOutMode ?? d.stock_out_mode) || null;
       const cornerId = (d.cornerId ?? d.corner_id) ? String(d.cornerId ?? d.corner_id).trim().toLowerCase() : null;
+      const portionVariants = normalizePortionVariants(d.portionVariants ?? d.portion_variants);
+      const effectiveDishStock = resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate, stockOutMode }, currentSettings);
       return {
         ...d,
         cornerId,
         rawInStock,
         stockOutDate,
         stockOutMode,
-        inStock: resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate, stockOutMode }, currentSettings),
+        inStock: resolveEffectivePortionsInStock({ portionVariants }, effectiveDishStock),
         isCombo: isComboDish(d),
         comboItems: normalizeComboItems(d.comboItems ?? d.combo_items),
+        ...(portionVariants ? { portionVariants } : { portionVariants: null }),
         sortOrder: normalizeSortOrder(d.sortOrder ?? d.sort_order),
         image: sanitizeDishImageUrl(d.image),
           availableDays: (Array.isArray(d.availableDays) && d.availableDays.length > 0) ? d.availableDays : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
@@ -7101,6 +7133,10 @@ class QuickBiteDataService {
       dishIdTs += 1;
     }
     const comboItems = normalizeComboItems(dishData.comboItems ?? dishData.combo_items);
+    const portionVariants = normalizePortionVariants(dishData.portionVariants ?? dishData.portion_variants);
+    const effectiveRawInStock = portionVariants
+      ? (rawInStock && portionVariants.portions.some(p => p.inStock !== false))
+      : rawInStock;
     const trimmedDesc = typeof dishData.desc === 'string' ? dishData.desc.trim() : '';
     const newDish = {
       id: 'item-' + dishIdTs,
@@ -7126,10 +7162,11 @@ class QuickBiteDataService {
       diet: dishData.diet || 'Fresh Daily',
       desc: trimmedDesc || (comboItems.length > 0 ? comboItems.join(' + ') : `${dishData.name} prepared fresh in our kitchen with premium ingredients.`),
       comboItems,
-      rawInStock,
+      ...(portionVariants ? { portionVariants } : { portionVariants: null }),
+      rawInStock: effectiveRawInStock,
       stockOutDate,
       stockOutMode,
-      inStock: rawInStock,
+      inStock: effectiveRawInStock,
         availableDays: (Array.isArray(dishData.availableDays) && dishData.availableDays.length > 0) ? dishData.availableDays : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
         timeRestricted: Boolean(dishData.timeRestricted),
         availableFrom: (dishData.availableFrom || '').trim(),
@@ -7161,6 +7198,7 @@ class QuickBiteDataService {
       diet: newDish.diet,
       description: newDish.desc,
       combo_items: newDish.comboItems.length > 0 ? newDish.comboItems : null,
+      portion_variants: newDish.portionVariants || null,
       in_stock: newDish.inStock,
       stock_out_date: newDish.stockOutDate,
       stock_out_mode: newDish.stockOutMode,
@@ -7214,6 +7252,9 @@ class QuickBiteDataService {
           normalizedUpdated.desc = normalizedUpdated.comboItems.join(' + ');
         }
       }
+      if (updatedData.portionVariants !== undefined || updatedData.portion_variants !== undefined) {
+        normalizedUpdated.portionVariants = normalizePortionVariants(updatedData.portionVariants ?? updatedData.portion_variants);
+      }
       if (updatedData.sortOrder !== undefined || updatedData.sort_order !== undefined) {
         normalizedUpdated.sortOrder = normalizeSortOrder(updatedData.sortOrder ?? updatedData.sort_order);
       }
@@ -7241,10 +7282,19 @@ class QuickBiteDataService {
         normalizedUpdated.stockOutDate = normalizeOperationalDayKey(updatedData.stockOutDate ?? updatedData.stock_out_date);
       }
       list[idx] = { ...list[idx], ...normalizedUpdated };
+      const finalPortions = normalizePortionVariants(list[idx].portionVariants ?? list[idx].portion_variants);
+      if (finalPortions) {
+        list[idx].portionVariants = finalPortions;
+        if (!finalPortions.portions.some(p => p.inStock !== false)) {
+          list[idx].inStock = false;
+          list[idx].rawInStock = false;
+        }
+      }
       this.saveDishes(list);
 
       const d = list[idx];
       const dComboItems = normalizeComboItems(d.comboItems ?? d.combo_items);
+      const dPortionVariants = normalizePortionVariants(d.portionVariants ?? d.portion_variants);
       const updatePayload = {
         name: d.name,
         category: d.category,
@@ -7260,6 +7310,7 @@ class QuickBiteDataService {
         diet: d.diet,
         description: d.desc,
         combo_items: dComboItems.length > 0 ? dComboItems : null,
+        portion_variants: dPortionVariants || null,
         in_stock: d.rawInStock !== undefined ? d.rawInStock !== false : d.inStock,
         stock_out_date: normalizeOperationalDayKey(d.stockOutDate ?? d.stock_out_date) || null,
         stock_out_mode: d.stockOutMode || null,
@@ -7379,6 +7430,19 @@ class QuickBiteDataService {
         nextOutDate = nextInStock ? null : getOperationalDayKey();
       }
 
+      const prevPortionVariants = dish.portionVariants
+        ? normalizePortionVariants(dish.portionVariants)
+        : null;
+      let portionsMutated = false;
+      if (nextInStock && dish.portionVariants) {
+        const normP = normalizePortionVariants(dish.portionVariants);
+        if (normP && !normP.portions.some(p => p.inStock !== false)) {
+          normP.portions = normP.portions.map(p => ({ ...p, inStock: true }));
+          dish.portionVariants = normP;
+          portionsMutated = true;
+        }
+      }
+
       dish.inStock = nextInStock;
       dish.rawInStock = nextInStock;
       dish.stockOutDate = nextOutDate;
@@ -7388,13 +7452,25 @@ class QuickBiteDataService {
       const serverPromise = (async () => {
         try {
           if (this.isStaffAuthorized() && typeof window !== 'undefined') {
-            await this._adminStoreAction('toggle_stock', {
-              id,
-              in_stock: dish.inStock,
-              stock_out_date: dish.stockOutDate,
-              stock_out_mode: dish.stockOutMode,
-              dish: { ...dish, in_stock: dish.inStock, stock_out_date: dish.stockOutDate, stock_out_mode: dish.stockOutMode }
-            });
+            if (portionsMutated) {
+              await this._adminStoreAction('update_dish', {
+                id,
+                updates: {
+                  in_stock: dish.inStock,
+                  stock_out_date: dish.stockOutDate,
+                  stock_out_mode: dish.stockOutMode,
+                  portion_variants: dish.portionVariants
+                }
+              });
+            } else {
+              await this._adminStoreAction('toggle_stock', {
+                id,
+                in_stock: dish.inStock,
+                stock_out_date: dish.stockOutDate,
+                stock_out_mode: dish.stockOutMode,
+                dish: { ...dish, in_stock: dish.inStock, stock_out_date: dish.stockOutDate, stock_out_mode: dish.stockOutMode }
+              });
+            }
           } else if (supabase) {
             let { error } = await supabase.from('dishes').update({
               in_stock: dish.inStock,
@@ -7414,6 +7490,7 @@ class QuickBiteDataService {
             dish.rawInStock = prevRawStock;
             dish.stockOutDate = prevStockOutDate;
             dish.stockOutMode = prevStockOutMode;
+            dish.portionVariants = prevPortionVariants;
             this.saveDishes(list);
             throw err;
           }
@@ -7459,6 +7536,105 @@ class QuickBiteDataService {
     result.then = (onF, onR) => serverPromise.then(onF, onR);
     result.catch = (onR) => serverPromise.catch(onR);
     return result;
+  }
+
+  detectHalfFullPairs() {
+    return detectHalfFullDishPairs(this.getDishes());
+  }
+
+  async mergeHalfFullPairs(fullIds = null) {
+    const res = await this._adminStoreAction(
+      'merge_half_full_pairs',
+      Array.isArray(fullIds) && fullIds.length > 0 ? { fullIds } : {}
+    );
+    const mergedPairs = Array.isArray(res?.mergedPairs) ? res.mergedPairs : [];
+    if (mergedPairs.length > 0) {
+      const removedIds = new Set(mergedPairs.map(p => String(p.removedId || '')));
+      const mergedById = new Map();
+      mergedPairs.forEach(p => {
+        if (p?.survivingId && p?.dish) {
+          mergedById.set(String(p.survivingId), p.dish);
+        }
+      });
+      const current = this.getDishes();
+      const nextList = [];
+      for (const item of current) {
+        if (!item) continue;
+        const sid = String(item.id || '');
+        if (removedIds.has(sid)) continue;
+        if (mergedById.has(sid)) {
+          const srv = mergedById.get(sid);
+          const mergedNorm = {
+            ...item,
+            name: srv.name ?? item.name,
+            price: Number(srv.price ?? item.price) || item.price,
+            originalPrice: srv.original_price !== undefined ? (srv.original_price ? Number(srv.original_price) : null) : (srv.originalPrice ?? null),
+            image: sanitizeDishImageUrl(srv.image ?? item.image),
+            r2Key: srv.r2_key ?? srv.r2Key ?? item.r2Key ?? '',
+            desc: srv.description ?? srv.desc ?? item.desc ?? '',
+            inStock: srv.in_stock !== undefined ? srv.in_stock !== false : (srv.inStock !== false),
+            rawInStock: srv.in_stock !== undefined ? srv.in_stock !== false : (srv.rawInStock !== false),
+            stockOutDate: srv.stock_out_date ?? srv.stockOutDate ?? null,
+            stockOutMode: srv.stock_out_mode ?? srv.stockOutMode ?? null,
+            portionVariants: normalizePortionVariants(srv.portion_variants ?? srv.portionVariants ?? item.portionVariants)
+          };
+          nextList.push(mergedNorm);
+        } else {
+          nextList.push(item);
+        }
+      }
+      this.saveDishes(nextList);
+      await this.syncDishesFromSupabase(true).catch(() => {});
+    }
+    return {
+      success: true,
+      mergedCount: Number(res?.mergedCount ?? mergedPairs.length) || 0,
+      mergedPairs
+    };
+  }
+
+  async splitHalfFullPair(dishId) {
+    if (!dishId) throw new Error('Dish ID is required');
+    const res = await this._adminStoreAction('split_half_full_pair', { id: dishId });
+    const restoredList = Array.isArray(res?.restored) ? res.restored : [];
+    if (restoredList.length > 0) {
+      const current = this.getDishes().filter(d => d && String(d.id) !== String(dishId));
+      for (const r of restoredList) {
+        if (!r || !r.id) continue;
+        const existingIdx = current.findIndex(d => d && String(d.id) === String(r.id));
+        const normalized = {
+          id: r.id,
+          name: r.name,
+          category: r.category,
+          categoryName: r.category_name ?? r.categoryName ?? '',
+          cornerId: (r.corner_id ?? r.cornerId) ? String(r.corner_id ?? r.cornerId).trim().toLowerCase() : null,
+          price: Number(r.price) || 0,
+          originalPrice: (r.original_price ?? r.originalPrice) ? Number(r.original_price ?? r.originalPrice) : null,
+          sortOrder: normalizeSortOrder(r.sort_order ?? r.sortOrder),
+          image: sanitizeDishImageUrl(r.image || ''),
+          r2Key: r.r2_key ?? r.r2Key ?? '',
+          badge: r.badge || '',
+          time: r.time || '10 - 15 mins',
+          calories: r.calories || '',
+          diet: r.diet || '',
+          desc: r.description ?? r.desc ?? '',
+          inStock: r.in_stock !== undefined ? r.in_stock !== false : (r.inStock !== false),
+          rawInStock: r.in_stock !== undefined ? r.in_stock !== false : (r.rawInStock !== false),
+          stockOutDate: r.stock_out_date ?? r.stockOutDate ?? null,
+          stockOutMode: r.stock_out_mode ?? r.stockOutMode ?? null,
+          availableDays: Array.isArray(r.available_days ?? r.availableDays) ? (r.available_days ?? r.availableDays) : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+          timeRestricted: Boolean(r.time_restricted ?? r.timeRestricted),
+          availableFrom: r.available_from ?? r.availableFrom ?? '',
+          availableTo: r.available_to ?? r.availableTo ?? '',
+          portionVariants: null
+        };
+        if (existingIdx !== -1) current[existingIdx] = normalized;
+        else current.push(normalized);
+      }
+      this.saveDishes(current);
+      await this.syncDishesFromSupabase(true).catch(() => {});
+    }
+    return restoredList;
   }
 
   // --- ORDERS ---
@@ -7674,10 +7850,20 @@ class QuickBiteDataService {
     const catalog = this.getDishes() || [];
     const byId = new Map();
     const byName = new Map();
+    const byStrippedName = new Map();
+    const legacyHalfAliasMap = new Map();
     catalog.forEach(d => {
       if (!d) return;
       if (d.id) byId.set(String(d.id).trim(), d);
-      if (d.name) byName.set(String(d.name).trim().toLowerCase(), d);
+      if (d.name) {
+        byName.set(String(d.name).trim().toLowerCase(), d);
+        const stripped = stripHalfFullFromDishName(d.name);
+        if (stripped.normalizedKey) {
+          byStrippedName.set(stripped.normalizedKey, d);
+        }
+      }
+      const backupHalfId = d.portionVariants?.legacyPairBackup?.halfDish?.id;
+      if (backupHalfId) legacyHalfAliasMap.set(String(backupHalfId).trim(), d);
     });
 
     const seenIds = new Set();
@@ -7690,13 +7876,19 @@ class QuickBiteDataService {
         if (!item) continue;
         const rawId = String(item.id || '').replace(/^card-/, '').trim();
         const rawName = String(item.name || '').trim().toLowerCase();
-        const liveDish = (rawId && byId.get(rawId)) || (rawName && byName.get(rawName)) || null;
+        const strippedItemKey = rawName ? stripHalfFullFromDishName(item.name).normalizedKey : '';
+        const liveDish = (rawId && (byId.get(rawId) || legacyHalfAliasMap.get(rawId))) ||
+          (rawName && byName.get(rawName)) ||
+          (strippedItemKey && byStrippedName.get(strippedItemKey)) ||
+          null;
         if (!liveDish || !liveDish.id) continue;
         if (seenIds.has(liveDish.id)) continue;
 
         seenIds.add(liveDish.id);
+        const orderedPortion = item.portion || stripHalfFullFromDishName(item.name || '').role || null;
         results.push({
           ...liveDish,
+          ...(orderedPortion ? { lastOrderedPortion: orderedPortion } : {}),
           lastOrderedAt: orderTimeMs,
           lastOrderedQty: Number(item.qty ?? item.quantity) || 1
         });
@@ -7705,6 +7897,80 @@ class QuickBiteDataService {
     }
 
     return results;
+  }
+
+  _findCatalogDishEntry(item, dishes = null) {
+    if (!item || typeof item !== 'object') return { dish: null, aliasPortion: '' };
+    const list = Array.isArray(dishes) ? dishes : this.getDishes();
+    const rawId = String(item.id || '');
+    const rawName = String(item.name || '').trim().toLowerCase();
+    const direct = list.find(d => d && ((rawId && d.id === rawId) || (rawName && String(d.name || '').trim().toLowerCase() === rawName)));
+    if (direct) return { dish: direct, aliasPortion: '' };
+    for (const candidate of list) {
+      const halfSnap = candidate?.portionVariants?.legacyPairBackup?.halfDish;
+      if (halfSnap && ((rawId && halfSnap.id === rawId) || (rawName && String(halfSnap.name || '').trim().toLowerCase() === rawName))) {
+        return { dish: candidate, aliasPortion: 'half' };
+      }
+    }
+    return { dish: null, aliasPortion: '' };
+  }
+
+  _resolveCatalogOrderItem(item, dishes, cornersMap, pricingMap) {
+    const { dish, aliasPortion } = this._findCatalogDishEntry(item, dishes);
+    const requestedPortion = item.portion ?? item.portionKey ?? item.variant ?? aliasPortion ?? '';
+    const portionSel = dish ? resolveDishPortion(dish, requestedPortion, item.name || '', { preferInStock: false }) : null;
+    const rawCid = dish?.cornerId ?? dish?.corner_id ?? item.cornerId ?? item.corner_id ?? null;
+    const cornerId = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
+    const corner = cornerId ? cornersMap.get(cornerId) : null;
+    const cornerType = corner ? corner.cornerType : (item.cornerType || (cornerId ? 'outside' : null));
+    const qty = Math.max(1, Math.min(50, Math.floor(Number(item.quantity ?? item.qty) || 1)));
+
+    let cleanPrice = portionSel?.portion
+      ? Math.max(1, Number(portionSel.portion.price) || 0)
+      : (dish ? Math.max(1, Number(dish.price) || 0) : Math.max(1, Number(item.price) || 0));
+
+    let cornerPrice = null;
+    let ownerMarkup = 0;
+    if (cornerType === 'outside') {
+      const pRow = pricingMap instanceof Map
+        ? pricingMap.get(String(dish?.id || item.id || ''))
+        : null;
+      if (portionSel?.portion && portionSel.portion.cornerPrice !== undefined) {
+        cornerPrice = Math.max(0, Number(portionSel.portion.cornerPrice) || 0);
+        ownerMarkup = Math.max(0, Number(portionSel.portion.ownerMarkup ?? 0) || 0);
+        cleanPrice = Math.max(1, cornerPrice + ownerMarkup);
+      } else if (pRow && !portionSel?.portion) {
+        cornerPrice = Math.max(0, Number(pRow.corner_price ?? pRow.cornerPrice ?? 0));
+        ownerMarkup = Math.max(0, Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0));
+        cleanPrice = Math.max(1, cornerPrice + ownerMarkup);
+      } else if (!portionSel?.portion && (dish?.cornerPrice !== undefined || dish?.corner_price !== undefined || item.cornerPrice !== undefined)) {
+        cornerPrice = Math.max(0, Number(dish?.cornerPrice ?? dish?.corner_price ?? item.cornerPrice ?? cleanPrice));
+        ownerMarkup = Math.max(0, Number(dish?.ownerMarkup ?? dish?.owner_markup ?? item.ownerMarkup ?? 0));
+        cleanPrice = Math.max(1, cornerPrice + ownerMarkup);
+      } else {
+        cornerPrice = cleanPrice;
+        ownerMarkup = 0;
+      }
+    }
+
+    const cleanName = portionSel?.portion
+      ? portionSel.formattedName
+      : String(item.name || dish?.name || 'Special Dish');
+
+    return {
+      dish,
+      portionSel,
+      id: dish?.id || item.id,
+      name: cleanName.slice(0, 100),
+      price: cleanPrice,
+      quantity: qty,
+      total: cleanPrice * qty,
+      cornerId,
+      corner,
+      cornerType,
+      cornerPrice,
+      ownerMarkup
+    };
   }
 
   saveOrders(orders, extra = {}) {
@@ -7754,11 +8020,11 @@ class QuickBiteDataService {
       };
     }
 
-    // 2. Dish Stock Integrity Check: reject if any item is marked out of stock
+    // 2. Dish & Portion Stock Integrity Check: reject if dish or selected portion is unavailable
     const dishes = this.getDishes();
     const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
     for (const item of rawItems) {
-      const dish = dishes.find(d => d.id === item.id || d.name === item.name);
+      const { dish, aliasPortion } = this._findCatalogDishEntry(item, dishes);
       if (dish && dish.inStock === false) {
         const msg = `"${dish.name}" will be back soon and cannot be ordered right now.`;
         return {
@@ -7768,6 +8034,29 @@ class QuickBiteDataService {
           error: new Error(msg),
           message: msg
         };
+      }
+      if (dish) {
+        const pSel = resolveDishPortion(dish, item.portion ?? item.portionKey ?? item.variant ?? aliasPortion ?? '', item.name || '', { preferInStock: false });
+        if (pSel?.invalid) {
+          const msg = `Invalid portion selected for "${dish.name}".`;
+          return {
+            success: false,
+            reason: 'invalid_portion',
+            item: dish.name,
+            error: new Error(msg),
+            message: msg
+          };
+        }
+        if (pSel?.portion && pSel.portion.inStock === false) {
+          const msg = `"${dish.name} (${pSel.portion.label})" will be back soon and cannot be ordered right now.`;
+          return {
+            success: false,
+            reason: 'out_of_stock',
+            item: `${dish.name} (${pSel.portion.label})`,
+            error: new Error(msg),
+            message: msg
+          };
+        }
       }
     }
 
@@ -7844,45 +8133,37 @@ class QuickBiteDataService {
     }
     // FINANCIAL INTEGRITY: Authoritative Subtotal & Corner-Aware Delivery/Discount Recalculation
     const cornersMap = this.getCornersMap();
+    const pricingMap = new Map();
+    for (const pr of this.getCornerPricing()) {
+      const pDishId = String(pr?.dish_id || pr?.dishId || '').trim();
+      if (pDishId) pricingMap.set(pDishId, pr);
+    }
     let computedSubtotal = 0;
     const sanitizedItems = (Array.isArray(orderData.items) ? orderData.items : []).map(item => {
-      const dish = dishes.find(d => d.id === item.id || d.name === item.name);
-      // Authoritative pricing: Catalog price strictly overrides any client-submitted price
-      const cleanPrice = dish ? Math.max(1, Number(dish.price) || 0) : Math.max(1, Number(item.price) || 0);
-      const cleanQty = Math.max(1, Math.min(50, Math.floor(Number(item.quantity) || 1)));
-      const itemTotal = cleanPrice * cleanQty;
+      const resolved = this._resolveCatalogOrderItem(item, dishes, cornersMap, pricingMap);
+      const dish = resolved.dish;
+      const portionSel = resolved.portionSel;
+      const cleanPrice = resolved.price;
+      const cleanQty = resolved.quantity;
+      const itemTotal = resolved.total;
       computedSubtotal += itemTotal;
       const safeSpice = (typeof item.spice === 'string' && item.spice.trim()) ? item.spice.trim().slice(0, 40) : undefined;
       const safeSauce = (typeof item.sauce === 'string' && item.sauce.trim()) ? item.sauce.trim().slice(0, 40) : undefined;
       const dishComboItems = normalizeComboItems(dish?.comboItems ?? dish?.combo_items);
       const itemComboItems = normalizeComboItems(item.comboItems ?? item.combo_items);
       const finalComboItems = dishComboItems.length > 0 ? dishComboItems : itemComboItems;
-      const rawCornerId = dish?.cornerId ?? dish?.corner_id ?? item.cornerId ?? item.corner_id ?? null;
-      const cornerId = rawCornerId && String(rawCornerId).trim() ? String(rawCornerId).trim().toLowerCase() : null;
-      const corner = cornerId ? cornersMap.get(cornerId) : null;
-      const cornerType = corner ? corner.cornerType : (item.cornerType || (cornerId ? 'outside' : null));
-      const cornerPrice = cornerType === 'outside'
-        ? (dish?.cornerPrice !== undefined
-          ? Number(dish.cornerPrice)
-          : (() => {
-              const pr = this.getCornerPricing().find(p => String(p?.dish_id || p?.dishId || '') === String(dish?.id || item.id || ''));
-              return pr ? Number(pr.corner_price ?? pr.cornerPrice ?? cleanPrice) : (item.cornerPrice !== undefined ? Number(item.cornerPrice) : cleanPrice);
-            })())
-        : null;
-      const ownerMarkup = cornerType === 'outside'
-        ? (dish?.ownerMarkup !== undefined
-          ? Number(dish.ownerMarkup)
-          : (() => {
-              const pr = this.getCornerPricing().find(p => String(p?.dish_id || p?.dishId || '') === String(dish?.id || item.id || ''));
-              return pr ? Number(pr.owner_markup ?? pr.ownerMarkup ?? 0) : (item.ownerMarkup !== undefined ? Number(item.ownerMarkup) : 0);
-            })())
-        : 0;
+      const cornerId = resolved.cornerId;
+      const corner = resolved.corner;
+      const cornerType = resolved.cornerType;
+      const cornerPrice = resolved.cornerPrice;
+      const ownerMarkup = resolved.ownerMarkup;
       return {
-        id: item.id || dish?.id,
-        name: String(item.name || dish?.name || 'Special Dish').slice(0, 100),
+        id: resolved.id,
+        name: resolved.name,
         quantity: cleanQty,
         price: cleanPrice,
         total: itemTotal,
+        ...(portionSel?.portion ? { portion: portionSel.portion.key, portionLabel: portionSel.portion.label } : {}),
         ...(cornerId ? { cornerId, cornerName: corner?.name || item.cornerName || cornerId, cornerType } : {}),
         ...(cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {}),
         ...(safeSpice ? { spice: safeSpice } : {}),
@@ -12892,38 +13173,16 @@ class QuickBiteDataService {
     }
 
     const verifiedItems = (Array.isArray(items) ? items : []).map(item => {
-      const dish = dishes.find(d => d.id === item.id || d.name === item.name);
-      const rawCid = dish?.cornerId ?? dish?.corner_id ?? item.cornerId ?? item.corner_id ?? null;
-      const cornerId = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
-      const corner = cornerId ? cornersMap.get(cornerId) : null;
-      const cornerType = corner ? corner.cornerType : (item.cornerType || (cornerId ? 'outside' : null));
-      const quantity = Math.max(1, Math.min(50, Math.floor(Number(item.quantity ?? item.qty) || 1)));
-      let price = dish ? Math.max(1, Number(dish.price) || 0) : Math.max(1, Number(item.price) || 0);
-      let cornerPrice = null;
-      let ownerMarkup = 0;
-      if (cornerType === 'outside') {
-        const pRow = pricingMap.get(String(dish?.id || item.id || ''));
-        if (pRow) {
-          cornerPrice = Math.max(0, Number(pRow.corner_price ?? pRow.cornerPrice ?? 0));
-          ownerMarkup = Math.max(0, Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0));
-          price = Math.max(1, cornerPrice + ownerMarkup);
-        } else if (dish?.cornerPrice !== undefined || dish?.corner_price !== undefined || item.cornerPrice !== undefined) {
-          cornerPrice = Math.max(0, Number(dish?.cornerPrice ?? dish?.corner_price ?? item.cornerPrice ?? price));
-          ownerMarkup = Math.max(0, Number(dish?.ownerMarkup ?? dish?.owner_markup ?? item.ownerMarkup ?? 0));
-          price = Math.max(1, cornerPrice + ownerMarkup);
-        } else {
-          cornerPrice = price;
-          ownerMarkup = 0;
-        }
-      }
+      const resolved = this._resolveCatalogOrderItem(item, dishes, cornersMap, pricingMap);
       return {
-        id: item.id || dish?.id,
-        name: item.name || dish?.name || 'Item',
-        price,
-        quantity,
-        total: price * quantity,
-        ...(cornerId ? { cornerId, cornerName: corner?.name || cornerId, cornerType } : {}),
-        ...(cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {})
+        id: resolved.id,
+        name: resolved.name,
+        price: resolved.price,
+        quantity: resolved.quantity,
+        total: resolved.total,
+        ...(resolved.portionSel?.portion ? { portion: resolved.portionSel.portion.key, portionLabel: resolved.portionSel.portion.label } : {}),
+        ...(resolved.cornerId ? { cornerId: resolved.cornerId, cornerName: resolved.corner?.name || resolved.cornerId, cornerType: resolved.cornerType } : {}),
+        ...(resolved.cornerType === 'outside' ? { cornerPrice: resolved.cornerPrice, ownerMarkup: resolved.ownerMarkup } : {})
       };
     });
 

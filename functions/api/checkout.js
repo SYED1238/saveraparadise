@@ -18,6 +18,10 @@ import {
   computeBagPrepTimeRange
 } from './_corners.js';
 import { checkCustomerCodBlockedRest } from './_codBlock.js';
+import {
+  normalizePortionVariants,
+  resolveDishPortion
+} from './_portions.js';
 
 const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 const FALLBACK_SUPABASE_URL = isTestEnv ? '' : 'https://zrgkglwqkdxmwrgepnqh.supabase.co';
@@ -375,19 +379,24 @@ export async function onRequest(context) {
     const catalogMap = new Map();
     const hasAuthoritativeCatalog = Array.isArray(catalogDishes) && catalogDishes.length > 0;
 
+    const mergedAliasMap = new Map();
+    const registerCatalogDish = (d) => {
+      if (!d) return;
+      if (d.id) catalogMap.set(String(d.id), d);
+      if (d.name) catalogMap.set(String(d.name).toLowerCase(), d);
+      const variants = normalizePortionVariants(d.portion_variants ?? d.portionVariants);
+      const backupHalf = variants?.legacyPairBackup?.halfDish;
+      if (backupHalf?.id) mergedAliasMap.set(String(backupHalf.id), { dish: d, forcedPortion: 'half' });
+      if (backupHalf?.name) mergedAliasMap.set(String(backupHalf.name).toLowerCase(), { dish: d, forcedPortion: 'half' });
+    };
+
     if (hasAuthoritativeCatalog) {
       // Authoritative database catalogue: strictly only load server-side dishes.
       // Client-supplied body.catalogDishes MUST NEVER be merged into the authoritative catalogue.
-      catalogDishes.forEach(d => {
-        if (d && d.id) catalogMap.set(String(d.id), d);
-        if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
-      });
+      catalogDishes.forEach(registerCatalogDish);
     } else if (allowTestOverrides && Array.isArray(body?.catalogDishes)) {
       // In local automated test environments only, fallback to test fixture catalog if server catalog is offline
-      body.catalogDishes.forEach(d => {
-        if (d && d.id) catalogMap.set(String(d.id), d);
-        if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
-      });
+      body.catalogDishes.forEach(registerCatalogDish);
     }
 
     let subtotal = 0;
@@ -407,6 +416,7 @@ export async function onRequest(context) {
 
       let authoritativePrice = null;
       const itemId = item.id ? String(item.id) : null;
+      const aliasHit = mergedAliasMap.get(String(itemId || '')) || mergedAliasMap.get(String(item.name || '').toLowerCase()) || null;
       let matchedDish = null;
 
       if (catalogMap.size > 0) {
@@ -414,6 +424,8 @@ export async function onRequest(context) {
           matchedDish = catalogMap.get(itemId);
         } else if (item.name && catalogMap.has(String(item.name).toLowerCase())) {
           matchedDish = catalogMap.get(String(item.name).toLowerCase());
+        } else if (aliasHit?.dish) {
+          matchedDish = aliasHit.dish;
         } else {
           return jsonResponse({ error: `Item "${item.name || 'dish'}" is not recognized in the active menu` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
@@ -436,6 +448,8 @@ export async function onRequest(context) {
 
       let cornerPrice = null;
       let ownerMarkup = 0;
+      const requestedPortionRaw = item.portion ?? item.portionKey ?? item.variant ?? aliasHit?.forcedPortion ?? '';
+      let portionSel = null;
       if (matchedDish) {
         if (!resolveEffectiveDishInStock(matchedDish, storeSettings)) {
           return jsonResponse({ error: `Item "${matchedDish.name}" is currently out of stock` }, 400, Object.fromEntries(corsHeaders.entries()));
@@ -443,7 +457,16 @@ export async function onRequest(context) {
         if (!isDishAvailableNow(matchedDish, new Date(), storeSettings)) {
           return jsonResponse({ error: `Item "${matchedDish.name}" is not currently being served (outside serving hours)` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
-        authoritativePrice = Number(matchedDish.price);
+        portionSel = resolveDishPortion(matchedDish, requestedPortionRaw, item.name || '');
+        if (portionSel?.invalid) {
+          return jsonResponse({ error: `Invalid portion "${requestedPortionRaw}" selected for "${matchedDish.name}"` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (portionSel?.portion && portionSel.portion.inStock === false) {
+          return jsonResponse({ error: `Item "${matchedDish.name} (${portionSel.portion.label})" is currently out of stock` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        authoritativePrice = portionSel?.portion
+          ? Number(portionSel.portion.price)
+          : Number(matchedDish.price);
       }
 
       if (authoritativePrice === null || isNaN(authoritativePrice)) {
@@ -459,7 +482,11 @@ export async function onRequest(context) {
 
       if (cornerMeta && cornerMeta.cornerType === 'outside') {
         const pricingRow = cornerPricingMap.get(String(matchedDish?.id || itemId || ''));
-        if (pricingRow) {
+        if (portionSel?.portion && portionSel.portion.cornerPrice !== undefined) {
+          cornerPrice = Math.max(0, Number(portionSel.portion.cornerPrice) || 0);
+          ownerMarkup = Math.max(0, Number(portionSel.portion.ownerMarkup ?? 0) || 0);
+          authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
+        } else if (pricingRow && !portionSel?.portion) {
           cornerPrice = Math.max(0, Number(pricingRow.corner_price ?? pricingRow.cornerPrice ?? 0));
           ownerMarkup = Math.max(0, Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0));
           authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
@@ -501,12 +528,16 @@ export async function onRequest(context) {
         .map(x => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 120))
         .filter(Boolean)
         .slice(0, 40);
+      const verifiedItemName = portionSel?.portion
+        ? portionSel.formattedName
+        : String(matchedDish?.name || item.name || 'Dish');
       verifiedItems.push({
         id: matchedDish?.id || item.id || null,
-        name: String(matchedDish?.name || item.name || 'Dish').slice(0, 100),
+        name: verifiedItemName.slice(0, 100),
         price: authoritativePrice,
         quantity,
         total: itemTotal,
+        ...(portionSel?.portion ? { portion: portionSel.portion.key, portionLabel: portionSel.portion.label } : {}),
         ...(cornerId ? { cornerId, cornerName: cornerMeta?.name || cornerId, cornerType: cornerMeta?.cornerType || 'outside' } : {}),
         ...(cornerMeta?.cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {}),
         ...(safeSpice ? { spice: safeSpice } : {}),

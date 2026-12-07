@@ -4,7 +4,7 @@
 import './performanceGovernor.js';
 import './performanceTier.css';
 import confetti from 'canvas-confetti';
-import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText, computeEstimatedDeliveryEta, computeBagPrepTimeRange, resolveCornerPrepTimeRange, getCachedRoadRoute } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText, computeEstimatedDeliveryEta, computeBagPrepTimeRange, resolveCornerPrepTimeRange, getCachedRoadRoute, normalizePortionVariants, resolveDishPortion, formatDishNameWithPortion } from './dataService.js';
 import { supabase } from './supabaseClient.js';
 import {
   playNotificationSound,
@@ -334,30 +334,81 @@ function initStorefrontApp() {
     }, 1000);
   }
 
+  function findLiveDishAndPortionAlias(item, dishesList = null) {
+    if (!item || typeof dataService === 'undefined') return { dish: null, aliasPortion: '' };
+    const dishes = Array.isArray(dishesList)
+      ? dishesList
+      : (typeof dataService.getDishes === 'function' ? dataService.getDishes() : []);
+    const itemId = String(item.id || '');
+    const itemNameLower = String(item.name || '').trim().toLowerCase();
+    const direct = (typeof dataService.getDishById === 'function' ? dataService.getDishById(itemId) : null) ||
+      dishes.find(d => d && (d.id === itemId || (itemNameLower && String(d.name || '').trim().toLowerCase() === itemNameLower)));
+    if (direct) {
+      return { dish: direct, aliasPortion: '' };
+    }
+    for (const candidate of dishes) {
+      const halfSnap = candidate?.portionVariants?.legacyPairBackup?.halfDish;
+      if (halfSnap && ((itemId && halfSnap.id === itemId) || (itemNameLower && String(halfSnap.name || '').trim().toLowerCase() === itemNameLower))) {
+        return { dish: candidate, aliasPortion: 'half' };
+      }
+    }
+    return { dish: null, aliasPortion: '' };
+  }
+
+  function syncCartItemWithLiveDish(item, dishesList = null, { healImage = false } = {}) {
+    if (!item || typeof item !== 'object') return false;
+    const { dish: live, aliasPortion } = findLiveDishAndPortionAlias(item, dishesList);
+    if (!live) return false;
+    let changed = false;
+    if (live.id && item.id !== live.id) {
+      item.id = live.id;
+      changed = true;
+    }
+    if (healImage && live.image && (!item.image || item.image.includes('undefined') || item.image.includes('null') || item.image === '/images/crispy-chicken.jpg' || live.image !== item.image)) {
+      item.image = live.image;
+      changed = true;
+    }
+    const requestedPortion = item.portion || item.portionKey || aliasPortion || '';
+    const portionSel = resolveDishPortion(live, requestedPortion, item.name || '', { preferInStock: false });
+    const expectedPrice = portionSel?.portion ? Number(portionSel.portion.price) : Number(live.price);
+    const expectedName = portionSel?.portion ? portionSel.formattedName : live.name;
+    if (portionSel?.portion) {
+      if (item.portion !== portionSel.portion.key) {
+        item.portion = portionSel.portion.key;
+        changed = true;
+      }
+      if (item.portionLabel !== portionSel.portion.label) {
+        item.portionLabel = portionSel.portion.label;
+        changed = true;
+      }
+      if (item.baseName !== live.name) {
+        item.baseName = live.name;
+        changed = true;
+      }
+    }
+    if (Number.isFinite(expectedPrice) && expectedPrice > 0 && Number(item.price) !== expectedPrice) {
+      item.price = expectedPrice;
+      changed = true;
+    }
+    if (expectedName && item.name !== expectedName) {
+      item.name = expectedName;
+      changed = true;
+    }
+    return changed;
+  }
+
   // Load cart from localStorage if present
   try {
     const saved = localStorage.getItem('quickbite_cart');
     if (saved) {
       cart = JSON.parse(saved);
-      // Auto-heal cart items with fresh images from dataService if stale or empty
+      // Auto-heal cart items with fresh images, portions & authoritative pricing from dataService
       if (Array.isArray(cart) && typeof dataService !== 'undefined') {
         const dishes = dataService.getDishes();
         let healed = false;
         cart.forEach(item => {
-          const live = dishes.find(d => d.id === item.id);
-          if (live) {
-            if (live.image && (!item.image || item.image.includes('undefined') || item.image.includes('null') || item.image === '/images/crispy-chicken.jpg' || live.image !== item.image)) {
-              item.image = live.image;
-              healed = true;
-            }
-            if (Number.isFinite(Number(live.price)) && Number(live.price) > 0 && Number(item.price) !== Number(live.price)) {
-              item.price = Number(live.price);
-              healed = true;
-            }
-            if (live.name && item.name !== live.name) {
-              item.name = live.name;
-              healed = true;
-            }
+          if (syncCartItemWithLiveDish(item, dishes, { healImage: true })) {
+            healed = true;
           }
         });
         if (healed) {
@@ -1898,11 +1949,39 @@ function initStorefrontApp() {
     const liveDish = (typeof dataService !== 'undefined' && typeof dataService.getDishById === 'function' ? dataService.getDishById(item.id) : null) ||
                      allDishes.find(d => d.id === item.id || (item.name && d.name && d.name.toLowerCase() === item.name.toLowerCase()));
 
+    let resolvedPortion = null;
+    let normalizedCartItem = { ...item };
+
     if (liveDish) {
       if (liveDish.inStock === false) {
         showToast(`Sorry, "${liveDish.name || item.name}" will be back soon! ⏳`, 'info');
         return false;
       }
+      const portionSel = resolveDishPortion(
+        liveDish,
+        item.portion ?? item.portionKey ?? '',
+        item.name || '',
+        { preferInStock: !(item.portion || item.portionKey) }
+      );
+      if (portionSel?.invalid) {
+        return false;
+      }
+      if (portionSel?.portion) {
+        resolvedPortion = portionSel.portion;
+        if (resolvedPortion.inStock === false) {
+          showToast(`Sorry, "${liveDish.name} (${resolvedPortion.label})" will be back soon! ⏳`, 'info');
+          return false;
+        }
+        normalizedCartItem.portion = resolvedPortion.key;
+        normalizedCartItem.portionLabel = resolvedPortion.label;
+        normalizedCartItem.price = Number(resolvedPortion.price);
+        normalizedCartItem.baseName = liveDish.name;
+        normalizedCartItem.name = portionSel.formattedName;
+      } else {
+        delete normalizedCartItem.portion;
+        delete normalizedCartItem.portionLabel;
+      }
+
       const sched = getDishScheduleStatus(liveDish, new Date());
       if (!sched.isAvailable) {
         if (sched.status === 'countdown') {
@@ -1918,7 +1997,7 @@ function initStorefrontApp() {
       }
     }
 
-    const resolvedCornerId = liveDish?.cornerId || item.cornerId || null;
+    const resolvedCornerId = liveDish?.cornerId || normalizedCartItem.cornerId || null;
     if (resolvedCornerId && typeof dataService.getCornerById === 'function') {
       const corner = dataService.getCornerById(resolvedCornerId);
       const isCornerClosed = corner && (corner.isOpenByCorner === false || corner.isOpen === false);
@@ -1929,41 +2008,48 @@ function initStorefrontApp() {
     }
 
     const liveComboItems = normalizeComboItems(liveDish?.comboItems ?? liveDish?.combo_items);
-    const itemComboItems = normalizeComboItems(item.comboItems ?? item.combo_items);
+    const itemComboItems = normalizeComboItems(normalizedCartItem.comboItems ?? normalizedCartItem.combo_items);
     const resolvedComboItems = liveComboItems.length > 0 ? liveComboItems : itemComboItems;
 
     const normOpt = (v) => String(v || '').trim().toLowerCase();
     const hasCustomOptions = Boolean(item.spice || item.sauce);
-    const totalDishQty = cart.reduce((sum, i) => sum + (i && i.id === item.id ? (Number(i.quantity) || 0) : 0), 0);
+    const targetPortionNorm = normOpt(normalizedCartItem.portion);
+    const totalDishQty = cart.reduce((sum, i) => sum + (i && i.id === normalizedCartItem.id ? (Number(i.quantity) || 0) : 0), 0);
     if (totalDishQty + qty > 50) {
-      showToast(`Maximum limit of 50 units reached for "${item.name}"`, 'warning');
+      showToast(`Maximum limit of 50 units reached for "${normalizedCartItem.name}"`, 'warning');
       return false;
     }
 
     const existing = hasCustomOptions
       ? cart.find(i =>
-          i.id === item.id &&
+          i.id === normalizedCartItem.id &&
+          normOpt(i.portion) === targetPortionNorm &&
           normOpt(i.spice) === normOpt(item.spice) &&
           normOpt(i.sauce) === normOpt(item.sauce)
         )
-      : cart.find(i => i.id === item.id);
+      : cart.find(i => i.id === normalizedCartItem.id && normOpt(i.portion) === targetPortionNorm);
     if (existing) {
       if (existing.quantity >= 50) {
-        showToast(`Maximum limit of 50 units reached for "${item.name}"`, 'warning');
+        showToast(`Maximum limit of 50 units reached for "${normalizedCartItem.name}"`, 'warning');
         return false;
       }
       existing.quantity = Math.min(50, existing.quantity + qty);
       if (resolvedCornerId) existing.cornerId = resolvedCornerId;
+      if (resolvedPortion) {
+        existing.portion = resolvedPortion.key;
+        existing.portionLabel = resolvedPortion.label;
+        existing.baseName = liveDish?.name || existing.baseName;
+      }
       if (item.spice) existing.spice = item.spice;
       if (item.sauce) existing.sauce = item.sauce;
       if (resolvedComboItems.length > 0) existing.comboItems = resolvedComboItems;
-      if (Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
-        existing.price = Number(item.price);
+      if (Number.isFinite(Number(normalizedCartItem.price)) && Number(normalizedCartItem.price) > 0) {
+        existing.price = Number(normalizedCartItem.price);
       }
-      if (item.name) existing.name = item.name;
+      if (normalizedCartItem.name) existing.name = normalizedCartItem.name;
     } else {
       cart.push({
-        ...item,
+        ...normalizedCartItem,
         ...(resolvedCornerId ? { cornerId: resolvedCornerId } : {}),
         ...(resolvedComboItems.length > 0 ? { comboItems: resolvedComboItems } : {}),
         quantity: Math.min(50, qty)
@@ -1973,18 +2059,18 @@ function initStorefrontApp() {
     saveCart();
 
     // Trigger visual ballistic animation before hiding triggerElement on card
-    animateFlyToCart(triggerElement, item.image);
+    animateFlyToCart(triggerElement, normalizedCartItem.image);
 
     renderCart();
 
-    showToast(`Added ${qty > 1 ? qty + 'x ' : ''}${item.name} to basket! 🛒`, 'success');
+    showToast(`Added ${qty > 1 ? qty + 'x ' : ''}${normalizedCartItem.name} to basket! 🛒`, 'success');
     if (typeof prewarmTurnstile === 'function') prewarmTurnstile();
     return true;
   }
 
   function getCartEntryKey(item) {
     if (!item) return '';
-    return `${String(item.id || '')}::${String(item.spice || '').trim().toLowerCase()}::${String(item.sauce || '').trim().toLowerCase()}`;
+    return `${String(item.id || '')}::${String(item.portion || '').trim().toLowerCase()}::${String(item.spice || '').trim().toLowerCase()}::${String(item.sauce || '').trim().toLowerCase()}`;
   }
 
   function removeFromCart(id, targetKey = null) {
@@ -2016,6 +2102,13 @@ function initStorefrontApp() {
           showToast(`Sorry, "${liveDish.name || item.name}" will be back soon! 🍗`, 'info');
           return;
         }
+        if (item.portion) {
+          const portionInfo = resolveDishPortion(liveDish, item.portion, item.name);
+          if (portionInfo?.portion && portionInfo.portion.inStock === false) {
+            showToast(`Sorry, "${liveDish.name} (${portionInfo.portion.label})" will be back soon! 🍗`, 'info');
+            return;
+          }
+        }
         const sched = getDishScheduleStatus(liveDish, new Date());
         if (!sched.isAvailable) {
           showToast(`🕒 "${liveDish.name || item.name}" is currently outside serving hours.`, 'info');
@@ -2045,11 +2138,18 @@ function initStorefrontApp() {
 
   function updateMenuCardSteppers() {
     const cartQtyMap = new Map();
+    const cartPortionQtyMap = new Map();
     if (Array.isArray(cart)) {
       for (let i = 0; i < cart.length; i++) {
         const item = cart[i];
         if (item && item.id) {
-          cartQtyMap.set(item.id, (cartQtyMap.get(item.id) || 0) + (Number(item.quantity) || 0));
+          const q = Number(item.quantity) || 0;
+          cartQtyMap.set(item.id, (cartQtyMap.get(item.id) || 0) + q);
+          const pKey = String(item.portion || '').trim().toLowerCase();
+          if (pKey) {
+            const k = `${item.id}::${pKey}`;
+            cartPortionQtyMap.set(k, (cartPortionQtyMap.get(k) || 0) + q);
+          }
         }
       }
     }
@@ -2064,12 +2164,15 @@ function initStorefrontApp() {
       const dishId = card.getAttribute('data-id') || addBtn?.getAttribute('data-id');
       if (!dishId) continue;
 
+      const selectedPortion = String(card.getAttribute('data-selected-portion') || addBtn?.getAttribute('data-portion') || '').trim().toLowerCase();
       const isUnavailableCard =
         card.classList.contains('is-out-of-stock') ||
         card.classList.contains('is-scheduled-countdown') ||
         card.classList.contains('is-scheduled-inactive') ||
         addBtn?.hasAttribute('disabled');
-      const qty = isUnavailableCard ? 0 : (cartQtyMap.get(dishId) || 0);
+      const qty = isUnavailableCard
+        ? 0
+        : (selectedPortion ? (cartPortionQtyMap.get(`${dishId}::${selectedPortion}`) || 0) : (cartQtyMap.get(dishId) || 0));
       let stepper = card.querySelector('.dish-card-stepper');
 
       if (qty > 0) {
@@ -2082,13 +2185,13 @@ function initStorefrontApp() {
           stepper.setAttribute('role', 'group');
           stepper.setAttribute('aria-label', `Quantity controls for ${addBtn?.getAttribute('data-name') || 'dish'}`);
           stepper.innerHTML = `
-            <button type="button" class="card-stepper-btn card-stepper-minus" data-id="${escapeHtml(dishId)}" aria-label="Decrease quantity" title="Decrease">
+            <button type="button" class="card-stepper-btn card-stepper-minus" data-id="${escapeHtml(dishId)}" data-portion="${escapeHtml(selectedPortion)}" aria-label="Decrease quantity" title="Decrease">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="5" y1="12" x2="19" y2="12"></line>
               </svg>
             </button>
             <span class="card-stepper-qty" aria-live="polite">${qty}</span>
-            <button type="button" class="card-stepper-btn card-stepper-plus" data-id="${escapeHtml(dishId)}" aria-label="Increase quantity" title="Increase">
+            <button type="button" class="card-stepper-btn card-stepper-plus" data-id="${escapeHtml(dishId)}" data-portion="${escapeHtml(selectedPortion)}" aria-label="Increase quantity" title="Increase">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="12" y1="5" x2="12" y2="19"></line>
                 <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -2103,6 +2206,10 @@ function initStorefrontApp() {
           }
         } else {
           if (stepper.style.display === 'none') stepper.style.display = 'inline-flex';
+          const minusEl = stepper.querySelector('.card-stepper-minus');
+          const plusEl = stepper.querySelector('.card-stepper-plus');
+          if (minusEl) minusEl.setAttribute('data-portion', selectedPortion);
+          if (plusEl) plusEl.setAttribute('data-portion', selectedPortion);
           const qtyEl = stepper.querySelector('.card-stepper-qty');
           if (qtyEl && qtyEl.textContent !== String(qty)) {
             qtyEl.textContent = String(qty);
@@ -2334,20 +2441,11 @@ function initStorefrontApp() {
 
   function renderCart() {
     if (Array.isArray(cart) && cart.length > 0 && typeof dataService !== 'undefined') {
+      const liveDishesList = typeof dataService.getDishes === 'function' ? dataService.getDishes() : [];
       let cartChanged = false;
       cart.forEach(item => {
-        const live = (typeof dataService.getDishById === 'function')
-          ? (dataService.getDishById(item.id) || (dataService.getDishes && dataService.getDishes().find(d => d.name === item.name)))
-          : null;
-        if (live) {
-          if (Number.isFinite(Number(live.price)) && Number(live.price) > 0 && Number(item.price) !== Number(live.price)) {
-            item.price = Number(live.price);
-            cartChanged = true;
-          }
-          if (live.name && item.name !== live.name) {
-            item.name = live.name;
-            cartChanged = true;
-          }
+        if (syncCartItemWithLiveDish(item, liveDishesList, { healImage: false })) {
+          cartChanged = true;
         }
       });
       if (cartChanged) {
@@ -2480,7 +2578,10 @@ function initStorefrontApp() {
       if (safeImage && item.image !== safeImage) {
         item.image = safeImage;
       }
-      const isSoldOut = liveDish && liveDish.inStock === false;
+      const livePortion = (liveDish && (item.portion || item.portionKey))
+        ? resolveDishPortion(liveDish, item.portion || item.portionKey, item.name || '')?.portion
+        : null;
+      const isSoldOut = liveDish && (liveDish.inStock === false || (livePortion && livePortion.inStock === false));
       const sched = liveDish ? getDishScheduleStatus(liveDish, new Date()) : null;
       const isScheduleUnavailable = Boolean(sched && !sched.isAvailable && !isSoldOut);
 
@@ -2971,11 +3072,20 @@ function initStorefrontApp() {
   const modalQtyText = document.getElementById('modal-qty-text');
   const modalSubmitPrice = document.getElementById('modal-submit-price');
   const btnModalAddCart = document.getElementById('btn-modal-add-cart');
+  const portionPillsWrap = document.getElementById('detail-portion-group-wrap');
+  const portionPillsGroup = document.getElementById('detail-portion-group');
   const spicePillsGroup = document.getElementById('detail-spice-group');
   const saucePillsGroup = document.getElementById('detail-sauce-group');
 
   let activeDetailItem = null;
   let activeDetailQty = 1;
+  let activeDetailPortion = null;
+
+  function getActiveDetailPortionObj() {
+    if (!activeDetailItem) return null;
+    const sel = resolveDishPortion(activeDetailItem, activeDetailPortion || '', '', { preferInStock: !activeDetailPortion });
+    return sel?.portion || null;
+  }
 
   function getDishClosedCornerInfo(dish) {
     const cid = dish?.cornerId || dish?.corner_id || null;
@@ -2991,9 +3101,11 @@ function initStorefrontApp() {
 
   function updateModalSubmitPrice() {
     if (!activeDetailItem) return;
-    const isOut = activeDetailItem.inStock === false;
+    const portionObj = getActiveDetailPortionObj();
+    const isOut = activeDetailItem.inStock === false || (portionObj && portionObj.inStock === false);
     const closedCorner = getDishClosedCornerInfo(activeDetailItem);
-    const total = activeDetailItem.price * activeDetailQty;
+    const unitPrice = portionObj ? Number(portionObj.price) : Number(activeDetailItem.price || 0);
+    const total = unitPrice * activeDetailQty;
     if (modalSubmitPrice) modalSubmitPrice.textContent = `₹${Math.round(total)}`;
     if (modalQtyText) modalQtyText.textContent = activeDetailQty;
 
@@ -3249,25 +3361,58 @@ function initStorefrontApp() {
     };
   }
 
-  function renderFoodDetailPriceHtml(dish, liveSettings = dataService.getSettings()) {
+  function renderFoodDetailPriceHtml(dish, liveSettings = dataService.getSettings(), portionKeyOverride = activeDetailPortion) {
     if (!foodDetailPrice || !dish) return;
+    const portionSel = resolveDishPortion(dish, portionKeyOverride || '', '', { preferInStock: !portionKeyOverride });
+    const activePortion = portionSel?.portion || null;
+    const basePrice = activePortion ? Number(activePortion.price) : Number(dish.price);
+    const origPrice = activePortion ? (activePortion.originalPrice ? Number(activePortion.originalPrice) : 0) : (dish.originalPrice ? Number(dish.originalPrice) : 0);
     const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, liveSettings);
     const dealState = getDishDealVisualState(dish, offerBreakdown, liveSettings);
     if (dealState.showDeal) {
       const lockIcon = dealState.isUnlocked ? 'fa-lock-open' : 'fa-lock';
       const discountPct = Math.min(50, Math.max(1, Number(dealState.discountPct) || 15));
-      const dealPrice = Math.max(1, Math.round(dish.price * (1 - discountPct / 100)));
-      foodDetailPrice.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${dealState.minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span> <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(dish.price)}</span>`;
-    } else if (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) {
-      foodDetailPrice.innerHTML = `₹${Math.round(dish.price)} <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(dish.originalPrice)}</span>`;
+      const dealPrice = Math.max(1, Math.round(basePrice * (1 - discountPct / 100)));
+      foodDetailPrice.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${dealState.minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span> <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(basePrice)}</span>`;
+    } else if (origPrice && origPrice > basePrice) {
+      foodDetailPrice.innerHTML = `₹${Math.round(basePrice)} <span class="meta-strike-price" style="text-decoration: line-through; opacity: 0.6; font-size: 0.85em; margin-left: 6px;">₹${Math.round(origPrice)}</span>`;
     } else {
-      foodDetailPrice.textContent = `₹${Math.round(dish.price)}`;
+      foodDetailPrice.textContent = `₹${Math.round(basePrice)}`;
     }
   }
 
-  function openFoodDetail(dish) {
+  function openFoodDetail(dish, preferredPortion = '') {
     activeDetailItem = dish;
     activeDetailQty = 1;
+    const portionSel = resolveDishPortion(dish, preferredPortion || '', '', { preferInStock: true });
+    activeDetailPortion = portionSel?.portion ? portionSel.portion.key : null;
+
+    if (portionPillsWrap && portionPillsGroup) {
+      if (portionSel?.variants?.enabled) {
+        portionPillsWrap.style.display = '';
+        portionPillsGroup.innerHTML = portionSel.variants.portions.map(p => {
+          const isAct = p.key === activeDetailPortion;
+          const isPortionOut = p.inStock === false;
+          return `<button type="button" class="custom-choice-pill ${isAct ? 'active' : ''} ${isPortionOut ? 'is-portion-sold-out' : ''}" data-portion="${escapeHtml(p.key)}" ${isPortionOut ? 'disabled aria-disabled="true"' : ''}>${escapeHtml(p.label)} • ₹${Math.round(p.price)}${isPortionOut ? ' (Out)' : ''}</button>`;
+        }).join('');
+
+        portionPillsGroup.querySelectorAll('.custom-choice-pill').forEach(pill => {
+          pill.addEventListener('click', () => {
+            if (pill.disabled) return;
+            const nextKey = pill.getAttribute('data-portion');
+            if (!nextKey) return;
+            activeDetailPortion = nextKey;
+            portionPillsGroup.querySelectorAll('.custom-choice-pill').forEach(p => p.classList.toggle('active', p === pill));
+            const liveSettings = (typeof dataService !== 'undefined' && dataService.getSettings) ? dataService.getSettings() : {};
+            renderFoodDetailPriceHtml(activeDetailItem, liveSettings, activeDetailPortion);
+            updateModalSubmitPrice();
+          });
+        });
+      } else {
+        portionPillsWrap.style.display = 'none';
+        portionPillsGroup.innerHTML = '';
+      }
+    }
 
     if (foodDetailImg) {
       const modalHero = foodDetailImg.closest('.food-modal-hero');
@@ -3283,7 +3428,7 @@ function initStorefrontApp() {
     if (foodDetailTitle) foodDetailTitle.textContent = dish.name;
     if (foodDetailPrice) {
       const liveSettings = (typeof dataService !== 'undefined' && dataService.getSettings) ? dataService.getSettings() : {};
-      renderFoodDetailPriceHtml(dish, liveSettings);
+      renderFoodDetailPriceHtml(dish, liveSettings, activeDetailPortion);
     }
     if (foodDetailCat) foodDetailCat.textContent = dish.category;
     const rawComboItems = normalizeComboItems(dish.comboItems ?? dish.combo_items);
@@ -3488,7 +3633,8 @@ function initStorefrontApp() {
   if (modalQtyMinus) {
     modalQtyMinus.addEventListener('click', () => {
       if (!activeDetailItem) return;
-      if (activeDetailItem.inStock === false) return;
+      const portionObj = getActiveDetailPortionObj();
+      if (activeDetailItem.inStock === false || (portionObj && portionObj.inStock === false)) return;
       const sched = getDishScheduleStatus(activeDetailItem, new Date());
       if (!sched.isAvailable) return;
       if (activeDetailQty > 1) {
@@ -3501,8 +3647,9 @@ function initStorefrontApp() {
   if (modalQtyPlus) {
     modalQtyPlus.addEventListener('click', () => {
       if (!activeDetailItem) return;
-      if (activeDetailItem.inStock === false) {
-        showToast(`Sorry, "${activeDetailItem.name}" will be back soon! 🍗`, 'info');
+      const portionObj = getActiveDetailPortionObj();
+      if (activeDetailItem.inStock === false || (portionObj && portionObj.inStock === false)) {
+        showToast(`Sorry, "${activeDetailItem.name}${portionObj ? ` (${portionObj.label})` : ''}" will be back soon! 🍗`, 'info');
         return;
       }
       const sched = getDishScheduleStatus(activeDetailItem, new Date());
@@ -3522,8 +3669,9 @@ function initStorefrontApp() {
   if (btnModalAddCart) {
     btnModalAddCart.addEventListener('click', () => {
       if (!activeDetailItem) return;
-      if (activeDetailItem.inStock === false) {
-        showToast(`Sorry, "${activeDetailItem.name}" will be back soon! 🍗`, 'info');
+      const portionObj = getActiveDetailPortionObj();
+      if (activeDetailItem.inStock === false || (portionObj && portionObj.inStock === false)) {
+        showToast(`Sorry, "${activeDetailItem.name}${portionObj ? ` (${portionObj.label})` : ''}" will be back soon! 🍗`, 'info');
         return;
       }
       const closedCorner = getDishClosedCornerInfo(activeDetailItem);
@@ -3549,8 +3697,9 @@ function initStorefrontApp() {
       const activeComboItems = normalizeComboItems(activeDetailItem.comboItems ?? activeDetailItem.combo_items);
       const added = addToCart({
         id: activeDetailItem.id,
-        name: activeDetailItem.name,
-        price: activeDetailItem.price,
+        name: portionObj ? formatDishNameWithPortion(activeDetailItem.name, portionObj.label) : activeDetailItem.name,
+        ...(portionObj ? { baseName: activeDetailItem.name, portion: portionObj.key, portionLabel: portionObj.label } : {}),
+        price: portionObj ? Number(portionObj.price) : activeDetailItem.price,
         image: activeDetailItem.image,
         ...(activeDetailItem.cornerId ? { cornerId: activeDetailItem.cornerId } : {}),
         spice: selectedSpice,
@@ -3564,10 +3713,145 @@ function initStorefrontApp() {
     });
   }
 
-  // Unified High-Performance Delegated Menu Handler (Add-to-cart + Food Detail Modals + Stepper)
+  function buildCardPortionPillsHtml(variants, activeKey = '') {
+    if (!variants || !variants.enabled || !Array.isArray(variants.portions) || variants.portions.length < 2) {
+      return '';
+    }
+    return `<div class="card-portion-pills" role="group" aria-label="Choose portion size">${variants.portions.map(p => {
+      const isAct = p.key === activeKey;
+      const isOut = p.inStock === false;
+      return `<button type="button" class="card-portion-pill ${isAct ? 'active' : ''} ${isOut ? 'is-portion-sold-out' : ''}" data-portion="${escapeHtml(p.key)}" data-price="${Math.round(p.price)}" ${isOut ? 'disabled aria-disabled="true" title="Sold Out"' : ''}>${escapeHtml(p.label)} ₹${Math.round(p.price)}</button>`;
+    }).join('')}</div>`;
+  }
+
+  function formatStorefrontCardPriceHtml(basePrice, origPrice, dish, offerBreakdown, settings) {
+    const dealState = getDishDealVisualState(dish, offerBreakdown, settings);
+    if (dealState.showDeal) {
+      const lockIcon = dealState.isUnlocked ? 'fa-lock-open' : 'fa-lock';
+      const discountPct = Number(dealState.discountPct || 15);
+      const dealPrice = Math.max(1, Math.round(basePrice * (1 - discountPct / 100)));
+      return `<span class="meta-deal-price" title="Unlock on orders ₹${dealState.minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span><span class="meta-strike-price">₹${Math.round(basePrice)}</span>`;
+    }
+    if (origPrice && Number(origPrice) > Number(basePrice)) {
+      return `₹${Math.round(basePrice)} <span class="meta-strike-price">₹${Math.round(origPrice)}</span>`;
+    }
+    return `₹${Math.round(basePrice)}`;
+  }
+
+  function syncCardPortionDisplay(card, dish, offerBreakdown, settings) {
+    if (!card || !dish) return;
+    const requestedPortion = card.getAttribute('data-selected-portion') || '';
+    const portionSel = resolveDishPortion(dish, requestedPortion, '', { preferInStock: true });
+    const hasVariants = Boolean(portionSel?.variants?.enabled && portionSel.portion);
+    const isRecentCard = card.classList.contains('recent-order-card');
+    const infoContainer = isRecentCard
+      ? card.querySelector('.recent-order-body')
+      : card.querySelector('.recipe-bottom-info');
+    const metaSubOrFooter = isRecentCard
+      ? card.querySelector('.recent-order-footer')
+      : card.querySelector('.recipe-meta-sub');
+    let pillsWrap = card.querySelector('.card-portion-pills');
+
+    if (hasVariants) {
+      let activePortion = portionSel.portion;
+      if (activePortion.inStock === false) {
+        const alt = portionSel.variants.portions.find(p => p.inStock !== false);
+        if (alt) activePortion = alt;
+      }
+      card.setAttribute('data-selected-portion', activePortion.key);
+      const nextPillsHtml = buildCardPortionPillsHtml(portionSel.variants, activePortion.key);
+      if (infoContainer && nextPillsHtml) {
+        if (pillsWrap) {
+          pillsWrap.outerHTML = nextPillsHtml;
+        } else if (metaSubOrFooter) {
+          metaSubOrFooter.insertAdjacentHTML('beforebegin', nextPillsHtml);
+        } else {
+          infoContainer.insertAdjacentHTML('beforeend', nextPillsHtml);
+        }
+      }
+
+      const activePrice = Math.round(Number(activePortion.price) || Number(dish.price) || 0);
+      const activeOrig = (activePortion.originalPrice && Number(activePortion.originalPrice) > activePrice)
+        ? Math.round(Number(activePortion.originalPrice))
+        : 0;
+      const formattedName = formatDishNameWithPortion(dish.name, activePortion.label);
+      card.setAttribute('data-base-price', String(activePrice));
+      card.setAttribute('data-original-price', String(activeOrig));
+
+      const priceEl = isRecentCard
+        ? card.querySelector('.recent-order-price-wrap')
+        : card.querySelector('.meta-price');
+      if (priceEl) {
+        priceEl.innerHTML = isRecentCard
+          ? buildRecentOrderPriceHtml(activePrice, activeOrig, getDishDealVisualState(dish, offerBreakdown, settings), settings)
+          : formatStorefrontCardPriceHtml(activePrice, activeOrig, dish, offerBreakdown, settings);
+      }
+
+      const addBtn = card.querySelector('.btn-add-cart');
+      if (addBtn) {
+        addBtn.setAttribute('data-price', String(activePrice));
+        addBtn.setAttribute('data-name', formattedName);
+        addBtn.setAttribute('data-portion', activePortion.key);
+        addBtn.setAttribute('aria-label', `Add ${formattedName} to cart`);
+      }
+    } else {
+      card.removeAttribute('data-selected-portion');
+      if (pillsWrap) pillsWrap.remove();
+      const basePrice = Math.round(Number(dish.price) || 0);
+      const origPrice = (dish.originalPrice && Number(dish.originalPrice) > basePrice) ? Math.round(Number(dish.originalPrice)) : 0;
+      const priceEl = isRecentCard
+        ? card.querySelector('.recent-order-price-wrap')
+        : card.querySelector('.meta-price');
+      if (priceEl && !isRecentCard) {
+        priceEl.innerHTML = formatStorefrontCardPriceHtml(basePrice, origPrice, dish, offerBreakdown, settings);
+      }
+      const addBtn = card.querySelector('.btn-add-cart');
+      if (addBtn) {
+        addBtn.removeAttribute('data-portion');
+        addBtn.setAttribute('data-price', String(dish.price));
+        addBtn.setAttribute('data-name', dish.name);
+      }
+    }
+  }
+
+  function handleCardStepperDelta(id, delta, btnEl, cardEl) {
+    if (!id) return;
+    const rawPortion = String(btnEl?.getAttribute('data-portion') || cardEl?.getAttribute('data-selected-portion') || '').trim().toLowerCase();
+    const normOpt = (v) => String(v || '').trim().toLowerCase();
+    const matched = rawPortion
+      ? cart.find(i => i && i.id === id && normOpt(i.portion) === rawPortion)
+      : cart.find(i => i && i.id === id);
+    updateQuantity(id, delta, matched ? getCartEntryKey(matched) : null);
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      try { navigator.vibrate(12); } catch (_) {}
+    }
+  }
+
+  // Unified High-Performance Delegated Menu Handler (Add-to-cart + Food Detail Modals + Stepper + Portions)
   const menuContainerEl = document.getElementById('menu-section');
   if (menuContainerEl) {
     menuContainerEl.addEventListener('click', (e) => {
+      // 0. Check if a portion pill (Half / Full) on card was clicked
+      const portionPill = e.target.closest('.card-portion-pill');
+      if (portionPill) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (portionPill.disabled) return;
+        const cardEl = portionPill.closest('.recipe-card, .recent-order-card');
+        const dishId = cardEl?.getAttribute('data-id') || cardEl?.querySelector('.btn-add-cart')?.getAttribute('data-id');
+        const nextPortion = portionPill.getAttribute('data-portion');
+        const liveDish = (dishId && typeof dataService.getDishById === 'function' ? dataService.getDishById(dishId) : null) ||
+          dataService.getDishes().find(d => d.id === dishId);
+        if (cardEl && liveDish && nextPortion) {
+          cardEl.setAttribute('data-selected-portion', nextPortion);
+          const settings = dataService.getSettings();
+          const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+          syncCardPortionDisplay(cardEl, liveDish, offerBreakdown, settings);
+          updateMenuCardSteppers();
+        }
+        return;
+      }
+
       // 1. Check if an add-to-cart button was clicked
       const addBtn = e.target.closest('.btn-add-cart');
       if (addBtn) {
@@ -3593,9 +3877,12 @@ function initStorefrontApp() {
           showToast('Sorry, this dish will be back soon! 🍗', 'info');
           return;
         }
+        const cardEl = addBtn.closest('.recipe-card, .recent-order-card');
+        const selectedPortion = addBtn.getAttribute('data-portion') || cardEl?.getAttribute('data-selected-portion') || '';
         const item = {
           id: addBtn.getAttribute('data-id'),
           name: addBtn.getAttribute('data-name'),
+          ...(selectedPortion ? { portion: selectedPortion } : {}),
           price: parseFloat(addBtn.getAttribute('data-price')),
           image: addBtn.getAttribute('data-image')
         };
@@ -3608,12 +3895,7 @@ function initStorefrontApp() {
       if (plusBtn) {
         e.stopPropagation();
         const id = plusBtn.getAttribute('data-id');
-        if (id) {
-          updateQuantity(id, 1);
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            try { navigator.vibrate(12); } catch (_) {}
-          }
-        }
+        handleCardStepperDelta(id, 1, plusBtn, plusBtn.closest('.recipe-card, .recent-order-card'));
         return;
       }
 
@@ -3622,12 +3904,7 @@ function initStorefrontApp() {
       if (minusBtn) {
         e.stopPropagation();
         const id = minusBtn.getAttribute('data-id');
-        if (id) {
-          updateQuantity(id, -1);
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            try { navigator.vibrate(12); } catch (_) {}
-          }
-        }
+        handleCardStepperDelta(id, -1, minusBtn, minusBtn.closest('.recipe-card, .recent-order-card'));
         return;
       }
 
@@ -3640,18 +3917,19 @@ function initStorefrontApp() {
       // 4. Check if food card was clicked (for detail modal)
       const card = e.target.closest('.recipe-card, .recent-order-card');
       if (card) {
-        if (e.target.closest('.btn-glass-add') || e.target.closest('.btn-add-cart') || e.target.closest('.dish-action-slot') || e.target.closest('.dish-card-stepper')) return;
+        if (e.target.closest('.btn-glass-add') || e.target.closest('.btn-add-cart') || e.target.closest('.dish-action-slot') || e.target.closest('.dish-card-stepper') || e.target.closest('.card-portion-pills')) return;
         try {
           const btn = card.querySelector('.btn-add-cart') || card.querySelector('[data-id]');
           const id = btn?.getAttribute('data-id') || card.getAttribute('data-id') || card.id?.replace(/^card-/, '');
           const name = btn?.getAttribute('data-name') || card.querySelector('.recipe-title, .recent-order-title')?.textContent || 'Special Dish';
           const price = parseFloat(btn?.getAttribute('data-price') || card.querySelector('.meta-price')?.textContent?.replace(/[^\d.]/g, '') || '70');
           const image = btn?.getAttribute('data-image') || card.querySelector('.recipe-img, .recent-order-img')?.getAttribute('src') || '';
+          const preferredPortion = card.getAttribute('data-selected-portion') || '';
 
           const liveDish = (typeof dataService.getDishById === 'function' ? dataService.getDishById(id) : null) || dataService.getDishes().find(d => d.id === id);
           const dish = getEnrichedDishDetail(liveDish || { id, name, price, image });
 
-          if (dish) openFoodDetail(dish);
+          if (dish) openFoodDetail(dish, preferredPortion);
         } catch (err) {
           console.warn('Could not open dish modal:', err);
         }
@@ -3803,28 +4081,12 @@ function initStorefrontApp() {
         badgeEl.style.display = 'none';
       }
 
-      // 4. Live Sync Price (isolated per outlet offer base)
-      const priceEl = card.querySelector('.meta-price');
-      if (priceEl) {
-        const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
-        const dealState = getDishDealVisualState(dish, offerBreakdown, settings);
-        if (dealState.showDeal) {
-          const lockIcon = dealState.isUnlocked ? 'fa-lock-open' : 'fa-lock';
-          const discountPct = Number(dealState.discountPct || 15);
-          const dealPrice = Math.max(1, Math.round(dish.price * (1 - discountPct / 100)));
-          priceEl.innerHTML = `<span class="meta-deal-price" title="Unlock on orders ₹${dealState.minOrder}+"><i class="fa-solid ${lockIcon}" style="font-size:0.75em; margin-right:3px;"></i>₹${dealPrice}</span><span class="meta-strike-price">₹${Math.round(dish.price)}</span>`;
-        } else if (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) {
-          priceEl.innerHTML = `₹${Math.round(dish.price)} <span class="meta-strike-price">₹${Math.round(dish.originalPrice)}</span>`;
-        } else {
-          priceEl.textContent = `₹${Math.round(dish.price)}`;
-        }
-      }
+      // 4. Live Sync Price, Half/Full Portion Pills & Add-to-Cart Data Attributes
+      const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+      syncCardPortionDisplay(card, dish, offerBreakdown, settings);
 
-      // 5. Live Sync Add to Cart Button Data Attributes
       const addBtn = card.querySelector('.btn-add-cart');
       if (addBtn) {
-        addBtn.setAttribute('data-price', dish.price);
-        addBtn.setAttribute('data-name', dish.name);
         addBtn.setAttribute('data-image', dish.image);
         if (dish.inStock === false) {
           addBtn.setAttribute('disabled', 'true');
@@ -4035,10 +4297,18 @@ function initStorefrontApp() {
         statusHtml = `<span class="recent-order-status-pill">${escapeHtml(sched.message || 'Not serving now')}</span>`;
       }
 
-      const basePrice = Math.round(Number(dish.price) || 0);
-      const origPrice = (dish.originalPrice && Number(dish.originalPrice) > basePrice) ? Math.round(Number(dish.originalPrice)) : 0;
+      const recentPortionSel = resolveDishPortion(dish, dish.lastOrderedPortion || '', '', { preferInStock: true });
+      const activeRecentPortion = recentPortionSel?.portion || null;
+      const basePrice = Math.round(Number(activeRecentPortion ? activeRecentPortion.price : dish.price) || 0);
+      const origRaw = activeRecentPortion ? activeRecentPortion.originalPrice : dish.originalPrice;
+      const origPrice = (origRaw && Number(origRaw) > basePrice) ? Math.round(Number(origRaw)) : 0;
       const dishDealState = getDishDealVisualState(dish, offerBreakdown, settings);
       const priceHtml = buildRecentOrderPriceHtml(basePrice, origPrice, dishDealState, settings);
+      const recentPortionPillsHtml = (recentPortionSel?.variants?.enabled && activeRecentPortion)
+        ? buildCardPortionPillsHtml(recentPortionSel.variants, activeRecentPortion.key)
+        : '';
+      const recentPortionKey = activeRecentPortion ? activeRecentPortion.key : '';
+      const recentAddName = escapeHtml(activeRecentPortion ? formatDishNameWithPortion(dish.name, activeRecentPortion.label) : (dish.name || 'Special Dish'));
 
       const btnLabel = isSoldOut ? 'Sold Out' : (isUnavailable ? 'Later' : 'Add +');
       const cardClass = [
@@ -4052,7 +4322,7 @@ function initStorefrontApp() {
       const safeCornerId = escapeHtml(dish.cornerId || '');
 
       return `
-        <article class="${cardClass}" data-id="${safeId}" data-corner-id="${safeCornerId}" data-category="${safeCat}" data-base-price="${basePrice}" data-original-price="${origPrice}">
+        <article class="${cardClass}" data-id="${safeId}" ${recentPortionKey ? `data-selected-portion="${escapeHtml(recentPortionKey)}"` : ''} data-corner-id="${safeCornerId}" data-category="${safeCat}" data-base-price="${basePrice}" data-original-price="${origPrice}">
           <div class="recent-order-card-inner">
             <img src="${safeImg}" alt="${safeName}" class="recent-order-img" loading="lazy" />
             <div class="recent-order-overlay"></div>
@@ -4062,6 +4332,7 @@ function initStorefrontApp() {
             <div class="recent-order-body">
               ${statusHtml}
               <h4 class="recent-order-title">${safeName}</h4>
+              ${recentPortionPillsHtml}
               <div class="recent-order-footer">
                 <div class="recent-order-price-wrap">${priceHtml}</div>
                 <div class="recent-order-action">
@@ -4069,7 +4340,8 @@ function initStorefrontApp() {
                     type="button"
                     class="btn-glass-add btn-add-cart"
                     data-id="${safeId}"
-                    data-name="${safeName}"
+                    data-name="${recentAddName}"
+                    ${recentPortionKey ? `data-portion="${escapeHtml(recentPortionKey)}"` : ''}
                     data-price="${basePrice}"
                     data-image="${safeImg}"
                     ${isUnavailable ? 'disabled aria-disabled="true"' : ''}
@@ -5063,8 +5335,16 @@ function initStorefrontApp() {
       ? sanitizeDishImageUrl(dish.image || '/biryani-plate-1.png')
       : (dish.image || '/biryani-plate-1.png');
     const safeCardImg = escapeHtml(rawCardImg);
-    const rawPrice = Math.max(0, Math.round(Number(dish.price) || 0));
-    const origNum = (dish.originalPrice && Number(dish.originalPrice) > rawPrice) ? Math.round(Number(dish.originalPrice)) : 0;
+    const cornerPortionSel = resolveDishPortion(dish, '', '', { preferInStock: true });
+    const activeCornerPortion = cornerPortionSel?.portion || null;
+    const rawPrice = Math.max(0, Math.round(Number(activeCornerPortion ? activeCornerPortion.price : dish.price) || 0));
+    const origRaw = activeCornerPortion ? activeCornerPortion.originalPrice : dish.originalPrice;
+    const origNum = (origRaw && Number(origRaw) > rawPrice) ? Math.round(Number(origRaw)) : 0;
+    const cornerPortionPillsHtml = (cornerPortionSel?.variants?.enabled && activeCornerPortion)
+      ? buildCardPortionPillsHtml(cornerPortionSel.variants, activeCornerPortion.key)
+      : '';
+    const cornerPortionKey = activeCornerPortion ? activeCornerPortion.key : '';
+    const cornerAddName = escapeHtml(activeCornerPortion ? formatDishNameWithPortion(dishName, activeCornerPortion.label) : dishName);
 
     const offerBreakdown = precomputedBreakdown || getCartOfferBreakdown(cart, appliedPromo, settings);
     const cornerDishRef = corner?.id ? { ...dish, cornerId: corner.id } : dish;
@@ -5123,6 +5403,7 @@ function initStorefrontApp() {
       <article
         class="${extraClasses}"
         data-id="${safeDishId}"
+        ${cornerPortionKey ? `data-selected-portion="${escapeHtml(cornerPortionKey)}"` : ''}
         data-category="${escapeHtml(String(dish.category || 'other'))}"
         data-corner-id="${escapeHtml(String(corner.id || ''))}"
         data-combo="${isComboItem ? 'true' : 'false'}"
@@ -5138,12 +5419,13 @@ function initStorefrontApp() {
             type="button"
             class="btn-glass-add btn-add-cart"
             data-id="${safeDishId}"
-            data-name="${safeDishName}"
+            data-name="${cornerAddName}"
+            ${cornerPortionKey ? `data-portion="${escapeHtml(cornerPortionKey)}"` : ''}
             data-price="${rawPrice}"
             data-image="${safeCardImg}"
             data-corner-id="${escapeHtml(String(corner.id || ''))}"
             title="${isUnavailable ? (isSoldOut ? 'Back Soon' : (!isOpen ? 'Corner Closed' : 'Currently Unavailable')) : 'Add to basket'}"
-            aria-label="Add ${safeDishName} to cart"
+            aria-label="Add ${cornerAddName} to cart"
             ${isUnavailable ? 'disabled' : ''}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
@@ -5153,6 +5435,7 @@ function initStorefrontApp() {
           </button>
           <div class="recipe-bottom-info">
             <h3 class="recipe-title">${safeDishName}</h3>
+            ${cornerPortionPillsHtml}
             <div class="recipe-meta-sub">
               <span class="meta-price">${priceHtml}</span>
             </div>
@@ -5524,6 +5807,26 @@ function initStorefrontApp() {
 
   if (cornerPageGrid) {
     cornerPageGrid.addEventListener('click', (e) => {
+      const portionPill = e.target.closest('.card-portion-pill');
+      if (portionPill) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (portionPill.disabled) return;
+        const cardEl = portionPill.closest('.corner-recipe-card');
+        const dishId = cardEl?.getAttribute('data-id') || cardEl?.querySelector('.btn-add-cart')?.getAttribute('data-id');
+        const nextPortion = portionPill.getAttribute('data-portion');
+        const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+        const liveDish = (typeof dataService.getDishById === 'function' ? dataService.getDishById(dishId) : null) || allDishes.find(d => d.id === dishId);
+        if (cardEl && liveDish && nextPortion) {
+          cardEl.setAttribute('data-selected-portion', nextPortion);
+          const settings = dataService.getSettings();
+          const offerBreakdown = getCartOfferBreakdown(cart, appliedPromo, settings);
+          syncCardPortionDisplay(cardEl, liveDish, offerBreakdown, settings);
+          updateMenuCardSteppers();
+        }
+        return;
+      }
+
       const addBtn = e.target.closest('.btn-add-cart');
       if (addBtn) {
         e.stopPropagation();
@@ -5550,10 +5853,13 @@ function initStorefrontApp() {
           showToast(cardClosed ? '⏳ This Corner counter is currently closed.' : 'Sorry, this dish will be back soon! ⏳', 'info');
           return;
         }
+        const cardEl = addBtn.closest('.corner-recipe-card');
+        const selectedPortion = addBtn.getAttribute('data-portion') || cardEl?.getAttribute('data-selected-portion') || '';
         const comboAttr = liveDish ? liveDish.comboItems : undefined;
         addToCart({
           id: addBtn.getAttribute('data-id'),
           name: addBtn.getAttribute('data-name'),
+          ...(selectedPortion ? { portion: selectedPortion } : {}),
           price: parseFloat(addBtn.getAttribute('data-price')),
           image: addBtn.getAttribute('data-image'),
           cornerId: addBtn.getAttribute('data-corner-id') || activeCornerPageId || undefined,
@@ -5566,12 +5872,7 @@ function initStorefrontApp() {
       if (plusBtn) {
         e.stopPropagation();
         const id = plusBtn.getAttribute('data-id');
-        if (id) {
-          updateQuantity(id, 1);
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            try { navigator.vibrate(12); } catch (_) {}
-          }
-        }
+        handleCardStepperDelta(id, 1, plusBtn, plusBtn.closest('.corner-recipe-card'));
         return;
       }
 
@@ -5579,23 +5880,20 @@ function initStorefrontApp() {
       if (minusBtn) {
         e.stopPropagation();
         const id = minusBtn.getAttribute('data-id');
-        if (id) {
-          updateQuantity(id, -1);
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            try { navigator.vibrate(12); } catch (_) {}
-          }
-        }
+        handleCardStepperDelta(id, -1, minusBtn, minusBtn.closest('.corner-recipe-card'));
         return;
       }
 
       const card = e.target.closest('.corner-recipe-card');
       if (card) {
+        if (e.target.closest('.card-portion-pills') || e.target.closest('.dish-card-stepper')) return;
         const btn = card.querySelector('.btn-add-cart');
         const id = card.getAttribute('data-id') || btn?.getAttribute('data-id');
+        const preferredPortion = card.getAttribute('data-selected-portion') || '';
         const allDishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
         const liveDish = (typeof dataService.getDishById === 'function' ? dataService.getDishById(id) : null) || allDishes.find(d => d.id === id);
         if (liveDish && typeof openFoodDetail === 'function') {
-          openFoodDetail(getEnrichedDishDetail(liveDish));
+          openFoodDetail(getEnrichedDishDetail(liveDish), preferredPortion);
         }
       }
     });
@@ -8342,7 +8640,7 @@ function initStorefrontApp() {
           let addedCount = 0;
           const skippedDishes = [];
           orderToReorder.items.forEach(item => {
-            const matchedCatalog = catalogDishes.find(d => d.id === item.id || (item.name && d.name && d.name.toLowerCase() === item.name.toLowerCase()));
+            const { dish: matchedCatalog, aliasPortion } = findLiveDishAndPortionAlias(item, catalogDishes);
             if (!matchedCatalog) {
               skippedDishes.push(`"${item.name || 'Item'}" (no longer on menu)`);
               return;
@@ -8361,26 +8659,42 @@ function initStorefrontApp() {
               skippedDishes.push(`"${matchedCatalog.name}" (${sched.badgeText || 'outside serving hours'})`);
               return;
             }
-            const cleanPrice = Number(matchedCatalog.price);
+            const requestedReorderPortion = item.portion || item.portionKey || aliasPortion || '';
+            const reorderPortionSel = resolveDishPortion(matchedCatalog, requestedReorderPortion, item.name || '', { preferInStock: !requestedReorderPortion });
+            const activeReorderPortion = reorderPortionSel?.portion || null;
+            if (activeReorderPortion && activeReorderPortion.inStock === false) {
+              skippedDishes.push(`"${matchedCatalog.name} (${activeReorderPortion.label})" (currently sold out)`);
+              return;
+            }
+            const cleanPrice = activeReorderPortion ? Number(activeReorderPortion.price) : Number(matchedCatalog.price);
+            const cleanName = reorderPortionSel?.formattedName || matchedCatalog.name;
+            const targetPortionKey = activeReorderPortion ? activeReorderPortion.key : '';
             const existingTotalQty = cart.reduce((sum, c) => sum + (c && c.id === matchedCatalog.id ? (Number(c.quantity) || 0) : 0), 0);
             const remainingCap = Math.max(0, 50 - existingTotalQty);
             const addQty = Math.min(remainingCap, Math.max(1, Math.min(50, Number(item.quantity) || 1)));
             if (addQty <= 0) {
-              skippedDishes.push(`"${matchedCatalog.name}" (50-unit basket limit reached)`);
+              skippedDishes.push(`"${cleanName}" (50-unit basket limit reached)`);
               return;
             }
             const matchedComboItems = normalizeComboItems(matchedCatalog.comboItems ?? matchedCatalog.combo_items);
             const normReorderOpt = (v) => String(v || '').trim().toLowerCase();
-            const hasReorderVariant = Boolean(item.spice || item.sauce);
+            const hasReorderVariant = Boolean(item.spice || item.sauce || targetPortionKey);
             const foundInCart = hasReorderVariant
               ? cart.find(c =>
-                  (c.id === matchedCatalog.id || (c.name && matchedCatalog.name && c.name.toLowerCase() === matchedCatalog.name.toLowerCase())) &&
+                  (c.id === matchedCatalog.id || (c.name && cleanName && c.name.toLowerCase() === cleanName.toLowerCase())) &&
+                  normReorderOpt(c.portion) === normReorderOpt(targetPortionKey) &&
                   normReorderOpt(c.spice) === normReorderOpt(item.spice) &&
                   normReorderOpt(c.sauce) === normReorderOpt(item.sauce)
                 )
-              : cart.find(c => c.id === matchedCatalog.id || (c.name && matchedCatalog.name && c.name.toLowerCase() === matchedCatalog.name.toLowerCase()));
+              : cart.find(c => (c.id === matchedCatalog.id || (c.name && cleanName && c.name.toLowerCase() === cleanName.toLowerCase())) && normReorderOpt(c.portion) === '');
             if (foundInCart) {
               foundInCart.price = cleanPrice;
+              foundInCart.name = cleanName;
+              if (activeReorderPortion) {
+                foundInCart.portion = activeReorderPortion.key;
+                foundInCart.portionLabel = activeReorderPortion.label;
+                foundInCart.baseName = matchedCatalog.name;
+              }
               foundInCart.quantity = Math.min(50, foundInCart.quantity + addQty);
               if (matchedCatalog.cornerId) foundInCart.cornerId = matchedCatalog.cornerId;
               if (item.spice) foundInCart.spice = item.spice;
@@ -8389,7 +8703,8 @@ function initStorefrontApp() {
             } else {
               cart.push({
                 id: matchedCatalog.id,
-                name: matchedCatalog.name,
+                name: cleanName,
+                ...(activeReorderPortion ? { portion: activeReorderPortion.key, portionLabel: activeReorderPortion.label, baseName: matchedCatalog.name } : {}),
                 price: cleanPrice,
                 image: matchedCatalog.image || item.image || '/images/crispy-chicken.jpg',
                 quantity: addQty,

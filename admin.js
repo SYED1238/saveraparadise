@@ -6,7 +6,7 @@
 
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, moveIdInOrderedList, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, moveIdInOrderedList, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta, normalizePortionVariants } from './dataService.js';
 import { computeRoadDistanceKm } from './api/_corners.js';
 import { cloudflareR2Service } from './cloudflareR2Service.js';
 import { inspectImagePixels, stripCircularBlackBorder, computeTrimmedSquareRect } from './imagePixelUtils.js';
@@ -1408,6 +1408,38 @@ const initAdminApp = () => {
   const dishPriceLabelText = document.getElementById('dish-price-label-text');
   const dishPriceHint = document.getElementById('dish-price-hint');
   const dishPriceInput = document.getElementById('dish-price-input');
+  const inputDishHasPortions = document.getElementById('input-dish-has-portions');
+  const dishPortionsEditor = document.getElementById('dish-portions-editor');
+  const dishSinglePriceRow = document.getElementById('dish-single-price-row');
+  const dishDefaultPortionSelect = document.getElementById('dish-default-portion-select');
+  const dishHalfBox = document.getElementById('dish-portion-box-half');
+  const dishHalfInStock = document.getElementById('dish-half-instock');
+  const dishHalfInStockLabel = document.getElementById('dish-half-instock-label');
+  const dishHalfCornerRow = document.getElementById('dish-half-corner-row');
+  const dishHalfCornerPriceInput = document.getElementById('dish-half-corner-price-input');
+  const dishHalfOwnerMarkupInput = document.getElementById('dish-half-owner-markup-input');
+  const dishHalfPriceInput = document.getElementById('dish-half-price-input');
+  const dishHalfOriginalPriceInput = document.getElementById('dish-half-original-price-input');
+  const dishFullBox = document.getElementById('dish-portion-box-full');
+  const dishFullInStock = document.getElementById('dish-full-instock');
+  const dishFullInStockLabel = document.getElementById('dish-full-instock-label');
+  const dishFullCornerRow = document.getElementById('dish-full-corner-row');
+  const dishFullCornerPriceInput = document.getElementById('dish-full-corner-price-input');
+  const dishFullOwnerMarkupInput = document.getElementById('dish-full-owner-markup-input');
+  const dishFullPriceInput = document.getElementById('dish-full-price-input');
+  const dishFullOriginalPriceInput = document.getElementById('dish-full-original-price-input');
+  const dishSplitPairBar = document.getElementById('dish-split-pair-bar');
+  const dishSplitPairSummary = document.getElementById('dish-split-pair-summary');
+  const btnSplitDishPair = document.getElementById('btn-split-dish-pair');
+  const btnMergeHalfFullPairs = document.getElementById('btn-merge-half-full-pairs');
+  const mergePairsCountBadge = document.getElementById('merge-pairs-count-badge');
+  const modalMergePortionsBackdrop = document.getElementById('modal-merge-portions-backdrop');
+  const modalMergePortionsClose = document.getElementById('modal-merge-portions-close');
+  const mergePairsStatusNote = document.getElementById('merge-pairs-status-note');
+  const mergePairsList = document.getElementById('merge-pairs-list');
+  const mergePairsEmpty = document.getElementById('merge-pairs-empty');
+  const btnCancelMergePortions = document.getElementById('btn-cancel-merge-portions');
+  const btnConfirmMergePortions = document.getElementById('btn-confirm-merge-portions');
   const catCornerSelect = document.getElementById('cat-corner-select');
   const dishOriginalPriceInput = document.getElementById('dish-original-price-input');
   const dishSortOrderInput = document.getElementById('dish-sort-order-input');
@@ -1850,6 +1882,29 @@ const initAdminApp = () => {
     if (dishSummaryCommission) dishSummaryCommission.textContent = `₹${safeComm}`;
   }
 
+  function syncPortionBoxStockUI(checkboxEl, boxEl, labelEl) {
+    const isInStock = !checkboxEl || checkboxEl.checked !== false;
+    if (boxEl) boxEl.classList.toggle('is-portion-out', !isInStock);
+    if (labelEl) labelEl.textContent = isInStock ? 'In Stock' : 'Out of Stock';
+  }
+
+  function recalcPortionCornerPrices() {
+    const cid = String(dishCornerSelect?.value || '').trim().toLowerCase();
+    const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+    const isOutside = Boolean(corner && corner.cornerType === 'outside');
+    if (!isOutside) return;
+    if (dishHalfCornerPriceInput && dishHalfOwnerMarkupInput && dishHalfPriceInput) {
+      const hBase = Math.max(0, Math.round(Number(dishHalfCornerPriceInput.value) || 0));
+      const hCut = Math.max(0, Math.round(Number(dishHalfOwnerMarkupInput.value) || 0));
+      if (hBase > 0 || hCut > 0) dishHalfPriceInput.value = hBase + hCut;
+    }
+    if (dishFullCornerPriceInput && dishFullOwnerMarkupInput && dishFullPriceInput) {
+      const fBase = Math.max(0, Math.round(Number(dishFullCornerPriceInput.value) || 0));
+      const fCut = Math.max(0, Math.round(Number(dishFullOwnerMarkupInput.value) || 0));
+      if (fBase > 0 || fCut > 0) dishFullPriceInput.value = fBase + fCut;
+    }
+  }
+
   function syncDishTwoPriceMode(cornerIdOverride = null) {
     const cid = String(cornerIdOverride !== null ? cornerIdOverride : (dishCornerSelect?.value || '')).trim().toLowerCase();
     if (dishTimeGroup) {
@@ -1861,18 +1916,36 @@ const initAdminApp = () => {
     if (!dishCornerSelect || !dishTwoPriceRow) return;
     const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
     const isOutside = Boolean(corner && corner.cornerType === 'outside');
-    dishTwoPriceRow.style.display = isOutside ? 'block' : 'none';
+    const hasPortions = Boolean(inputDishHasPortions?.checked);
+
+    if (dishPortionsEditor) dishPortionsEditor.style.display = hasPortions ? 'block' : 'none';
+    if (dishSinglePriceRow) dishSinglePriceRow.style.display = hasPortions ? 'none' : '';
+    if (dishPriceInput) {
+      dishPriceInput.required = !hasPortions;
+      dishPriceInput.readOnly = isOutside;
+      dishPriceInput.style.background = isOutside ? '#F9FAFB' : '';
+    }
+    if (dishHalfPriceInput) {
+      dishHalfPriceInput.required = hasPortions;
+      dishHalfPriceInput.readOnly = isOutside;
+      dishHalfPriceInput.style.background = isOutside ? '#F9FAFB' : '';
+    }
+    if (dishFullPriceInput) {
+      dishFullPriceInput.required = hasPortions;
+      dishFullPriceInput.readOnly = isOutside;
+      dishFullPriceInput.style.background = isOutside ? '#F9FAFB' : '';
+    }
+    if (dishHalfCornerRow) dishHalfCornerRow.style.display = (hasPortions && isOutside) ? '' : 'none';
+    if (dishFullCornerRow) dishFullCornerRow.style.display = (hasPortions && isOutside) ? '' : 'none';
+
+    dishTwoPriceRow.style.display = (!hasPortions && isOutside) ? 'block' : 'none';
     if (dishPriceLabelText) {
       dishPriceLabelText.textContent = isOutside ? 'Customer Price (Main + Commission) (₹) *' : 'Price (₹) *';
     }
     if (dishPriceHint) {
       dishPriceHint.textContent = isOutside ? '(Auto: Main + Commission)' : '';
     }
-    if (dishPriceInput) {
-      dishPriceInput.readOnly = isOutside;
-      dishPriceInput.style.background = isOutside ? '#F9FAFB' : '';
-    }
-    if (isOutside && dishCornerPriceInput && dishOwnerMarkupInput) {
+    if (!hasPortions && isOutside && dishCornerPriceInput && dishOwnerMarkupInput) {
       const base = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
       const cut = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
       if (dishPriceInput && (base > 0 || cut > 0)) {
@@ -1880,7 +1953,50 @@ const initAdminApp = () => {
       }
       updateDishTwoPriceSummary(base, cut);
     }
+    if (hasPortions) {
+      if (isOutside) recalcPortionCornerPrices();
+      syncPortionBoxStockUI(dishHalfInStock, dishHalfBox, dishHalfInStockLabel);
+      syncPortionBoxStockUI(dishFullInStock, dishFullBox, dishFullInStockLabel);
+    }
   }
+
+  if (inputDishHasPortions) {
+    inputDishHasPortions.addEventListener('change', () => {
+      const hasPortions = Boolean(inputDishHasPortions.checked);
+      if (hasPortions) {
+        const curFullPrice = Number(dishPriceInput?.value || 0);
+        if (dishFullPriceInput && !dishFullPriceInput.value && curFullPrice > 0) {
+          dishFullPriceInput.value = Math.round(curFullPrice);
+        }
+        if (dishHalfPriceInput && !dishHalfPriceInput.value && curFullPrice > 0) {
+          dishHalfPriceInput.value = Math.max(1, Math.round(curFullPrice * 0.6));
+        }
+        if (dishFullCornerPriceInput && !dishFullCornerPriceInput.value && Number(dishCornerPriceInput?.value || 0) > 0) {
+          dishFullCornerPriceInput.value = Math.round(Number(dishCornerPriceInput.value));
+        }
+        if (dishFullOwnerMarkupInput && !dishFullOwnerMarkupInput.value && dishOwnerMarkupInput?.value !== undefined) {
+          dishFullOwnerMarkupInput.value = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
+        }
+        if (dishHalfCornerPriceInput && !dishHalfCornerPriceInput.value && Number(dishCornerPriceInput?.value || 0) > 0) {
+          dishHalfCornerPriceInput.value = Math.max(1, Math.round(Number(dishCornerPriceInput.value) * 0.6));
+        }
+        if (dishHalfOwnerMarkupInput && !dishHalfOwnerMarkupInput.value && dishOwnerMarkupInput?.value !== undefined) {
+          dishHalfOwnerMarkupInput.value = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
+        }
+      }
+      syncDishTwoPriceMode();
+    });
+  }
+
+  if (dishHalfInStock) {
+    dishHalfInStock.addEventListener('change', () => syncPortionBoxStockUI(dishHalfInStock, dishHalfBox, dishHalfInStockLabel));
+  }
+  if (dishFullInStock) {
+    dishFullInStock.addEventListener('change', () => syncPortionBoxStockUI(dishFullInStock, dishFullBox, dishFullInStockLabel));
+  }
+  [dishHalfCornerPriceInput, dishHalfOwnerMarkupInput, dishFullCornerPriceInput, dishFullOwnerMarkupInput].forEach(el => {
+    if (el) el.addEventListener('input', recalcPortionCornerPrices);
+  });
 
   if (dishCornerSelect) {
     dishCornerSelect.addEventListener('change', () => {
@@ -2433,6 +2549,9 @@ const initAdminApp = () => {
     const effectiveReorderPos = reorderEnabled && reorderPos > 0 ? reorderPos : 0;
     const comboItemsArr = normalizeComboItems(dish.comboItems ?? dish.combo_items);
     const safeCategory = escapeHtml(dish.categoryName || dish.category || 'Menu');
+    const pv = normalizePortionVariants(dish.portionVariants ?? dish.portion_variants);
+    const halfPortion = pv?.portions?.[0] || null;
+    const fullPortion = pv?.portions?.[1] || null;
     const safePrice = Math.round(parseFloat(dish.price) || 0);
     const safeOrigPrice = (dish.originalPrice && parseFloat(dish.originalPrice) > safePrice) ? Math.round(parseFloat(dish.originalPrice)) : 0;
     const dishCornerId = (dish.cornerId || dish.corner_id) ? String(dish.cornerId || dish.corner_id).trim().toLowerCase() : null;
@@ -2450,6 +2569,9 @@ const initAdminApp = () => {
         : (dish.ownerMarkup !== undefined ? Math.max(0, Math.round(Number(dish.ownerMarkup) || 0)) : Math.max(0, safePrice - baseRate));
       cornerPriceBreakdownHtml = `<div class="dish-price-breakdown-chip">Main ₹${baseRate} + Comm ₹${commRate}</div>`;
     }
+    const portionChipHtml = (pv && halfPortion && fullPortion)
+      ? `<div class="dish-portions-card-chip"><span>Half ₹${Math.round(halfPortion.price)}${halfPortion.inStock === false ? ' (Out)' : ''}</span><span>•</span><span>Full ₹${Math.round(fullPortion.price)}${fullPortion.inStock === false ? ' (Out)' : ''}</span></div>`
+      : '';
     const cornerChipHtml = dishCorner
       ? `<div class="dish-category-badge-chip" style="background:${dishCorner.cornerType === 'personal' ? 'rgba(14,165,233,0.85)' : 'rgba(234,88,12,0.88)'}; color:#FFFFFF; font-weight:700; margin-bottom:4px;">${dishCorner.cornerType === 'personal' ? '❄️ Inside' : '🏪 Corner'}: ${escapeHtml(dishCorner.name)}</div>`
       : '';
@@ -2511,6 +2633,7 @@ const initAdminApp = () => {
             ${(Array.isArray(dish.availableDays) && dish.availableDays.length < 7) ? `<div class="dish-schedule-badge days-badge"><i class="fa-regular fa-calendar-day"></i> ${dish.availableDays.map(d => d.slice(0,3).toUpperCase()).join(', ')}</div>` : ''}
             <h3 class="dish-title" title="${safeName}">${safeName}</h3>
             ${comboItemsArr.length > 0 ? `<div class="dish-combo-items-count-badge">🍱 ${comboItemsArr.length} combo item${comboItemsArr.length === 1 ? '' : 's'}</div>` : ''}
+            ${portionChipHtml}
             <div class="dish-meta-sub">
               <span class="meta-price">₹${safePrice}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
               ${!isStock ? '<span class="meta-dot">•</span><span class="meta-sold-tag">Sold Out</span>' : ''}
@@ -2660,9 +2783,22 @@ const initAdminApp = () => {
     });
   }
 
+  function updateMergeHalfFullBadge() {
+    if (!btnMergeHalfFullPairs || !mergePairsCountBadge || typeof dataService.detectHalfFullPairs !== 'function') return;
+    const pairs = dataService.detectHalfFullPairs();
+    if (pairs.length > 0) {
+      mergePairsCountBadge.textContent = String(pairs.length);
+      mergePairsCountBadge.style.display = 'inline-flex';
+    } else {
+      mergePairsCountBadge.textContent = '0';
+      mergePairsCountBadge.style.display = 'none';
+    }
+  }
+
   // Safe wrapper for global render calls
   function renderDishes() {
     syncOutOfStockBadgeCount();
+    updateMergeHalfFullBadge();
     if (currentOpenedCategorySlug) {
       renderCategoryDishes();
     }
@@ -3197,6 +3333,19 @@ const initAdminApp = () => {
     dishPriceInput.value = isComboMode ? '249' : '199';
     if (dishCornerPriceInput) dishCornerPriceInput.value = dishPriceInput.value;
     if (dishOwnerMarkupInput) dishOwnerMarkupInput.value = '0';
+    if (inputDishHasPortions) inputDishHasPortions.checked = false;
+    if (dishDefaultPortionSelect) dishDefaultPortionSelect.value = 'full';
+    if (dishHalfInStock) dishHalfInStock.checked = true;
+    if (dishFullInStock) dishFullInStock.checked = true;
+    if (dishHalfPriceInput) dishHalfPriceInput.value = '';
+    if (dishHalfOriginalPriceInput) dishHalfOriginalPriceInput.value = '';
+    if (dishHalfCornerPriceInput) dishHalfCornerPriceInput.value = '';
+    if (dishHalfOwnerMarkupInput) dishHalfOwnerMarkupInput.value = '0';
+    if (dishFullPriceInput) dishFullPriceInput.value = '';
+    if (dishFullOriginalPriceInput) dishFullOriginalPriceInput.value = '';
+    if (dishFullCornerPriceInput) dishFullCornerPriceInput.value = '';
+    if (dishFullOwnerMarkupInput) dishFullOwnerMarkupInput.value = '0';
+    if (dishSplitPairBar) dishSplitPairBar.style.display = 'none';
     syncDishTwoPriceMode(defaultCornerId);
     if (dishOriginalPriceInput) dishOriginalPriceInput.value = '';
     if (dishSortOrderInput) dishSortOrderInput.value = '';
@@ -3299,6 +3448,47 @@ const initAdminApp = () => {
     if (dishOwnerMarkupInput) dishOwnerMarkupInput.value = Math.max(0, Math.round(resolvedMarkup || 0));
 
     dishPriceInput.value = dish.price;
+    const pvEdit = normalizePortionVariants(dish.portionVariants ?? dish.portion_variants);
+    if (pvEdit && pvEdit.enabled) {
+      const halfP = pvEdit.portions[0];
+      const fullP = pvEdit.portions[1];
+      if (inputDishHasPortions) inputDishHasPortions.checked = true;
+      if (dishDefaultPortionSelect) dishDefaultPortionSelect.value = pvEdit.defaultPortion || 'full';
+      if (dishHalfInStock) dishHalfInStock.checked = halfP?.inStock !== false;
+      if (dishFullInStock) dishFullInStock.checked = fullP?.inStock !== false;
+      if (dishHalfPriceInput) dishHalfPriceInput.value = halfP?.price ? Math.round(halfP.price) : '';
+      if (dishHalfOriginalPriceInput) dishHalfOriginalPriceInput.value = (halfP?.originalPrice && halfP.originalPrice > halfP.price) ? Math.round(halfP.originalPrice) : '';
+      if (dishHalfCornerPriceInput) dishHalfCornerPriceInput.value = halfP?.cornerPrice !== undefined ? Math.round(halfP.cornerPrice) : Math.max(0, Math.round((halfP?.price || 0) - resolvedMarkup));
+      if (dishHalfOwnerMarkupInput) dishHalfOwnerMarkupInput.value = halfP?.ownerMarkup !== undefined ? Math.round(halfP.ownerMarkup) : Math.max(0, Math.round(resolvedMarkup || 0));
+      if (dishFullPriceInput) dishFullPriceInput.value = fullP?.price ? Math.round(fullP.price) : Math.round(dish.price || 0);
+      if (dishFullOriginalPriceInput) dishFullOriginalPriceInput.value = (fullP?.originalPrice && fullP.originalPrice > fullP.price) ? Math.round(fullP.originalPrice) : '';
+      if (dishFullCornerPriceInput) dishFullCornerPriceInput.value = fullP?.cornerPrice !== undefined ? Math.round(fullP.cornerPrice) : Math.max(0, Math.round(resolvedBasePrice || 0));
+      if (dishFullOwnerMarkupInput) dishFullOwnerMarkupInput.value = fullP?.ownerMarkup !== undefined ? Math.round(fullP.ownerMarkup) : Math.max(0, Math.round(resolvedMarkup || 0));
+      if (dishSplitPairBar) {
+        if (pvEdit.legacyPairBackup?.halfDish && pvEdit.legacyPairBackup?.fullDish) {
+          dishSplitPairBar.style.display = 'flex';
+          if (dishSplitPairSummary) {
+            dishSplitPairSummary.textContent = `Half: "${pvEdit.legacyPairBackup.halfDish.name}" (₹${pvEdit.legacyPairBackup.halfDish.price}) • Full: "${pvEdit.legacyPairBackup.fullDish.name}" (₹${pvEdit.legacyPairBackup.fullDish.price})`;
+          }
+        } else {
+          dishSplitPairBar.style.display = 'none';
+        }
+      }
+    } else {
+      if (inputDishHasPortions) inputDishHasPortions.checked = false;
+      if (dishDefaultPortionSelect) dishDefaultPortionSelect.value = 'full';
+      if (dishHalfInStock) dishHalfInStock.checked = true;
+      if (dishFullInStock) dishFullInStock.checked = true;
+      if (dishHalfPriceInput) dishHalfPriceInput.value = '';
+      if (dishHalfOriginalPriceInput) dishHalfOriginalPriceInput.value = '';
+      if (dishHalfCornerPriceInput) dishHalfCornerPriceInput.value = '';
+      if (dishHalfOwnerMarkupInput) dishHalfOwnerMarkupInput.value = '0';
+      if (dishFullPriceInput) dishFullPriceInput.value = '';
+      if (dishFullOriginalPriceInput) dishFullOriginalPriceInput.value = '';
+      if (dishFullCornerPriceInput) dishFullCornerPriceInput.value = '';
+      if (dishFullOwnerMarkupInput) dishFullOwnerMarkupInput.value = '0';
+      if (dishSplitPairBar) dishSplitPairBar.style.display = 'none';
+    }
     syncDishTwoPriceMode(currentDishCornerId);
     if (dishOriginalPriceInput) {
       dishOriginalPriceInput.value = (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) ? dish.originalPrice : '';
@@ -3943,30 +4133,125 @@ const initAdminApp = () => {
     const dishCornerId = dishCornerSelect ? (String(dishCornerSelect.value || '').trim().toLowerCase() || null) : null;
     const selectedCornerObj = dishCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(dishCornerId) : null;
     const isOutsideCornerDish = Boolean(selectedCornerObj && selectedCornerObj.cornerType === 'outside');
-    const parsedCornerBase = isOutsideCornerDish && dishCornerPriceInput ? Math.round(Number(dishCornerPriceInput.value)) : null;
-    const parsedOwnerMarkup = isOutsideCornerDish && dishOwnerMarkupInput
-      ? Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0))
-      : null;
-    if (isOutsideCornerDish) {
-      if (isNaN(parsedCornerBase) || parsedCornerBase <= 0) {
-        showToast('Please enter a valid Main Price (₹) for this corner dish.', 'warning');
-        if (dishCornerPriceInput) dishCornerPriceInput.focus();
+    const hasPortions = Boolean(inputDishHasPortions?.checked);
+
+    let price = 0;
+    let originalPrice = null;
+    let parsedCornerBase = null;
+    let parsedOwnerMarkup = null;
+    let portionVariants = null;
+    let portionsHaveAnyInStock = true;
+
+    if (hasPortions) {
+      let halfPrice = 0;
+      let fullPrice = 0;
+      let halfCornerBase;
+      let halfCornerCut;
+      let fullCornerBase;
+      let fullCornerCut;
+
+      if (isOutsideCornerDish) {
+        halfCornerBase = dishHalfCornerPriceInput ? Math.round(Number(dishHalfCornerPriceInput.value)) : NaN;
+        halfCornerCut = dishHalfOwnerMarkupInput ? Math.max(0, Math.round(Number(dishHalfOwnerMarkupInput.value) || 0)) : 0;
+        fullCornerBase = dishFullCornerPriceInput ? Math.round(Number(dishFullCornerPriceInput.value)) : NaN;
+        fullCornerCut = dishFullOwnerMarkupInput ? Math.max(0, Math.round(Number(dishFullOwnerMarkupInput.value) || 0)) : 0;
+
+        if (isNaN(halfCornerBase) || halfCornerBase <= 0) {
+          showToast('Please enter a valid Half Main Price (₹) for this corner dish.', 'warning');
+          if (dishHalfCornerPriceInput) dishHalfCornerPriceInput.focus();
+          return;
+        }
+        if (isNaN(fullCornerBase) || fullCornerBase <= 0) {
+          showToast('Please enter a valid Full Main Price (₹) for this corner dish.', 'warning');
+          if (dishFullCornerPriceInput) dishFullCornerPriceInput.focus();
+          return;
+        }
+        halfPrice = halfCornerBase + halfCornerCut;
+        fullPrice = fullCornerBase + fullCornerCut;
+        parsedCornerBase = fullCornerBase;
+        parsedOwnerMarkup = fullCornerCut;
+      } else {
+        const rawHalfP = dishHalfPriceInput ? parseFloat(dishHalfPriceInput.value) : NaN;
+        const rawFullP = dishFullPriceInput ? parseFloat(dishFullPriceInput.value) : NaN;
+        if (isNaN(rawHalfP) || rawHalfP < 1) {
+          showToast('Please enter a valid Half Price (₹).', 'warning');
+          if (dishHalfPriceInput) dishHalfPriceInput.focus();
+          return;
+        }
+        if (isNaN(rawFullP) || rawFullP < 1) {
+          showToast('Please enter a valid Full Price (₹).', 'warning');
+          if (dishFullPriceInput) dishFullPriceInput.focus();
+          return;
+        }
+        halfPrice = Math.round(rawHalfP);
+        fullPrice = Math.round(rawFullP);
+      }
+
+      const rawHalfOrig = dishHalfOriginalPriceInput ? parseFloat(dishHalfOriginalPriceInput.value) : NaN;
+      const halfOrig = (!isNaN(rawHalfOrig) && rawHalfOrig > halfPrice) ? Math.round(rawHalfOrig) : null;
+      const rawFullOrig = dishFullOriginalPriceInput ? parseFloat(dishFullOriginalPriceInput.value) : NaN;
+      const fullOrig = (!isNaN(rawFullOrig) && rawFullOrig > fullPrice) ? Math.round(rawFullOrig) : null;
+
+      const halfInStock = dishHalfInStock ? Boolean(dishHalfInStock.checked) : true;
+      const fullInStock = dishFullInStock ? Boolean(dishFullInStock.checked) : true;
+      portionsHaveAnyInStock = Boolean(halfInStock || fullInStock);
+
+      const editDishIdVal = dishEditId?.value || '';
+      const existingPrevDish = editDishIdVal ? dataService.getDishes().find(d => d && d.id === editDishIdVal) : null;
+      const existingLegacyBackup = existingPrevDish?.portionVariants?.legacyPairBackup || null;
+
+      portionVariants = normalizePortionVariants({
+        enabled: true,
+        defaultPortion: dishDefaultPortionSelect?.value === 'half' ? 'half' : 'full',
+        portions: [
+          {
+            key: 'half',
+            label: 'Half',
+            price: halfPrice,
+            ...(halfOrig ? { originalPrice: halfOrig } : {}),
+            ...(halfCornerBase !== undefined ? { cornerPrice: halfCornerBase, ownerMarkup: halfCornerCut } : {}),
+            inStock: halfInStock
+          },
+          {
+            key: 'full',
+            label: 'Full',
+            price: fullPrice,
+            ...(fullOrig ? { originalPrice: fullOrig } : {}),
+            ...(fullCornerBase !== undefined ? { cornerPrice: fullCornerBase, ownerMarkup: fullCornerCut } : {}),
+            inStock: fullInStock
+          }
+        ],
+        ...(existingLegacyBackup ? { legacyPairBackup: existingLegacyBackup } : {})
+      });
+      price = fullPrice;
+      originalPrice = fullOrig;
+      if (dishPriceInput) dishPriceInput.value = String(fullPrice);
+    } else {
+      parsedCornerBase = isOutsideCornerDish && dishCornerPriceInput ? Math.round(Number(dishCornerPriceInput.value)) : null;
+      parsedOwnerMarkup = isOutsideCornerDish && dishOwnerMarkupInput
+        ? Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0))
+        : null;
+      if (isOutsideCornerDish) {
+        if (isNaN(parsedCornerBase) || parsedCornerBase <= 0) {
+          showToast('Please enter a valid Main Price (₹) for this corner dish.', 'warning');
+          if (dishCornerPriceInput) dishCornerPriceInput.focus();
+          return;
+        }
+        if (dishPriceInput) {
+          dishPriceInput.value = parsedCornerBase + parsedOwnerMarkup;
+        }
+      }
+      const parsedPrice = parseFloat(dishPriceInput.value);
+      if (isNaN(parsedPrice) || parsedPrice <= 0) {
+        showToast('Please enter a valid price for the dish.', 'warning');
+        dishPriceInput.focus();
         return;
       }
-      if (dishPriceInput) {
-        dishPriceInput.value = parsedCornerBase + parsedOwnerMarkup;
-      }
-    }
-    const parsedPrice = parseFloat(dishPriceInput.value);
-    if (isNaN(parsedPrice) || parsedPrice <= 0) {
-      showToast('Please enter a valid price for the dish.', 'warning');
-      dishPriceInput.focus();
-      return;
-    }
-    const price = Math.round(parsedPrice);
+      price = Math.round(parsedPrice);
 
-    const parsedOrigPrice = dishOriginalPriceInput ? parseFloat(dishOriginalPriceInput.value) : NaN;
-    const originalPrice = (!isNaN(parsedOrigPrice) && parsedOrigPrice > price) ? Math.round(parsedOrigPrice) : null;
+      const parsedOrigPrice = dishOriginalPriceInput ? parseFloat(dishOriginalPriceInput.value) : NaN;
+      originalPrice = (!isNaN(parsedOrigPrice) && parsedOrigPrice > price) ? Math.round(parsedOrigPrice) : null;
+    }
 
     const isCombo = dishIsComboInput ? Boolean(dishIsComboInput.checked) : isComboCategory(category);
     const isComboEditorMode = isCombo || isComboCategory(category);
@@ -4000,7 +4285,8 @@ const initAdminApp = () => {
       dishDescInput.value = desc;
     }
     let image = dishImageUrl.value.trim();
-    const inStock = dishStockHidden ? dishStockHidden.value === 'true' : true;
+    const rawFormInStock = dishStockHidden ? dishStockHidden.value === 'true' : true;
+    const inStock = hasPortions ? (rawFormInStock && portionsHaveAnyInStock) : rawFormInStock;
     const gdriveFileId = currentDishGdriveFileId || '';
     const editId = dishEditId.value;
 
@@ -4073,6 +4359,7 @@ const initAdminApp = () => {
           ...(isOutsideCornerDish ? { cornerPrice: parsedCornerBase, ownerMarkup: parsedOwnerMarkup } : {}),
           price,
           originalPrice,
+          portionVariants,
           isCombo,
           sortOrder,
           badge,
@@ -4113,6 +4400,7 @@ const initAdminApp = () => {
           ...(isOutsideCornerDish ? { cornerPrice: parsedCornerBase, ownerMarkup: parsedOwnerMarkup } : {}),
           price,
           originalPrice,
+          portionVariants,
           isCombo,
           sortOrder,
           badge,
@@ -4151,6 +4439,117 @@ const initAdminApp = () => {
       }
     }
   });
+
+  if (btnSplitDishPair) {
+    btnSplitDishPair.addEventListener('click', async () => {
+      const targetId = dishEditId?.value || '';
+      if (!targetId) return;
+      if (!confirm('Split this merged dish back into its original two separate Half and Full menu cards?')) {
+        return;
+      }
+      btnSplitDishPair.disabled = true;
+      const origTxt = btnSplitDishPair.innerHTML;
+      btnSplitDishPair.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Splitting...';
+      try {
+        await dataService.splitHalfFullPair(targetId);
+        closeDishModal();
+        renderDishes();
+        renderCategories();
+        showToast('✓ Restored separate Half & Full dishes!', 'success');
+      } catch (err) {
+        showToast(`Could not split pair: ${err?.message || err}`, 'error');
+      } finally {
+        btnSplitDishPair.disabled = false;
+        btnSplitDishPair.innerHTML = origTxt;
+      }
+    });
+  }
+
+  let isMergingPairs = false;
+  function openMergePortionsModal() {
+    if (!modalMergePortionsBackdrop) return;
+    if (mergePairsStatusNote) {
+      mergePairsStatusNote.textContent = '';
+      mergePairsStatusNote.style.display = 'none';
+    }
+    const pairs = typeof dataService.detectHalfFullPairs === 'function' ? dataService.detectHalfFullPairs() : [];
+    if (pairs.length === 0) {
+      if (mergePairsList) mergePairsList.innerHTML = '';
+      if (mergePairsEmpty) mergePairsEmpty.style.display = 'block';
+      if (btnConfirmMergePortions) btnConfirmMergePortions.disabled = true;
+    } else {
+      if (mergePairsEmpty) mergePairsEmpty.style.display = 'none';
+      if (btnConfirmMergePortions) btnConfirmMergePortions.disabled = false;
+      if (mergePairsList) {
+        mergePairsList.innerHTML = pairs.map(p => `
+          <label class="merge-pair-item">
+            <input type="checkbox" class="merge-pair-checkbox" value="${escapeHtml(p.fullDish.id)}" checked>
+            <div class="merge-pair-meta">
+              <div class="merge-pair-title">${escapeHtml(p.baseName)}</div>
+              <div class="merge-pair-prices">
+                Half: <strong>₹${Math.round(Number(p.halfDish.price) || 0)}</strong> (${escapeHtml(p.halfDish.name)})
+                &bull;
+                Full: <strong>₹${Math.round(Number(p.fullDish.price) || 0)}</strong> (${escapeHtml(p.fullDish.name)})
+              </div>
+            </div>
+          </label>
+        `).join('');
+      }
+    }
+    modalMergePortionsBackdrop.classList.add('open');
+    backNav.pushStep('modal-merge-portions', () => closeMergePortionsModal());
+  }
+
+  function closeMergePortionsModal() {
+    if (!modalMergePortionsBackdrop || isMergingPairs) return;
+    modalMergePortionsBackdrop.classList.remove('open');
+    backNav.removeStep('modal-merge-portions');
+  }
+
+  if (btnMergeHalfFullPairs) btnMergeHalfFullPairs.addEventListener('click', openMergePortionsModal);
+  if (modalMergePortionsClose) modalMergePortionsClose.addEventListener('click', closeMergePortionsModal);
+  if (btnCancelMergePortions) btnCancelMergePortions.addEventListener('click', closeMergePortionsModal);
+  if (modalMergePortionsBackdrop) {
+    modalMergePortionsBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalMergePortionsBackdrop) closeMergePortionsModal();
+    });
+  }
+  if (btnConfirmMergePortions) {
+    btnConfirmMergePortions.addEventListener('click', async () => {
+      if (isMergingPairs || !mergePairsList) return;
+      const selectedFullIds = Array.from(mergePairsList.querySelectorAll('.merge-pair-checkbox:checked'))
+        .map(cb => String(cb.value || '').trim())
+        .filter(Boolean);
+      if (selectedFullIds.length === 0) {
+        showToast('Please select at least 1 Half/Full pair to merge.', 'warning');
+        return;
+      }
+      isMergingPairs = true;
+      btnConfirmMergePortions.disabled = true;
+      const origHtml = btnConfirmMergePortions.innerHTML;
+      btnConfirmMergePortions.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Merging...';
+      if (mergePairsStatusNote) mergePairsStatusNote.style.display = 'none';
+      try {
+        const res = await dataService.mergeHalfFullPairs(selectedFullIds);
+        isMergingPairs = false;
+        closeMergePortionsModal();
+        renderDishes();
+        renderCategories();
+        showToast(`✓ Merged ${res.mergedCount} Half/Full dish pair${res.mergedCount === 1 ? '' : 's'}!`, 'success');
+      } catch (err) {
+        const msg = err?.message || 'Failed to merge pairs';
+        if (mergePairsStatusNote) {
+          mergePairsStatusNote.textContent = msg;
+          mergePairsStatusNote.style.display = 'block';
+        }
+        showToast(msg, 'error');
+      } finally {
+        isMergingPairs = false;
+        btnConfirmMergePortions.disabled = false;
+        btnConfirmMergePortions.innerHTML = origHtml;
+      }
+    });
+  }
 
   // ========================================================
   // GOOGLE DRIVE SETTINGS MODAL

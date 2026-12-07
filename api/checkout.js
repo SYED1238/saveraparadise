@@ -19,6 +19,10 @@ import {
   computeBagPrepTimeRange
 } from './_corners.js';
 import { checkCustomerCodBlockedRest } from './_codBlock.js';
+import {
+  normalizePortionVariants,
+  resolveDishPortion
+} from './_portions.js';
 
 const ALLOWED_ORIGINS = [
   'https://foodbliz.in',
@@ -383,21 +387,25 @@ export default async function handler(req, res) {
   }
 
   const catalogMap = new Map();
+  const mergedAliasMap = new Map();
+  const registerCatalogDish = (d) => {
+    if (!d) return;
+    if (d.id) catalogMap.set(String(d.id), d);
+    if (d.name) catalogMap.set(String(d.name).toLowerCase(), d);
+    const variants = normalizePortionVariants(d.portion_variants ?? d.portionVariants);
+    const backupHalf = variants?.legacyPairBackup?.halfDish;
+    if (backupHalf?.id) mergedAliasMap.set(String(backupHalf.id), { dish: d, forcedPortion: 'half' });
+    if (backupHalf?.name) mergedAliasMap.set(String(backupHalf.name).toLowerCase(), { dish: d, forcedPortion: 'half' });
+  };
 
   const hasAuthoritativeCatalog = Array.isArray(serverDishes) && serverDishes.length > 0;
   if (hasAuthoritativeCatalog) {
     // Authoritative database catalogue: strictly only load server-side dishes.
     // Client-supplied catalogDishes MUST NEVER be merged into the authoritative catalogue.
-    serverDishes.forEach(d => {
-      if (d && d.id) catalogMap.set(String(d.id), d);
-      if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
-    });
+    serverDishes.forEach(registerCatalogDish);
   } else if (allowTestOverrides && Array.isArray(catalogDishes)) {
     // In local automated test environments only, fallback to test fixture catalog if server catalog is offline
-    catalogDishes.forEach(d => {
-      if (d && d.id) catalogMap.set(String(d.id), d);
-      if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
-    });
+    catalogDishes.forEach(registerCatalogDish);
   }
 
   let computedSubtotal = 0;
@@ -410,7 +418,8 @@ export default async function handler(req, res) {
     }
 
     const itemId = String(item.id || '');
-    const dish = catalogMap.get(itemId) || catalogMap.get(String(item.name || '').toLowerCase());
+    const aliasHit = mergedAliasMap.get(itemId) || mergedAliasMap.get(String(item.name || '').toLowerCase()) || null;
+    const dish = catalogMap.get(itemId) || catalogMap.get(String(item.name || '').toLowerCase()) || aliasHit?.dish || null;
 
     if (catalogMap.size > 0 && !dish) {
       return res.status(400).json({ error: `Item '${item.name || 'dish'}' is not recognized in the active menu catalog` });
@@ -422,6 +431,15 @@ export default async function handler(req, res) {
     if (dish && !isDishAvailableNow(dish, new Date(), settings)) {
       return res.status(400).json({ error: `Item '${dish.name || item.name || 'Dish'}' is not currently being served (outside serving hours)` });
     }
+    const requestedPortionRaw = item.portion ?? item.portionKey ?? item.variant ?? aliasHit?.forcedPortion ?? '';
+    const portionSel = dish ? resolveDishPortion(dish, requestedPortionRaw, item.name || '') : null;
+    if (portionSel?.invalid) {
+      return res.status(400).json({ error: `Invalid portion '${requestedPortionRaw}' selected for '${dish.name || item.name || 'Dish'}'` });
+    }
+    if (portionSel?.portion && portionSel.portion.inStock === false) {
+      return res.status(400).json({ error: `Item '${dish.name || item.name || 'Dish'} (${portionSel.portion.label})' will be back soon` });
+    }
+
     const rawCornerId = dish?.corner_id ?? dish?.cornerId ?? (allowTestOverrides ? item.cornerId : null);
     const cornerId = rawCornerId && String(rawCornerId).trim() ? String(rawCornerId).trim().toLowerCase() : null;
     if (!allowTestOverrides && cornerId && serverCorners === null) {
@@ -437,7 +455,9 @@ export default async function handler(req, res) {
       });
     }
 
-    let unitPrice = dish ? Math.max(0, Number(dish.price) || 0) : null;
+    let unitPrice = portionSel?.portion
+      ? Math.max(0, Number(portionSel.portion.price) || 0)
+      : (dish ? Math.max(0, Number(dish.price) || 0) : null);
     if (unitPrice === null) {
       if (!allowTestOverrides) {
         return res.status(503).json({ error: `Item '${item.name || 'dish'}' price cannot be verified. Please retry in a moment.` });
@@ -449,7 +469,11 @@ export default async function handler(req, res) {
     let ownerMarkup = 0;
     if (cornerMeta && cornerMeta.cornerType === 'outside') {
       const pricingRow = cornerPricingMap.get(String(dish?.id || itemId || ''));
-      if (pricingRow) {
+      if (portionSel?.portion && portionSel.portion.cornerPrice !== undefined) {
+        cornerPrice = Math.max(0, Number(portionSel.portion.cornerPrice) || 0);
+        ownerMarkup = Math.max(0, Number(portionSel.portion.ownerMarkup ?? 0) || 0);
+        unitPrice = Math.max(1, cornerPrice + ownerMarkup);
+      } else if (pricingRow && !portionSel?.portion) {
         cornerPrice = Math.max(0, Number(pricingRow.corner_price ?? pricingRow.cornerPrice ?? 0));
         ownerMarkup = Math.max(0, Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0));
         unitPrice = Math.max(1, cornerPrice + ownerMarkup);
@@ -496,12 +520,16 @@ export default async function handler(req, res) {
       .map(x => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 120))
       .filter(Boolean)
       .slice(0, 40);
+    const verifiedItemName = portionSel?.portion
+      ? portionSel.formattedName
+      : String(dish?.name || item.name || 'Special Dish');
     verifiedItems.push({
       id: dish?.id || item.id,
-      name: String(dish?.name || item.name || 'Special Dish').slice(0, 100),
+      name: verifiedItemName.slice(0, 100),
       quantity: quantity,
       price: unitPrice,
       total: itemTotal,
+      ...(portionSel?.portion ? { portion: portionSel.portion.key, portionLabel: portionSel.portion.label } : {}),
       ...(cornerId ? { cornerId, cornerName: cornerMeta?.name || cornerId, cornerType: cornerMeta?.cornerType || 'outside' } : {}),
       ...(cornerMeta?.cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {}),
       ...(safeSpice ? { spice: safeSpice } : {}),

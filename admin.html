@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>Savera Paradise Admin Portal — Restaurant Control Hub</title>
+  <meta name="robots" content="noindex, nofollow">
   
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -356,6 +357,10 @@
           <p class="admin-view-sub">Manage your restaurant categories, dishes, prices, descriptions, and food images.</p>
         </div>
         <div class="header-cta-group" style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-merge-portions-trigger" id="btn-merge-half-full-pairs" title="Combine matching Half &amp; Full dishes into unified Half/Full cards">
+            <i class="fa-solid fa-code-merge"></i> <span>Merge Half/Full Pairs</span>
+            <span class="merge-pairs-count-badge" id="merge-pairs-count-badge" style="display: none;">0</span>
+          </button>
           <button type="button" class="btn btn-brand-primary btn-add-combo-trigger" id="btn-open-add-combo">
             <i class="fa-solid fa-layer-group"></i> + Add Combo
           </button>
@@ -2172,6 +2177,95 @@
           </select>
         </div>
 
+        <!-- Half & Full Portion Variants Toggle -->
+        <div class="modal-portion-feature-row" id="modal-portion-feature-row">
+          <div class="portion-feature-info">
+            <span class="portion-feature-title">🍽️ Half &amp; Full Portions</span>
+            <span class="portion-feature-sub">Let customers switch between Half &amp; Full on this single menu card.</span>
+          </div>
+          <label class="admin-switch">
+            <input type="checkbox" id="input-dish-has-portions">
+            <span class="admin-slider"></span>
+          </label>
+        </div>
+
+        <div id="dish-portions-editor" class="dish-portions-editor" style="display: none;">
+          <div class="dish-portions-top-bar">
+            <span class="dish-portions-heading"><i class="fa-solid fa-sliders"></i> Configure Half &amp; Full Pricing</span>
+            <label class="dish-default-portion-wrap" for="dish-default-portion-select">
+              <span>Default Selected:</span>
+              <select id="dish-default-portion-select">
+                <option value="full">Full (Default)</option>
+                <option value="half">Half (Default)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="dish-portion-cards-grid">
+            <!-- Half Portion Box -->
+            <div class="dish-portion-box" id="dish-portion-box-half">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge half-badge">Half Plate</span>
+                <label class="dish-portion-stock-toggle" title="Toggle Half portion stock">
+                  <input type="checkbox" id="dish-half-instock" checked>
+                  <span id="dish-half-instock-label">In Stock</span>
+                </label>
+              </div>
+              <div class="form-row-2 dish-portion-corner-row" id="dish-half-corner-row" style="display:none; margin-bottom:8px;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-corner-price-input">Main (₹) *</label>
+                  <input type="number" id="dish-half-corner-price-input" step="1" min="1" placeholder="140">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-owner-markup-input">Comm (₹)</label>
+                  <input type="number" id="dish-half-owner-markup-input" step="1" min="0" placeholder="20">
+                </div>
+              </div>
+              <div class="form-row-2" style="margin-bottom:0;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-price-input">Half Price (₹) *</label>
+                  <input type="number" id="dish-half-price-input" step="1" min="1" placeholder="179">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-original-price-input">Regular (₹)</label>
+                  <input type="number" id="dish-half-original-price-input" step="1" min="0" placeholder="210">
+                </div>
+              </div>
+            </div>
+
+            <!-- Full Portion Box -->
+            <div class="dish-portion-box" id="dish-portion-box-full">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge full-badge">Full Plate</span>
+                <label class="dish-portion-stock-toggle" title="Toggle Full portion stock">
+                  <input type="checkbox" id="dish-full-instock" checked>
+                  <span id="dish-full-instock-label">In Stock</span>
+                </label>
+              </div>
+              <div class="form-row-2 dish-portion-corner-row" id="dish-full-corner-row" style="display:none; margin-bottom:8px;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-corner-price-input">Main (₹) *</label>
+                  <input type="number" id="dish-full-corner-price-input" step="1" min="1" placeholder="220">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-owner-markup-input">Comm (₹)</label>
+                  <input type="number" id="dish-full-owner-markup-input" step="1" min="0" placeholder="39">
+                </div>
+              </div>
+              <div class="form-row-2" style="margin-bottom:0;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-price-input">Full Price (₹) *</label>
+                  <input type="number" id="dish-full-price-input" step="1" min="1" placeholder="259">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-original-price-input">Regular (₹)</label>
+                  <input type="number" id="dish-full-original-price-input" step="1" min="0" placeholder="310">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div id="dish-two-price-row" style="display:none; background:rgba(245, 158, 11, 0.08); border:1.5px solid rgba(245, 158, 11, 0.35); padding:12px; border-radius:12px; margin-bottom:12px;">
           <div class="form-row-2" style="margin-bottom:8px;">
             <div class="form-group" style="margin:0;">
@@ -2190,7 +2284,7 @@
           </div>
         </div>
 
-        <div class="form-row-2">
+        <div class="form-row-2" id="dish-single-price-row">
           <div class="form-group">
             <label for="dish-price-input"><span id="dish-price-label-text">Price (₹) *</span> <small id="dish-price-hint" style="font-weight:500; color:#6B7280;"></small></label>
             <input type="number" id="dish-price-input" step="any" min="1" placeholder="240" required>
@@ -2393,6 +2487,16 @@
           </div>
         </div>
 
+        <div class="dish-split-pair-bar" id="dish-split-pair-bar" style="display: none;">
+          <div class="dish-split-pair-copy">
+            <strong><i class="fa-solid fa-code-branch"></i> Reversible Legacy Pair Backup</strong>
+            <span id="dish-split-pair-summary">This dish was merged from separate Half &amp; Full cards and can be split back anytime.</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-split-dish-pair" id="btn-split-dish-pair">
+            Split Back to 2 Items
+          </button>
+        </div>
+
         <div class="modal-card-actions">
           <button type="button" class="btn btn-modal-delete-dish" id="btn-modal-delete-dish" style="display: none;">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px; vertical-align:middle;">
@@ -2407,6 +2511,43 @@
           <button type="submit" class="btn btn-brand-primary" id="btn-save-dish">Save Food Dish</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: MERGE EXISTING HALF / FULL PAIRS (REVERSIBLE)           -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-merge-portions-backdrop">
+    <div class="admin-modal-card merge-portions-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="modal-merge-portions-close">✕</button>
+
+      <div class="modal-card-header">
+        <div class="modal-header-icon">⚖️</div>
+        <div>
+          <h3 class="modal-card-title">Merge Existing Half / Full Pairs</h3>
+          <p class="modal-card-sub">Combine duplicate Half &amp; Full cards into clean single dishes. Reversible anytime via Edit Dish.</p>
+        </div>
+      </div>
+
+      <div class="merge-pairs-status-note" id="merge-pairs-status-note" style="display: none;"></div>
+
+      <div class="merge-pairs-list" id="merge-pairs-list">
+        <!-- Dynamically populated pairs -->
+      </div>
+
+      <div class="merge-pairs-empty" id="merge-pairs-empty" style="display: none;">
+        <div style="font-size: 2rem; margin-bottom: 6px;">✅</div>
+        <strong>No duplicate Half/Full pairs detected!</strong>
+        <p style="margin: 4px 0 0; font-size: 0.84rem; color: var(--admin-text-muted);">All matching Half &amp; Full dishes are already unified (or edit any dish to enable Half &amp; Full Portions).</p>
+      </div>
+
+      <div class="modal-card-actions" style="margin-top: 14px;">
+        <button type="button" class="btn btn-modal-cancel" id="btn-cancel-merge-portions">Cancel</button>
+        <button type="button" class="btn btn-brand-primary" id="btn-confirm-merge-portions">
+          <i class="fa-solid fa-code-merge"></i> Merge Selected Pairs
+        </button>
+      </div>
     </div>
   </div>
 

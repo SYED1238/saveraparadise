@@ -38,6 +38,12 @@ import {
 } from './_corners.js';
 import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
 import { listCodBlocks, blockCustomerCod, unblockCustomerCod } from './_codBlock.js';
+import {
+  normalizePortionVariants,
+  detectHalfFullDishPairs,
+  buildMergedHalfFullDish,
+  restoreLegacyHalfFullPair
+} from './_portions.js';
 
 const PUBLIC_CORNERS_CACHE_TTL_MS = 60000;
 let publicCornersCache = null;
@@ -431,7 +437,7 @@ async function putAdminStoreSettingsEdgeCache(request, context, payload) {
 
 const ALLOWED_DISH_FIELDS = [
   'id', 'name', 'category', 'category_name', 'price', 'original_price', 'is_combo', 'sort_order',
-  'badge', 'time', 'calories', 'diet', 'description', 'combo_items', 'in_stock', 'stock_out_date',
+  'badge', 'time', 'calories', 'diet', 'description', 'combo_items', 'portion_variants', 'in_stock', 'stock_out_date',
   'stock_out_mode', 'corner_id',
   'image', 'available_days', 'time_restricted', 'available_from', 'available_to', 'r2_key'
 ];
@@ -451,6 +457,8 @@ function sanitizeDishFields(input) {
             .slice(0, 40);
           clean[key] = normalized.length > 0 ? normalized : null;
         }
+      } else if (key === 'portion_variants') {
+        clean.portion_variants = input.portion_variants === null ? null : normalizePortionVariants(input.portion_variants);
       } else if (key === 'corner_id') {
         clean.corner_id = (input.corner_id === null || String(input.corner_id).trim() === '')
           ? null
@@ -462,6 +470,9 @@ function sanitizeDishFields(input) {
         clean[key] = input[key];
       }
     }
+  }
+  if (clean.portion_variants === undefined && input.portionVariants !== undefined) {
+    clean.portion_variants = input.portionVariants === null ? null : normalizePortionVariants(input.portionVariants);
   }
   if (clean.corner_id === undefined && input.cornerId !== undefined) {
     clean.corner_id = (input.cornerId === null || String(input.cornerId).trim() === '')
@@ -537,6 +548,7 @@ function isMissingColumnError(error) {
     msg.includes('stock_out_mode') ||
     msg.includes('corner_id') ||
     msg.includes('combo_items') ||
+    msg.includes('portion_variants') ||
     msg.includes('prep_min_mins') ||
     msg.includes('prep_max_mins') ||
     msg.includes('custom_delivery_rules_enabled') ||
@@ -545,6 +557,27 @@ function isMissingColumnError(error) {
     msg.includes('delivery_extra_per_km_fee') ||
     msg.includes('cod_distance_limit_enabled') ||
     msg.includes('cod_max_distance_km');
+}
+
+function stripOptionalDishColumns(payload, error) {
+  if (!payload || typeof payload !== 'object') return;
+  const msg = String(error?.message || '');
+  const specificMatch =
+    msg.match(/column "([^"]+)" of relation "dishes" does not exist/i) ||
+    msg.match(/Could not find the '([^']+)' column of 'dishes'/i);
+  if (specificMatch && specificMatch[1] && specificMatch[1] in payload) {
+    delete payload[specificMatch[1]];
+    return;
+  }
+  delete payload.r2_key;
+  delete payload.original_price;
+  delete payload.is_combo;
+  delete payload.sort_order;
+  delete payload.stock_out_date;
+  delete payload.stock_out_mode;
+  delete payload.corner_id;
+  delete payload.combo_items;
+  delete payload.portion_variants;
 }
 
 function resolveCornerScopeId(body, auth, userRole) {
@@ -926,7 +959,7 @@ export async function onRequest(context) {
   if (action === 'save_settings' && userRole !== 'owner' && userRole !== 'admin') {
     return jsonResponse({ error: `Forbidden: Staff or Owner role required for ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
   }
-  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'reorder_dishes', 'add_category', 'update_category', 'save_category', 'delete_category', 'reorder_categories', 'save_category_images', 'list_corners', 'save_corner', 'delete_corner', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
+  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'reorder_dishes', 'merge_half_full_pairs', 'split_half_full_pair', 'add_category', 'update_category', 'save_category', 'delete_category', 'reorder_categories', 'save_category_images', 'list_corners', 'save_corner', 'delete_corner', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
     return jsonResponse({ error: `Forbidden: Staff or Owner role required for ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
   }
 
@@ -1078,6 +1111,33 @@ export async function onRequest(context) {
           success: true,
           data: cleanIds.map(id => ({ id, in_stock: true, stock_out_date: null })),
           restockedCount: cleanIds.length,
+          simulated: true
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (action === 'merge_half_full_pairs') {
+        const rawDishes = Array.isArray(body.simulateDishes) ? body.simulateDishes : [];
+        const pairs = detectHalfFullDishPairs(rawDishes);
+        const filterSet = Array.isArray(body.fullIds) && body.fullIds.length > 0
+          ? new Set(body.fullIds.map(x => String(x)))
+          : null;
+        const selected = filterSet ? pairs.filter(p => filterSet.has(String(p.fullDish.id))) : pairs;
+        const mergedPairs = selected.map(p => buildMergedHalfFullDish(p.halfDish, p.fullDish));
+        return jsonResponse({
+          success: true,
+          mergedCount: mergedPairs.length,
+          mergedPairs,
+          simulated: true
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (action === 'split_half_full_pair') {
+        const target = body.dish || (Array.isArray(body.simulateDishes) ? body.simulateDishes.find(d => d && d.id === body.id) : null);
+        const restored = restoreLegacyHalfFullPair(target);
+        if (!restored) {
+          return jsonResponse({ error: 'This dish does not have a reversible Half/Full pair backup.' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        return jsonResponse({
+          success: true,
+          restored: [restored.halfDish, restored.fullDish],
           simulated: true
         }, 200, Object.fromEntries(corsHeaders.entries()));
       }
@@ -1370,21 +1430,20 @@ export async function onRequest(context) {
         const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
         let { data, error } = await sb.from('dishes').upsert([dish]).select();
         if (error && isMissingColumnError(error)) {
-          delete dish.r2_key;
-          delete dish.original_price;
-          delete dish.is_combo;
-          delete dish.sort_order;
-          delete dish.stock_out_date;
-          delete dish.stock_out_mode;
-          delete dish.corner_id;
-          delete dish.combo_items;
-          const match = String(error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
-          if (match && match[1]) {
-            delete dish[match[1]];
+          if (String(error.message || '').includes('portion_variants')) {
+            delete dish.portion_variants;
+            const retryPortion = await sb.from('dishes').upsert([dish]).select();
+            data = retryPortion.data;
+            error = retryPortion.error;
           }
-          const retry = await sb.from('dishes').upsert([dish]).select();
-          data = retry.data;
-          error = retry.error;
+          if (error && isMissingColumnError(error)) {
+            delete dish.is_combo;
+            delete dish.combo_items;
+            stripOptionalDishColumns(dish, error);
+            const retry = await sb.from('dishes').upsert([dish]).select();
+            data = retry.data;
+            error = retry.error;
+          }
         }
         if (error) throw error;
         if (pricingRow) {
@@ -1408,21 +1467,20 @@ export async function onRequest(context) {
         const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
         let { data, error } = await sb.from('dishes').insert([dish]).select();
         if (error && isMissingColumnError(error)) {
-          delete dish.r2_key;
-          delete dish.original_price;
-          delete dish.is_combo;
-          delete dish.sort_order;
-          delete dish.stock_out_date;
-          delete dish.stock_out_mode;
-          delete dish.corner_id;
-          delete dish.combo_items;
-          const match = String(error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
-          if (match && match[1]) {
-            delete dish[match[1]];
+          if (String(error.message || '').includes('portion_variants')) {
+            delete dish.portion_variants;
+            const retryPortion = await sb.from('dishes').insert([dish]).select();
+            data = retryPortion.data;
+            error = retryPortion.error;
           }
-          const retry = await sb.from('dishes').insert([dish]).select();
-          data = retry.data;
-          error = retry.error;
+          if (error && isMissingColumnError(error)) {
+            delete dish.is_combo;
+            delete dish.combo_items;
+            stripOptionalDishColumns(dish, error);
+            const retry = await sb.from('dishes').insert([dish]).select();
+            data = retry.data;
+            error = retry.error;
+          }
         }
         if (error) throw error;
         if (pricingRow) {
@@ -1449,22 +1507,22 @@ export async function onRequest(context) {
         }
         let { data, error } = await sb.from('dishes').update(updates).eq('id', id).select();
         if (error && isMissingColumnError(error)) {
-          delete updates.r2_key;
-          delete updates.original_price;
-          delete updates.is_combo;
-          delete updates.sort_order;
-          delete updates.stock_out_date;
-          delete updates.stock_out_mode;
-          delete updates.corner_id;
-          delete updates.combo_items;
-          const match = String(error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
-          if (match && match[1]) {
-            delete updates[match[1]];
+          if (String(error.message || '').includes('portion_variants')) {
+            delete updates.portion_variants;
+            if (Object.keys(updates).length > 0) {
+              const retryPortion = await sb.from('dishes').update(updates).eq('id', id).select();
+              data = retryPortion.data;
+              error = retryPortion.error;
+            }
           }
-          if (Object.keys(updates).length > 0) {
-            const retry = await sb.from('dishes').update(updates).eq('id', id).select();
-            data = retry.data;
-            error = retry.error;
+          if (error && isMissingColumnError(error)) {
+            delete updates.combo_items;
+            stripOptionalDishColumns(updates, error);
+            if (Object.keys(updates).length > 0) {
+              const retry = await sb.from('dishes').update(updates).eq('id', id).select();
+              data = retry.data;
+              error = retry.error;
+            }
           }
         }
         if (error) throw error;
@@ -1473,19 +1531,15 @@ export async function onRequest(context) {
           const upsertPayload = { id, ...updates };
           let upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
           if (upsertRes.error && isMissingColumnError(upsertRes.error)) {
-            delete upsertPayload.r2_key;
-            delete upsertPayload.original_price;
-            delete upsertPayload.is_combo;
-            delete upsertPayload.sort_order;
-            delete upsertPayload.stock_out_date;
-            delete upsertPayload.stock_out_mode;
-            delete upsertPayload.corner_id;
-            delete upsertPayload.combo_items;
-            const match = String(upsertRes.error.message || '').match(/column "([^"]+)" of relation "dishes" does not exist/i);
-            if (match && match[1]) {
-              delete upsertPayload[match[1]];
+            if (String(upsertRes.error.message || '').includes('portion_variants')) {
+              delete upsertPayload.portion_variants;
+              upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
             }
-            upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
+            if (upsertRes.error && isMissingColumnError(upsertRes.error)) {
+              delete upsertPayload.combo_items;
+              stripOptionalDishColumns(upsertPayload, upsertRes.error);
+              upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
+            }
           }
           if (upsertRes.error) throw upsertRes.error;
           data = upsertRes.data;
@@ -1526,15 +1580,15 @@ export async function onRequest(context) {
             const upsertPayload = sanitizeDishFields({ ...rawDish, id, ...updateFields });
             let upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
             if (upsertRes.error && isMissingColumnError(upsertRes.error)) {
-              delete upsertPayload.r2_key;
-              delete upsertPayload.original_price;
-              delete upsertPayload.is_combo;
-              delete upsertPayload.sort_order;
-              delete upsertPayload.stock_out_date;
-              delete upsertPayload.stock_out_mode;
-              delete upsertPayload.corner_id;
-              delete upsertPayload.combo_items;
-              upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
+              if (String(upsertRes.error.message || '').includes('portion_variants')) {
+                delete upsertPayload.portion_variants;
+                upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
+              }
+              if (upsertRes.error && isMissingColumnError(upsertRes.error)) {
+                delete upsertPayload.combo_items;
+                stripOptionalDishColumns(upsertPayload, upsertRes.error);
+                upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
+              }
             }
             if (upsertRes.error) throw upsertRes.error;
             data = upsertRes.data;
@@ -1587,6 +1641,160 @@ export async function onRequest(context) {
         }
         await purgePublicMenuEdgeCache(request, context);
         return jsonResponse({ success: true, deletedCount: data.length }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      case 'merge_half_full_pairs': {
+        const { data: allDishes, error: listErr } = await sb.from('dishes').select('*');
+        if (listErr) throw listErr;
+        const pricingMap = new Map();
+        try {
+          const { data: pRows } = await sb.from('corner_dish_pricing').select('*');
+          (pRows || []).forEach(pr => {
+            if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+          });
+        } catch {}
+
+        const detected = detectHalfFullDishPairs(allDishes || []);
+        const filterSet = Array.isArray(body.fullIds) && body.fullIds.length > 0
+          ? new Set(body.fullIds.map(x => String(x)))
+          : null;
+        const selected = filterSet ? detected.filter(p => filterSet.has(String(p.fullDish.id))) : detected;
+        if (selected.length === 0) {
+          return jsonResponse({ success: true, mergedCount: 0, mergedPairs: [] }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const mergedPairs = [];
+        for (const pair of selected) {
+          const built = buildMergedHalfFullDish(pair.halfDish, pair.fullDish, pricingMap);
+          const updateFields = sanitizeDishFields({
+            name: built.mergedDish.name,
+            price: built.mergedDish.price,
+            original_price: built.mergedDish.originalPrice,
+            image: built.mergedDish.image,
+            r2_key: built.mergedDish.r2Key,
+            description: built.mergedDish.desc,
+            in_stock: built.mergedDish.inStock,
+            stock_out_date: built.mergedDish.stockOutDate,
+            stock_out_mode: built.mergedDish.stockOutMode,
+            portion_variants: built.mergedDish.portionVariants
+          });
+
+          let { data: updRows, error: updErr } = await sb
+            .from('dishes')
+            .update(updateFields)
+            .eq('id', built.survivingId)
+            .select();
+
+          if (updErr && isMissingColumnError(updErr)) {
+            if (String(updErr.message || '').includes('portion_variants')) {
+              return jsonResponse({
+                error: 'Database column "portion_variants" is missing on dishes. Please apply Migration 27 first before merging pairs.'
+              }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            stripOptionalDishColumns(updateFields, updErr);
+            const retryUpd = await sb.from('dishes').update(updateFields).eq('id', built.survivingId).select();
+            updRows = retryUpd.data;
+            updErr = retryUpd.error;
+          }
+          if (updErr) throw updErr;
+
+          try {
+            await sb.from('corner_dish_pricing').delete().eq('dish_id', built.removedId);
+          } catch {}
+          const { error: delErr } = await sb.from('dishes').delete().eq('id', built.removedId);
+          if (delErr) throw delErr;
+
+          if (built.mergedDish.cornerId && built.mergedDish.cornerPrice !== undefined) {
+            try {
+              await sb.from('corner_dish_pricing').upsert([{
+                dish_id: built.survivingId,
+                corner_id: built.mergedDish.cornerId,
+                corner_price: built.mergedDish.cornerPrice,
+                owner_markup: built.mergedDish.ownerMarkup || 0,
+                updated_at: new Date().toISOString()
+              }], { onConflict: 'dish_id' });
+            } catch {}
+          }
+
+          mergedPairs.push({
+            survivingId: built.survivingId,
+            removedId: built.removedId,
+            baseName: built.mergedDish.name,
+            dish: (Array.isArray(updRows) && updRows[0]) ? updRows[0] : built.mergedDish
+          });
+        }
+
+        await purgePublicMenuEdgeCache(request, context);
+        return jsonResponse({ success: true, mergedCount: mergedPairs.length, mergedPairs }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      case 'split_half_full_pair': {
+        const { id } = body;
+        if (!id) {
+          return jsonResponse({ error: 'Dish ID is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { data: mergedRow, error: fetchErr } = await sb.from('dishes').select('*').eq('id', id).maybeSingle();
+        if (fetchErr) throw fetchErr;
+        if (!mergedRow) {
+          return jsonResponse({ error: `Dish '${id}' not found` }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const restored = restoreLegacyHalfFullPair(mergedRow);
+        if (!restored) {
+          return jsonResponse({ error: 'This dish does not have a reversible Half/Full pair backup.' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const restoredResults = [];
+        for (const snap of [restored.fullDish, restored.halfDish]) {
+          const payload = sanitizeDishFields({
+            id: snap.id,
+            name: snap.name,
+            category: snap.category,
+            category_name: snap.categoryName,
+            corner_id: snap.cornerId || null,
+            price: snap.price,
+            original_price: snap.originalPrice,
+            sort_order: snap.sortOrder,
+            image: snap.image,
+            r2_key: snap.r2Key,
+            badge: snap.badge,
+            time: snap.time,
+            calories: snap.calories,
+            diet: snap.diet,
+            description: snap.desc,
+            in_stock: snap.inStock !== false,
+            stock_out_date: snap.stockOutDate,
+            stock_out_mode: snap.stockOutMode,
+            available_days: snap.availableDays,
+            time_restricted: snap.timeRestricted,
+            available_from: snap.availableFrom,
+            available_to: snap.availableTo,
+            portion_variants: null
+          });
+          let { data: upData, error: upErr } = await sb.from('dishes').upsert([payload]).select();
+          if (upErr && isMissingColumnError(upErr)) {
+            stripOptionalDishColumns(payload, upErr);
+            const retryUp = await sb.from('dishes').upsert([payload]).select();
+            upData = retryUp.data;
+            upErr = retryUp.error;
+          }
+          if (upErr) throw upErr;
+          if (snap.cornerId && snap.cornerPrice !== undefined) {
+            try {
+              await sb.from('corner_dish_pricing').upsert([{
+                dish_id: snap.id,
+                corner_id: snap.cornerId,
+                corner_price: snap.cornerPrice,
+                owner_markup: snap.ownerMarkup || 0,
+                updated_at: new Date().toISOString()
+              }], { onConflict: 'dish_id' });
+            } catch {}
+          }
+          restoredResults.push((Array.isArray(upData) && upData[0]) ? upData[0] : payload);
+        }
+
+        await purgePublicMenuEdgeCache(request, context);
+        return jsonResponse({ success: true, restored: restoredResults }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'save_category': {
