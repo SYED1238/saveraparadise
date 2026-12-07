@@ -15744,8 +15744,8 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   }
 
   // Initialize store status and offers (ticker starts automatically only if kitchen rush is active)
-  updateStoreStatusUI();
-  updateStoreOfferUI();
+  try { updateStoreStatusUI(); } catch (err) { console.warn('[Storefront] store status init skipped:', err); }
+  try { updateStoreOfferUI(); } catch (err) { console.warn('[Storefront] store offer init skipped:', err); }
 
   // Brand Header Google Maps Location Trigger
   const brandAddressSubtitle = document.getElementById('brand-address-subtitle');
@@ -15834,8 +15834,24 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   });
 
   // Initial render
-  renderCart();
-  updateHeroDeliveryDistanceBadge();
+  try { renderCart(); } catch (err) { console.warn('[Storefront] renderCart skipped during boot:', err); }
+  try { updateHeroDeliveryDistanceBadge(); } catch (err) { console.warn('[Storefront] delivery badge skipped during boot:', err); }
+
+  if (typeof window !== 'undefined') {
+    window.__saveraAppBooted = true;
+    try {
+      const cleanParams = new URLSearchParams(window.location.search);
+      if (cleanParams.has('_fresh')) {
+        cleanParams.delete('_fresh');
+        const nextSearch = cleanParams.toString();
+        const cleanUrl = window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + (window.location.hash || '');
+        window.history.replaceState(window.history.state, '', cleanUrl);
+      }
+      if (window.sessionStorage) {
+        window.sessionStorage.removeItem('savera_boot_recovery_state');
+      }
+    } catch {}
+  }
 
   // Floating Unlocked Deals & Sticky Cart Bar Click & Keydown Listeners
   const floatingDealsBar = document.getElementById('unlocked-deals-floating-bar');

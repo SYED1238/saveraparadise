@@ -7,7 +7,7 @@
  * 4. Background Supabase Order Polling & Sync Channel
  */
 
-const CACHE_NAME = 'crispy-pwa-v31';
+const CACHE_NAME = 'crispy-pwa-v32';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -112,7 +112,8 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          const contentType = ((networkResponse && networkResponse.headers && networkResponse.headers.get('content-type')) || '').toLowerCase();
+          if (networkResponse && networkResponse.status === 200 && contentType.includes('text/html')) {
             const responseToCache = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseToCache));
           }
@@ -130,16 +131,58 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const isNonHtmlAssetRequest = url.pathname.startsWith('/assets/') ||
+    /\.(?:m?js|css|json|webmanifest|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|eot)$/i.test(url.pathname);
+
+  const purgeStaleHtmlShells = () => {
+    caches.open(CACHE_NAME).then((cache) => {
+      cache.delete(event.request).catch(() => {});
+      ['/', '/index.html', '/admin.html', '/delivery.html', '/owner.html', '/corner.html'].forEach((shellPath) => {
+        cache.delete(shellPath).catch(() => {});
+      });
+    }).catch(() => {});
+  };
+
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {
+        const respType = ((networkResponse && networkResponse.headers && networkResponse.headers.get('content-type')) || '').toLowerCase();
+        const isHtmlFallback = Boolean(networkResponse && networkResponse.status === 200 && respType.includes('text/html'));
+
+        if (isNonHtmlAssetRequest && (isHtmlFallback || (networkResponse && networkResponse.status === 404))) {
+          purgeStaleHtmlShells();
+          if (isHtmlFallback) {
+            return new Response('Stale asset not found', {
+              status: 404,
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': 'no-store'
+              }
+            });
+          }
+          return networkResponse;
+        }
+
         if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseToCache));
         }
         return networkResponse;
       })
-      .catch(() => caches.match(event.request).then(cached => cached || new Response('Offline: Asset not available in cache', { status: 503, statusText: 'Service Unavailable' })))
+      .catch(() => caches.match(event.request).then(cached => {
+        if (cached) {
+          const cachedType = ((cached.headers && cached.headers.get('content-type')) || '').toLowerCase();
+          if (isNonHtmlAssetRequest && cachedType.includes('text/html')) {
+            purgeStaleHtmlShells();
+            return new Response('Stale cached asset rejected', {
+              status: 404,
+              headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+            });
+          }
+          return cached;
+        }
+        return new Response('Offline: Asset not available in cache', { status: 503, statusText: 'Service Unavailable' });
+      }))
   );
 });
 

@@ -59,6 +59,130 @@
       });
     })();
   </script>
+  <style>
+    /* Fallback: if offline/CDN failure blocks main.js past boot timeout, reveal card images instead of dark shimmer boxes */
+    html.savera-boot-fallback .recipe-card-inner::after {
+      display: none !important;
+      opacity: 0 !important;
+      animation: none !important;
+    }
+  </style>
+  <script>
+    (function () {
+      if (typeof window === 'undefined') return;
+      var RECOVERY_KEY = 'savera_boot_recovery_state';
+      var recoveryTriggered = false;
+
+      function readState() {
+        try {
+          var raw = sessionStorage.getItem(RECOVERY_KEY);
+          return raw ? JSON.parse(raw) : { count: 0, ts: 0 };
+        } catch (e) {
+          return { count: 0, ts: 0 };
+        }
+      }
+
+      function writeState(state) {
+        try {
+          sessionStorage.setItem(RECOVERY_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }
+
+      function clearStaleCachesAndReload(reason) {
+        if (window.__saveraAppBooted === true || recoveryTriggered) return;
+        var host = window.location && window.location.hostname;
+        if (host === 'localhost' || host === '127.0.0.1') return;
+
+        var now = Date.now();
+        var prev = readState();
+        var count = (prev && Number(prev.ts) > 0 && (now - Number(prev.ts) < 90000)) ? (Number(prev.count) || 0) : 0;
+        if (count >= 2) {
+          document.documentElement.classList.add('savera-boot-fallback');
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          document.documentElement.classList.add('savera-boot-fallback');
+          return;
+        }
+
+        recoveryTriggered = true;
+        writeState({ count: count + 1, ts: now, reason: reason });
+
+        var jobs = [];
+        try {
+          if ('caches' in window && typeof caches.keys === 'function') {
+            jobs.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) {
+                  return k !== 'savera-map-tiles-v1' ? caches.delete(k).catch(function () {}) : Promise.resolve();
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        try {
+          if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (reg) {
+                  return reg.unregister().catch(function () {});
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        Promise.all(jobs).finally(function () {
+          try {
+            var baseSearch = String(window.location.search || '')
+              .replace(/([?&])_fresh=\d+&?/g, '$1')
+              .replace(/[?&]$/, '');
+            var sep = baseSearch ? '&' : '?';
+            var nextUrl = window.location.pathname + baseSearch + sep + '_fresh=' + Date.now() + (window.location.hash || '');
+            window.location.replace(nextUrl);
+          } catch (e) {
+            window.location.reload();
+          }
+        });
+      }
+
+      // 1. Immediate detection if hashed JS/CSS module fails (404 or SPA HTML MIME mismatch)
+      window.addEventListener('error', function (evt) {
+        if (window.__saveraAppBooted === true) return;
+        var target = evt && evt.target;
+        var msg = String((evt && evt.message) || '');
+        if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+          var url = String(target.src || target.href || '');
+          if (url.indexOf('/assets/') !== -1 || url.indexOf('/main.js') !== -1) {
+            clearStaleCachesAndReload('asset-load-error');
+            return;
+          }
+        }
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1) {
+          clearStaleCachesAndReload('module-mime-error');
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (evt) {
+        if (window.__saveraAppBooted === true) return;
+        var reason = evt && evt.reason;
+        var msg = String((reason && reason.message) || reason || '');
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1) {
+          clearStaleCachesAndReload('module-rejection');
+        }
+      });
+
+      // 2. Watchdog if bundle hangs or fails silently before initStorefrontApp finishes
+      setTimeout(function () {
+        if (window.__saveraAppBooted !== true) {
+          clearStaleCachesAndReload('boot-timeout');
+        }
+      }, 6500);
+    })();
+  </script>
   <!-- Cloudflare Turnstile Invisible Bot Protection -->
   <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
   <!-- Cashfree Payments JS SDK v3 -->

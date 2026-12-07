@@ -82,6 +82,23 @@ export default {
       return env.ASSETS.fetch(new Request(targetUrl.toString(), request));
     }
 
+    // 2.5 Never serve SPA HTML fallback (200 text/html) for missing hashed Vite assets
+    // Returning text/html for a stale /assets/main-OLDHASH.js chunk bricks ES module execution.
+    if (pathname.startsWith('/assets/') && env.ASSETS) {
+      const assetResponse = await env.ASSETS.fetch(request);
+      const contentType = (assetResponse.headers.get('content-type') || '').toLowerCase();
+      if (assetResponse.status === 200 && contentType.includes('text/html')) {
+        return new Response('Static asset not found', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store'
+          }
+        });
+      }
+      return assetResponse;
+    }
+
     // 3. Static Assets Dispatching via Cloudflare ASSETS binding
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
