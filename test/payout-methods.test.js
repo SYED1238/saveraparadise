@@ -339,4 +339,86 @@ test.describe('OWNER 3 PAYOUT COMPENSATION MODELS SUITE', () => {
     assert.equal(split.upiPayouts, 25);
     assert.equal(split.cashDrawerPayouts, 25, 'Physical cash drawer must only deduct Cash payouts, never Direct UPI payouts');
   });
+
+  test('16. Mid-modal new delivery is preserved unpaid via settledUntilTs & strict VPA URI rejects invalid @ forms', () => {
+    assert.equal(buildDirectUpiPaymentUri({ upiVpa: 'foo@@bar', riderName: 'Zabi', amount: 100 }), '');
+    assert.equal(buildDirectUpiPaymentUri({ upiVpa: 'zabi@ybl', riderName: 'Zabi', amount: 50 }).includes('#'), false);
+
+    const t1 = Date.now() - 120000;
+    const t2 = Date.now() - 30000; // rider completes a second order AFTER modal opens
+    dataService.saveRiders([
+      { pin: '2233', name: 'Zabi', phone: '9876543210', upiVpa: 'zabi@ybl', payoutPaidAt: null, payoutAmountPaid: 0 }
+    ]);
+    dataService.saveOrders([
+      { id: '#ORD-M1', status: 'delivered', total: 300, paymentMethod: 'COD', assignedRiderPin: '2233', deliveredAt: t1, addressDetails: { distanceKm: 1.0 } },
+      { id: '#ORD-M2', status: 'delivered', total: 450, paymentMethod: 'COD', assignedRiderPin: '2233', deliveredAt: t2, addressDetails: { distanceKm: 2.0 } }
+    ]);
+
+    // Modal was opened at T1 for ₹25; confirm settles ONLY up to snapshotCutoffTs = t1
+    const payRes = dataService.markRiderPayoutPaid('2233', 25, {
+      method: 'upi_direct',
+      upiVpa: 'zabi@ybl',
+      settledUntilTs: t1,
+      expectedLastPaidAt: 0
+    });
+    assert.equal(payRes.success, true);
+    assert.ok(payRes.paidAt >= t1 && payRes.paidAt < t2, `paidAt (${payRes.paidAt}) must stay >= t1 (${t1}) and < t2 (${t2})`);
+
+    const summaryAfter = dataService.getRiderPayoutSummary('2233');
+    assert.equal(summaryAfter.isPaidToday, true);
+    assert.equal(summaryAfter.paidAmount, 25);
+    // Order #ORD-M2 (2.0 km = ₹35) delivered mid-modal MUST remain unpaid!
+    assert.equal(summaryAfter.payoutBalance, 35, 'Post-modal delivery must remain unpaid in balance');
+  });
+
+  test('17. Cross-device Device B Cash Drawer Split handles post-UPI deliveries and post-midnight Yesterday settlements', () => {
+    const t1 = Date.now() - 120000;
+    const t2 = Date.now() - 30000;
+    dataService.saveRiders([
+      {
+        pin: '2233',
+        name: 'Zabi',
+        phone: '9876543210',
+        upiVpa: 'zabi@ybl',
+        payoutPaidAt: t1,
+        payoutAmountPaid: 25,
+        payoutMethodPref: 'upi_direct'
+      }
+    ]);
+    dataService.saveOrders([
+      { id: '#ORD-CD1', status: 'delivered', total: 300, paymentMethod: 'COD', assignedRiderPin: '2233', deliveredAt: t1, addressDetails: { distanceKm: 1.0 } },
+      { id: '#ORD-CD2', status: 'delivered', total: 400, paymentMethod: 'COD', assignedRiderPin: '2233', deliveredAt: t2, addressDetails: { distanceKm: 2.0 } }
+    ]);
+
+    // Empty localStorage simulates Device B (never saw quickbite_drawer_audit from Device A)
+    mockLocalStorage.clear();
+
+    const splitPostOrder = computePeriodPayoutDrawerSplit(
+      dataService.getOrders(),
+      dataService.getRiders(),
+      dataService.getPayoutConfig()
+    );
+    assert.equal(splitPostOrder.totalPayouts, 60);
+    assert.equal(splitPostOrder.upiPayouts, 25, 'Device B must still count ₹25 settled via Direct UPI even when a ₹35 order arrived later');
+    assert.equal(splitPostOrder.cashDrawerPayouts, 35);
+
+    // Scenario B: Yesterday orders settled at 00:45 AM after midnight on Device B
+    const yestStart = new Date();
+    yestStart.setDate(yestStart.getDate() - 1);
+    yestStart.setHours(0, 0, 0, 0);
+    const yestEnd = new Date(yestStart);
+    yestEnd.setHours(23, 59, 59, 999);
+    const yestOrderTs = yestEnd.getTime() - 2 * 3600 * 1000; // 9:59 PM yesterday
+    const afterMidnightPaidTs = yestEnd.getTime() + 45 * 60 * 1000; // 12:45 AM today
+
+    const splitOvernight = computePeriodPayoutDrawerSplit(
+      [{ id: '#ORD-Y1', status: 'delivered', total: 500, paymentMethod: 'COD', assignedRiderPin: '4422', deliveredAt: yestOrderTs, addressDetails: { distanceKm: 1.0 } }],
+      [{ pin: '4422', name: 'Imran', payoutPaidAt: afterMidnightPaidTs, payoutAmountPaid: 25, payoutMethodPref: 'upi_direct' }],
+      dataService.getPayoutConfig(),
+      { start: yestStart, end: yestEnd }
+    );
+    assert.equal(splitOvernight.totalPayouts, 25);
+    assert.equal(splitOvernight.upiPayouts, 25, 'Yesterday shift settled after midnight via UPI must not deduct from Counter Cash');
+    assert.equal(splitOvernight.cashDrawerPayouts, 0);
+  });
 });

@@ -2410,6 +2410,21 @@ export default async function handler(req, res) {
         const pin = String(body.riderPin || body.pin || '').trim();
         if (!pin) return res.status(400).json({ error: 'Rider PIN is required' });
         const paidAt = Number(body.paidAt) || Date.now();
+        if (body.expectedLastPaidAt !== undefined && body.expectedLastPaidAt !== null) {
+          const { data: existingRider, error: lookupErr } = await sb
+            .from('riders')
+            .select('pin, payout_paid_at')
+            .eq('pin', pin)
+            .maybeSingle();
+          if (lookupErr) throw lookupErr;
+          const existingPaidMs = Number(existingRider?.payout_paid_at) || 0;
+          if (existingPaidMs > Number(body.expectedLastPaidAt)) {
+            return res.status(409).json({
+              error: 'Duplicate Payout Prevented',
+              message: `Rider ${pin} payout was already updated in another session. Refresh to verify remaining balance.`
+            });
+          }
+        }
         const updateFields = { payout_paid_at: paidAt };
         if (body.amount !== undefined) updateFields.payout_amount_paid = Number(body.amount) || 0;
         const rawMethod = String(body.payoutMethod || body.payout_method || '').trim().toLowerCase();

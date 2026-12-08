@@ -721,6 +721,51 @@ describe('CASHFREE PAYMENTS & DOORSTEP DYNAMIC UPI QR TEST SUITE', () => {
         assert.strictEqual(cfRes.status, 200);
         const cfData = await cfRes.json();
         assert.strictEqual(cfData.payoutMethod, 'upi_direct');
+
+        // Also verify stale expectedLastPaidAt returns 409 Conflict across Dual-API admin-store
+        const prevUrl = process.env.SUPABASE_URL;
+        const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+        const prevFetch = globalThis.fetch;
+        process.env.SUPABASE_URL = 'https://mock-project.supabase.co';
+        process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock_service_role_key';
+        globalThis.fetch = async (url) => {
+          const u = String(url || '');
+          if (u.includes('/rest/v1/riders')) {
+            return new Response(JSON.stringify({ pin: '2233', payout_paid_at: 1795000009000 }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            });
+          }
+          return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+        try {
+          const { req: staleReq, res: staleRes } = createMockReqRes({
+            headers: { authorization: `Bearer ${ownerToken}` },
+            body: { action: 'record_rider_payout', riderPin: '2233', paidAt: Date.now(), amount: 140, payoutMethod: 'upi_direct', expectedLastPaidAt: 0 }
+          });
+          await adminStoreHandler(staleReq, staleRes);
+          assert.strictEqual(staleRes.statusCode, 409, 'Node record_rider_payout must block stale session double payout with 409');
+
+          const cfStaleRes = await cfAdminStoreOnRequest({
+            request: new Request('https://saveraparadise.com/api/admin-store', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfOwnerToken}` },
+              body: JSON.stringify({ action: 'record_rider_payout', riderPin: '2233', paidAt: Date.now(), amount: 140, payoutMethod: 'upi_direct', expectedLastPaidAt: 0 })
+            }),
+            env: {
+              SESSION_SECRET: testSecret,
+              SUPABASE_URL: 'https://mock-project.supabase.co',
+              SUPABASE_SERVICE_ROLE_KEY: 'mock_service_role_key'
+            }
+          });
+          assert.strictEqual(cfStaleRes.status, 409, 'CF record_rider_payout must block stale session double payout with 409');
+        } finally {
+          globalThis.fetch = prevFetch;
+          if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+          else process.env.SUPABASE_URL = prevUrl;
+          if (prevServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+          else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+        }
       } finally {
         if (prevSessionSecret === undefined) delete process.env.SESSION_SECRET;
         else process.env.SESSION_SECRET = prevSessionSecret;

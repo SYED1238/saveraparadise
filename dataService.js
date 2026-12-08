@@ -12798,12 +12798,23 @@ class QuickBiteDataService {
         if (st !== 'delivered' && st !== 'undelivered') return false;
         return String(o.assignedRiderPin || o.assigned_rider_pin || '').trim() === cleanPin;
       });
-      const maxOrderTs = riderOrders.reduce((max, o) => {
-        const ts = this._parseSettlementTs(o.deliveredAt || o.delivered_at || o.undeliveredAt || o.undelivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at);
-        return Math.max(max, ts);
-      }, 0);
-      // Guard against device clock drift so paidTime strictly covers all completed orders being settled
-      const paidTime = Math.max(Date.now(), maxOrderTs + 1000);
+      const getOrderSettlementTs = (o) => this._parseSettlementTs(
+        o.deliveredAt || o.delivered_at || o.undeliveredAt || o.undelivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at
+      );
+      const maxOrderTs = riderOrders.reduce((max, o) => Math.max(max, getOrderSettlementTs(o)), 0);
+      const cutoffTs = Number(options?.settledUntilTs);
+      const hasValidCutoff = Number.isFinite(cutoffTs) && cutoffTs > 0;
+      const postCutoffTimestamps = hasValidCutoff
+        ? riderOrders.map(getOrderSettlementTs).filter(ts => ts > cutoffTs)
+        : [];
+      const earliestPostCutoffTs = postCutoffTimestamps.length > 0 ? Math.min(...postCutoffTimestamps) : 0;
+      const snapshotMaxTs = hasValidCutoff
+        ? riderOrders.map(getOrderSettlementTs).filter(ts => ts <= cutoffTs).reduce((mx, ts) => Math.max(mx, ts), 0)
+        : maxOrderTs;
+      // Guard against device clock drift so paidTime covers settled orders, while never swallowing post-modal deliveries
+      const paidTime = (hasValidCutoff && earliestPostCutoffTs > 0)
+        ? Math.max(snapshotMaxTs, Math.min(cutoffTs, earliestPostCutoffTs - 1))
+        : Math.max(Date.now(), maxOrderTs + 1000);
       const shiftStartMs = typeof this.getShiftStartTimeMs === 'function' ? this.getShiftStartTimeMs() : 0;
       const prevPaidTs = this._parseSettlementTs(riders[idx].payoutPaidAt ?? riders[idx].payout_paid_at);
       const isSameShift = Boolean(shiftStartMs && prevPaidTs >= shiftStartMs);
@@ -12823,11 +12834,15 @@ class QuickBiteDataService {
       this.saveOrUpdateRider(riders[idx]);
       let serverPromise = null;
       if (this.isStaffAuthorized() || (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token')))) {
+        const expectedLastPaidAtParam = (options?.expectedLastPaidAt !== undefined && options?.expectedLastPaidAt !== null)
+          ? Number(options.expectedLastPaidAt)
+          : undefined;
         serverPromise = this._adminStoreAction('record_rider_payout', {
           riderPin: cleanPin,
           paidAt: paidTime,
           amount: newPaidAmount,
           payoutMethod: normalizedMethod,
+          ...(expectedLastPaidAtParam !== undefined && Number.isFinite(expectedLastPaidAtParam) ? { expectedLastPaidAt: expectedLastPaidAtParam } : {}),
           ...(cleanUtr ? { utr: cleanUtr } : {})
         }).catch(err => {
           console.warn('[DataService] Background record_rider_payout error:', err?.message || err);
