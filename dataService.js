@@ -6510,10 +6510,25 @@ class QuickBiteDataService {
       ? sanitizeCategoryImageUrl(imageUrl.trim())
       : '';
 
-    if (sanitized) {
-      map[idOrSlug] = sanitized;
-    } else {
-      delete map[idOrSlug];
+    const keysToUpdate = new Set([String(idOrSlug)]);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const rawCats = localStorage.getItem(STORAGE_KEYS.CATEGORIES);
+        const catsList = rawCats ? JSON.parse(rawCats) : null;
+        if (Array.isArray(catsList)) {
+          const matched = catsList.find(c => c && (c.id === idOrSlug || c.slug === idOrSlug));
+          if (matched?.id) keysToUpdate.add(String(matched.id));
+          if (matched?.slug) keysToUpdate.add(String(matched.slug));
+        }
+      } catch {}
+    }
+
+    for (const key of keysToUpdate) {
+      if (sanitized) {
+        map[key] = sanitized;
+      } else {
+        delete map[key];
+      }
     }
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(STORAGE_KEYS.CATEGORY_IMAGES, JSON.stringify(map));
@@ -6614,10 +6629,10 @@ class QuickBiteDataService {
     }
   }
 
-  saveCategories(categories) {
+  saveCategories(categories, options = {}) {
     const sorted = Array.isArray(categories) ? this._sortCategoriesList(categories) : categories;
     localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(sorted));
-    if (Array.isArray(sorted)) {
+    if (!options?.skipImageSync && Array.isArray(sorted)) {
       const customImages = this.getCategoryImages();
       let hasNew = false;
       sorted.forEach(cat => {
@@ -6707,12 +6722,15 @@ class QuickBiteDataService {
       cornerId
     };
     const prevCatImages = this.getCategoryImages();
-    if (newCat.image) {
-      this.saveCategoryImage(newCat.id, newCat.image)?.catch?.(() => {});
-      this.saveCategoryImage(newCat.slug, newCat.image)?.catch?.(() => {});
-    }
     list.push(newCat);
-    this.saveCategories(list);
+    this.saveCategories(list, { skipImageSync: true });
+    if (newCat.image && typeof localStorage !== 'undefined') {
+      try {
+        const nextImgs = { ...prevCatImages, [newCat.id]: newCat.image };
+        if (newCat.slug) nextImgs[newCat.slug] = newCat.image;
+        localStorage.setItem(STORAGE_KEYS.CATEGORY_IMAGES, JSON.stringify(nextImgs));
+      } catch {}
+    }
 
     const payload = {
       id: newCat.id,
@@ -6731,6 +6749,9 @@ class QuickBiteDataService {
         } else if (supabase) {
           const { error } = await supabase.from('categories').insert([payload]);
           if (error) console.warn('[DataService] Direct supabase addCategory error:', error.message);
+        }
+        if (newCat.image) {
+          await this.saveCategoryImage(newCat.id, newCat.image)?.catch?.(() => {});
         }
       } catch (err) {
         console.warn('[DataService] addCategory server error:', err?.message || err);
@@ -6758,11 +6779,12 @@ class QuickBiteDataService {
       const prevDishes = this.getDishes().map(d => ({ ...d }));
       const prevCatImages = this.getCategoryImages();
       list[idx] = { ...list[idx], ...updatedData };
+      let hasUpdatedImage = false;
+      let sanitizedUpdatedImage = '';
       if (list[idx].image !== undefined) {
-        const sanitized = sanitizeCategoryImageUrl(list[idx].image);
-        list[idx].image = sanitized;
-        this.saveCategoryImage(list[idx].id, sanitized)?.catch?.(() => {});
-        if (list[idx].slug) this.saveCategoryImage(list[idx].slug, sanitized)?.catch?.(() => {});
+        sanitizedUpdatedImage = sanitizeCategoryImageUrl(list[idx].image);
+        list[idx].image = sanitizedUpdatedImage;
+        hasUpdatedImage = true;
       }
 
       // Cascade category name change to dishes
@@ -6795,7 +6817,20 @@ class QuickBiteDataService {
         list[idx].sortOrder = normalizedOrder;
         updatePayload.sort_order = normalizedOrder;
       }
-      this.saveCategories(list);
+      this.saveCategories(list, { skipImageSync: true });
+      if (hasUpdatedImage && typeof localStorage !== 'undefined') {
+        try {
+          const nextImgs = { ...prevCatImages };
+          if (sanitizedUpdatedImage) {
+            nextImgs[list[idx].id] = sanitizedUpdatedImage;
+            if (list[idx].slug) nextImgs[list[idx].slug] = sanitizedUpdatedImage;
+          } else {
+            delete nextImgs[list[idx].id];
+            if (list[idx].slug) delete nextImgs[list[idx].slug];
+          }
+          localStorage.setItem(STORAGE_KEYS.CATEGORY_IMAGES, JSON.stringify(nextImgs));
+        } catch {}
+      }
 
       const serverPromise = (async () => {
         try {
@@ -6809,11 +6844,15 @@ class QuickBiteDataService {
               await supabase.from('dishes').update({ category_name: updatedData.name }).or(`category.eq.${list[idx].id},category.eq.${catSlug}`);
             }
           }
+          if (hasUpdatedImage) {
+            const sanitized = sanitizedUpdatedImage;
+            await this.saveCategoryImage(list[idx].id, sanitized)?.catch?.(() => {});
+          }
         } catch (err) {
           console.warn('[DataService] updateCategory server error:', err?.message || err);
           if (this.isStaffAuthorized()) {
             list[idx] = prevCat;
-            this.saveCategories(list);
+            this.saveCategories(list, { skipImageSync: true });
             if (dishesChanged) this.saveDishes(prevDishes);
             localStorage.setItem(STORAGE_KEYS.CATEGORY_IMAGES, JSON.stringify(prevCatImages));
             throw err;

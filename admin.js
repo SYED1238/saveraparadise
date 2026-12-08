@@ -9,7 +9,7 @@ import 'leaflet/dist/leaflet.css';
 import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, moveIdInOrderedList, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta, normalizePortionVariants } from './dataService.js';
 import { computeRoadDistanceKm } from './api/_corners.js';
 import { cloudflareR2Service } from './cloudflareR2Service.js';
-import { inspectImagePixels, stripCircularBlackBorder, computeTrimmedSquareRect } from './imagePixelUtils.js';
+import { inspectImagePixels, stripCircularBlackBorder, stripUniformOuterBackground, computeTrimmedSquareRect } from './imagePixelUtils.js';
 import {
   playNotificationSound,
   sendSystemNotification,
@@ -1734,16 +1734,12 @@ const initAdminApp = () => {
         const safeEmoji = escapeHtml(cat.emoji || '🍽️');
         const safeId = escapeHtml(cat.id);
         const safeSlug = escapeHtml(cat.slug);
-        const rawImg = (cat.image || '').trim();
-        const resolvedImg = (typeof dataService.sanitizeCategoryImageUrl === 'function')
-          ? dataService.sanitizeCategoryImageUrl(rawImg)
-          : ((rawImg.startsWith('categories/') || rawImg.startsWith('dishes/'))
-            ? `/api/r2-image?key=${encodeURIComponent(rawImg)}`
-            : rawImg);
+        const resolvedImg = resolveAdminCategoryImageUrl(cat);
         const safeImg = escapeHtml(resolvedImg);
+        const isRoundPhoto = isAdminRoundPhotoCategoryUrl(resolvedImg);
         const thumbHtml = resolvedImg
-          ? `<div class="cat-emoji-badge cat-admin-thumb" style="width: 44px; height: 44px; min-width: 44px; border-radius: 50%; overflow: hidden; border: 2.2px solid #EA580C; padding: 0; display: flex; align-items: center; justify-content: center; background: #F3F4F6;">
-               <img src="${safeImg}" alt="${safeName}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+          ? `<div class="cat-emoji-badge cat-admin-thumb${isRoundPhoto ? ' is-round-photo' : ''}" style="width: 44px; height: 44px; min-width: 44px; border-radius: ${isRoundPhoto ? '50%' : '0'}; overflow: ${isRoundPhoto ? 'hidden' : 'visible'}; border: none; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent;${isRoundPhoto ? ' box-shadow: 0 3px 8px rgba(0, 0, 0, 0.14);' : ''}">
+               <img src="${safeImg}" alt="${safeName}" style="width: 100%; height: 100%; object-fit: ${isRoundPhoto ? 'cover' : 'contain'}; border-radius: ${isRoundPhoto ? '50%' : '0'}; background: transparent;${isRoundPhoto ? '' : ' filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.16));'}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                <span style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center; font-size: 1.4rem;">${safeEmoji}</span>
              </div>`
           : `<div class="cat-emoji-badge">${safeEmoji}</div>`;
@@ -2057,21 +2053,75 @@ const initAdminApp = () => {
     populateCornerSelects();
   }
 
+  function resolveAdminCategoryImageUrl(cat) {
+    if (!cat) return '';
+    const rawImg = String(cat.image || '').trim();
+    if (!rawImg) return '';
+    if (typeof dataService.sanitizeCategoryImageUrl === 'function') {
+      return dataService.sanitizeCategoryImageUrl(rawImg);
+    }
+    if (rawImg.startsWith('categories/') || rawImg.startsWith('dishes/') || rawImg.startsWith('corners/')) {
+      return `/api/r2-image?key=${encodeURIComponent(rawImg)}`;
+    }
+    return rawImg;
+  }
+
+  function isAdminRoundPhotoCategoryUrl(url) {
+    const raw = String(url || '').trim();
+    if (!raw) return false;
+    if (/^data:image\/(png|webp|gif|svg\+xml)/i.test(raw)) return false;
+    if (/^data:image\/jpe?g/i.test(raw)) return true;
+    let target = raw;
+    if (raw.includes('key=')) {
+      try {
+        target = decodeURIComponent(raw.split('key=')[1].split('&')[0]);
+      } catch {
+        target = raw;
+      }
+    } else {
+      target = raw.split('?')[0].split('#')[0];
+    }
+    return !/\.(png|webp|gif|svg)$/i.test(target.trim());
+  }
+
   function updateCatModalImagePreview(url, emoji) {
     if (!catImagePreview || !catImageFallbackEmoji) return;
+    const previewCircle = catImagePreview.parentElement;
     const cleanUrl = (url || '').trim();
+    const applyFallbackBoxStyle = () => {
+      if (!previewCircle) return;
+      previewCircle.style.borderRadius = '50%';
+      previewCircle.style.overflow = 'hidden';
+      previewCircle.style.border = '2px dashed #D1D5DB';
+      previewCircle.style.background = '#F3F4F6';
+      previewCircle.style.boxShadow = 'none';
+    };
     if (cleanUrl) {
+      const isRoundPhoto = isAdminRoundPhotoCategoryUrl(cleanUrl);
+      if (previewCircle) {
+        previewCircle.style.border = 'none';
+        previewCircle.style.background = 'transparent';
+        previewCircle.style.borderRadius = isRoundPhoto ? '50%' : '0';
+        previewCircle.style.overflow = isRoundPhoto ? 'hidden' : 'visible';
+        previewCircle.style.boxShadow = isRoundPhoto ? '0 4px 12px rgba(0, 0, 0, 0.14)' : 'none';
+      }
       catImagePreview.src = cleanUrl;
       catImagePreview.style.display = 'block';
+      catImagePreview.style.objectFit = isRoundPhoto ? 'cover' : 'contain';
+      catImagePreview.style.borderRadius = isRoundPhoto ? '50%' : '0';
+      catImagePreview.style.background = 'transparent';
+      catImagePreview.style.filter = isRoundPhoto ? 'none' : 'drop-shadow(0 4px 8px rgba(0, 0, 0, 0.18))';
       catImageFallbackEmoji.style.display = 'none';
       catImagePreview.onerror = () => {
         catImagePreview.style.display = 'none';
         catImageFallbackEmoji.style.display = 'flex';
+        applyFallbackBoxStyle();
       };
     } else {
       catImagePreview.style.display = 'none';
       catImageFallbackEmoji.style.display = 'flex';
       catImageFallbackEmoji.textContent = emoji || (catEmojiInput ? catEmojiInput.value.trim() : '🍗') || '🍗';
+      applyFallbackBoxStyle();
     }
   }
 
@@ -3835,20 +3885,22 @@ const initAdminApp = () => {
     });
   }
 
-  // Strip accidental solid black outer borders from category icon uploads while leaving clean transparent cutouts and normal photos untouched
+  // Strip accidental solid outer backgrounds (black, white, or uniform studio borders) from category icon uploads while leaving clean transparent cutouts and normal photos untouched
   function cleanCategoryIconDataUrl(dataUrl, maxWidth = 640, quality = 0.72) {
     if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/') || dataUrl.startsWith('data:image/gif')) {
       return Promise.resolve(dataUrl);
     }
     return compressImageDataUrl(dataUrl, null, maxWidth, quality, {
       circularIcon: true,
-      onlyOnBlackBorderStrip: true
+      onlyOnBlackBorderStrip: true,
+      stripUniformBg: true
     });
   }
 
   function compressImageDataUrl(rawResult, fileMeta = null, maxWidth = 640, quality = 0.72, options = {}) {
     const circularIcon = options?.circularIcon === true;
     const onlyOnBlackBorderStrip = options?.onlyOnBlackBorderStrip === true;
+    const stripUniformBg = options?.stripUniformBg === true;
     return new Promise((resolve) => {
       const img = new Image();
       img.onload = () => {
@@ -3889,7 +3941,10 @@ const initAdminApp = () => {
             const stripRegion = (hasAlpha && maxX >= minX && maxY >= minY)
               ? { minX, minY, maxX, maxY }
               : null;
-            const stripRes = stripCircularBlackBorder(pixels, width, height, stripRegion);
+            let stripRes = stripCircularBlackBorder(pixels, width, height, stripRegion);
+            if (!stripRes.modified && stripUniformBg && !hasAlpha) {
+              stripRes = stripUniformOuterBackground(pixels, width, height, stripRegion);
+            }
             if (stripRes.modified) {
               const patchedData = ctx.createImageData(width, height);
               patchedData.data.set(pixels);
@@ -12032,10 +12087,21 @@ const initAdminApp = () => {
         const slug = cat.slug || cat.id;
         const count = cornerDishes.filter(d => d.category === slug || d.category === cat.id).length;
         const isActive = currentCornerCatFilter === slug || currentCornerCatFilter === cat.id;
+        const resolvedImg = resolveAdminCategoryImageUrl(cat);
+        const safeImg = escapeHtml(resolvedImg);
+        const safeEmoji = escapeHtml(cat.emoji || '🍽️');
+        const safeName = escapeHtml(cat.name);
+        const isRoundPhoto = isAdminRoundPhotoCategoryUrl(resolvedImg);
+        const visualHtml = resolvedImg
+          ? `<span class="corner-cat-pill-thumb${isRoundPhoto ? ' is-round-photo' : ''}">
+               <img src="${safeImg}" alt="${safeName}" class="corner-cat-pill-img${isRoundPhoto ? ' is-round-photo' : ''}" loading="lazy" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='inline-flex';" />
+               <span class="corner-cat-pill-emoji" style="display:none;">${safeEmoji}</span>
+             </span>`
+          : `<span class="corner-cat-pill-emoji">${safeEmoji}</span>`;
         return `
           <div class="corner-cat-pill-wrap ${isActive ? 'active' : ''}">
             <button type="button" class="corner-cat-pill-btn js-corner-cat-filter" data-cat="${escapeHtml(slug)}">
-              ${escapeHtml(cat.emoji || '🍽️')} ${escapeHtml(cat.name)} (${count})
+              ${visualHtml} <span>${safeName} (${count})</span>
             </button>
             <button type="button" class="corner-cat-pill-icon js-corner-edit-cat" data-id="${escapeHtml(cat.id)}" title="Edit category">
               <i class="fa-solid fa-pen"></i>
