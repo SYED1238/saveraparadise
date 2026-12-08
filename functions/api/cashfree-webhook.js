@@ -95,12 +95,21 @@ export async function onRequest(context) {
       }
 
       const cleanOrderId = cfOrderId
-        .replace(/^(?:order_|qb_|doorstep_|cf_)+/, '')
+        .replace(/^(?:order_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
       if (!cleanOrderId) {
         return jsonResponse({ error: 'Invalid Order ID in webhook event' }, 400);
       }
+
+      const isTestWebhook = Boolean(
+        (typeof process !== 'undefined' && (
+          process.env?.NODE_ENV === 'test' ||
+          process.env?.npm_lifecycle_event === 'test' ||
+          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+        )) ||
+        env?.NODE_ENV === 'test'
+      );
 
       // Safe update in Supabase with idempotency and amount validation
       try {
@@ -110,6 +119,7 @@ export async function onRequest(context) {
           paymentAmount,
           cleanOrderId,
           env,
+          sb: (isTestWebhook && context?.sb) ? context.sb : null,
           context
         });
 
@@ -119,6 +129,19 @@ export async function onRequest(context) {
             orderId: cleanOrderId,
             idempotent: true,
             message: 'Duplicate webhook acknowledged. Payment already recorded.'
+          }, 200);
+        }
+
+        if (recorded?.conflictRefundInitiated) {
+          try {
+            await purgeKitchenPollEdgeCache(request, context);
+          } catch {}
+          return jsonResponse({
+            success: true,
+            orderId: cleanOrderId,
+            conflictRefundInitiated: true,
+            conflictReason: recorded.conflictReason,
+            message: recorded.conflictReason || 'Order already settled; automatic refund initiated.'
           }, 200);
         }
 
@@ -132,14 +155,8 @@ export async function onRequest(context) {
 
         if (!recorded?.updated && !recorded?.idempotent) {
           const isTestWithoutDb = Boolean(
-            (
-              (typeof process !== 'undefined' && (
-                process.env?.NODE_ENV === 'test' ||
-                process.env?.npm_lifecycle_event === 'test' ||
-                (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-              )) ||
-              env?.NODE_ENV === 'test'
-            ) &&
+            isTestWebhook &&
+            !context?.sb &&
             (!env?.SUPABASE_URL && !env?.VITE_SUPABASE_URL && !process.env?.SUPABASE_URL && !process.env?.VITE_SUPABASE_URL)
           );
           if (!isTestWithoutDb) {
@@ -187,7 +204,7 @@ export async function onRequest(context) {
       const refundAmount = Number(refundObj.refund_amount || 0);
 
       const cleanOrderId = cfOrderId
-        .replace(/^(?:order_|qb_|doorstep_|cf_)+/, '')
+        .replace(/^(?:order_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
       let recordedRefund = null;

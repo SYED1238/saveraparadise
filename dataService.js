@@ -3890,9 +3890,15 @@ class QuickBiteDataService {
               pickedUpAt: remote.address_details?.pickedUpAt || (remote.picked_up_at ? parseTimestampMs(remote.picked_up_at) : (local?.pickedUpAt || null)),
               cashCollected: remote.cash_collected !== undefined && remote.cash_collected !== null ? Number(remote.cash_collected) : local?.cashCollected,
               isPaidOnline: Boolean(remote.is_paid_online || local?.isPaidOnline),
-              doorstepUpi: Boolean(remote.doorstep_upi || local?.doorstepUpi),
-              paymentMethod: (local?.doorstepUpi || remote.doorstep_upi) ? 'doorstep_upi' : (remote.payment_method || local?.paymentMethod || 'Cash on Delivery (COD)'),
+              is_paid_online: Boolean(remote.is_paid_online || local?.is_paid_online || local?.isPaidOnline),
+              doorstepUpi: remote.is_paid_online === true ? Boolean(remote.doorstep_upi) : Boolean(remote.doorstep_upi || local?.doorstepUpi),
+              paymentMethod: (remote.is_paid_online === true && !remote.doorstep_upi)
+                ? (remote.payment_method || 'Online')
+                : ((local?.doorstepUpi || remote.doorstep_upi) ? 'doorstep_upi' : (remote.payment_method || local?.paymentMethod || 'Cash on Delivery (COD)')),
               paymentStatus: remote.payment_status || local?.paymentStatus || 'Cash on Delivery',
+              cfOrderId: remote.cf_order_id || local?.cfOrderId || null,
+              cfPaymentId: remote.cf_payment_id || local?.cfPaymentId || null,
+              cfPaymentStatus: remote.cf_payment_status || local?.cfPaymentStatus || null,
               lat: remote.lat ? Number(remote.lat) : (local?.lat || local?.addressDetails?.lat || null),
               lng: remote.lng ? Number(remote.lng) : (local?.lng || local?.addressDetails?.lng || null),
               addressDetails: remote.address_details || local?.addressDetails || null,
@@ -3950,20 +3956,24 @@ class QuickBiteDataService {
                                     local.assignedRiderName !== mergedOrder.assignedRiderName ||
                                     local.riderPickupStage !== mergedOrder.riderPickupStage ||
                                     local.paymentStatus !== mergedOrder.paymentStatus ||
+                                    local.paymentMethod !== mergedOrder.paymentMethod ||
                                     local.isPaidOnline !== mergedOrder.isPaidOnline ||
+                                    local.doorstepUpi !== mergedOrder.doorstepUpi ||
                                     local.cashCollected !== mergedOrder.cashCollected ||
+                                    Boolean(local.addressDetails?.paidMidDelivery) !== Boolean(mergedOrder.addressDetails?.paidMidDelivery) ||
                                     local.refundStatus !== mergedOrder.refundStatus ||
                                     local.riderWaitingAtDoorstep !== mergedOrder.riderWaitingAtDoorstep ||
                                     local.cancellationReason !== mergedOrder.cancellationReason ||
                                     JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
                                     JSON.stringify(local.settledCorners || {}) !== JSON.stringify(mergedOrder.settledCorners || {}) ||
                                     local.orderScope !== mergedOrder.orderScope;
+              const paymentFlippedToPaid = Boolean(!local.isPaidOnline && mergedOrder.isPaidOnline);
               localList[localIdx] = mergedOrder;
               if (hasDifference) {
                 mergedOrder.updatedAt = parseTimestampMs(remote.updated_at) || Date.now();
                 const prevStatus = local.status;
                 hasChanges = true;
-                updatedOrdersToNotify.push({ order: mergedOrder, prevStatus });
+                updatedOrdersToNotify.push({ order: mergedOrder, prevStatus, paymentUpdated: paymentFlippedToPaid });
               }
             } else {
               localList.unshift(mergedOrder);
@@ -4456,6 +4466,51 @@ class QuickBiteDataService {
             }
           }
         })
+        .on('broadcast', { event: 'order_payment_updated' }, (event) => {
+          const payload = event?.payload || {};
+          const incoming = payload.order || {};
+          const rawOrdId = payload.orderId || incoming.id;
+          if (!rawOrdId) return;
+          const norm = (id) => String(id || '').trim().replace(/^#/, '');
+          const targetNorm = norm(rawOrdId);
+          const orders = this.getOrders();
+          const idx = orders.findIndex(o => o && norm(o.id) === targetNorm);
+          if (idx !== -1) {
+            const wasPaid = Boolean(orders[idx].isPaidOnline || orders[idx].is_paid_online);
+            const nextAddr = {
+              ...(orders[idx].addressDetails || {}),
+              ...(incoming.addressDetails || incoming.address_details || {}),
+              ...(payload.paidMidDelivery ? { paidMidDelivery: true, paidMidDeliveryAt: Date.now() } : {})
+            };
+            orders[idx] = {
+              ...orders[idx],
+              paymentMethod: incoming.paymentMethod || incoming.payment_method || 'Online',
+              paymentStatus: incoming.paymentStatus || incoming.payment_status || 'Paid',
+              isPaidOnline: true,
+              is_paid_online: true,
+              doorstepUpi: Boolean(incoming.doorstepUpi ?? incoming.doorstep_upi ?? false),
+              cashCollected: 0,
+              cfOrderId: incoming.cfOrderId || incoming.cf_order_id || orders[idx].cfOrderId || null,
+              cfPaymentId: incoming.cfPaymentId || incoming.cf_payment_id || orders[idx].cfPaymentId || null,
+              cfPaymentStatus: 'SUCCESS',
+              addressDetails: nextAddr,
+              address_details: nextAddr
+            };
+            this.saveOrders(orders, {
+              action: 'status_updated',
+              orderId: orders[idx].id,
+              order: orders[idx],
+              prevStatus: orders[idx].status,
+              paymentUpdated: !wasPaid,
+              paidMidDelivery: Boolean(payload.paidMidDelivery || nextAddr.paidMidDelivery),
+              source: 'supabase_broadcast',
+              timestamp: Date.now()
+            });
+          }
+          if (this.portalType !== 'customer' && this.isStaffAuthorized()) {
+            this.syncOrdersFromSupabase(true).catch(() => {});
+          }
+        })
         .on('broadcast', { event: 'rider_waiting_cancelled' }, (event) => {
           const payload = event?.payload || {};
           if (payload.orderId) {
@@ -4733,8 +4788,10 @@ class QuickBiteDataService {
         cashCollected: remote.cash_collected !== undefined && remote.cash_collected !== null ? Number(remote.cash_collected) : local?.cashCollected,
         isPaidOnline: Boolean(remote.is_paid_online ?? local?.isPaidOnline),
         is_paid_online: Boolean(remote.is_paid_online ?? local?.is_paid_online ?? local?.isPaidOnline),
-        doorstepUpi: Boolean(remote.doorstep_upi ?? local?.doorstepUpi),
-        paymentMethod: (local?.doorstepUpi || remote.doorstep_upi) ? 'doorstep_upi' : (remote.payment_method || local?.paymentMethod || 'Cash on Delivery (COD)'),
+        doorstepUpi: remote.is_paid_online === true ? Boolean(remote.doorstep_upi) : Boolean(remote.doorstep_upi ?? local?.doorstepUpi),
+        paymentMethod: (remote.is_paid_online === true && !remote.doorstep_upi)
+          ? (remote.payment_method || 'Online')
+          : ((local?.doorstepUpi || remote.doorstep_upi) ? 'doorstep_upi' : (remote.payment_method || local?.paymentMethod || 'Cash on Delivery (COD)')),
         paymentStatus: remote.payment_status || local?.paymentStatus || 'Cash on Delivery',
         cfOrderId: remote.cf_order_id || local?.cfOrderId || null,
         cf_order_id: remote.cf_order_id || local?.cf_order_id || local?.cfOrderId || null,
@@ -4781,6 +4838,11 @@ class QuickBiteDataService {
                         local.riderPickupStage !== mergedOrder.riderPickupStage ||
                         local.riderWaitingAtDoorstep !== mergedOrder.riderWaitingAtDoorstep ||
                         local.paymentStatus !== mergedOrder.paymentStatus ||
+                        local.paymentMethod !== mergedOrder.paymentMethod ||
+                        local.isPaidOnline !== mergedOrder.isPaidOnline ||
+                        local.doorstepUpi !== mergedOrder.doorstepUpi ||
+                        local.cashCollected !== mergedOrder.cashCollected ||
+                        Boolean(local.addressDetails?.paidMidDelivery) !== Boolean(mergedOrder.addressDetails?.paidMidDelivery) ||
                         local.cfPaymentStatus !== mergedOrder.cfPaymentStatus ||
                         (local.addressDetails?.refund_status || null) !== (mergedOrder.addressDetails?.refund_status || null) ||
                         JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
@@ -5558,11 +5620,14 @@ class QuickBiteDataService {
               riderPickupStage: loRemoteStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null),
               claimedAt: remote.claimed_at || lo.claimedAt,
               deliveredAt: remote.delivered_at || lo.deliveredAt,
-              paymentMethod: remote.payment_method || lo.paymentMethod || 'cod',
+              paymentMethod: (remote.is_paid_online === true && !remote.doorstep_upi)
+                ? (remote.payment_method || 'Online')
+                : (remote.payment_method || lo.paymentMethod || 'cod'),
               paymentStatus: remote.payment_status || lo.paymentStatus || 'pending',
               isPaidOnline: Boolean(remote.is_paid_online ?? lo.isPaidOnline),
               is_paid_online: Boolean(remote.is_paid_online ?? lo.is_paid_online ?? lo.isPaidOnline),
-              doorstepUpi: Boolean(remote.doorstep_upi ?? lo.doorstepUpi),
+              doorstepUpi: remote.is_paid_online === true ? Boolean(remote.doorstep_upi) : Boolean(remote.doorstep_upi ?? lo.doorstepUpi),
+              cashCollected: remote.cash_collected !== undefined && remote.cash_collected !== null ? Number(remote.cash_collected) : lo.cashCollected,
               cfOrderId: remote.cf_order_id || lo.cfOrderId || null,
               cf_order_id: remote.cf_order_id || lo.cf_order_id || lo.cfOrderId || null,
               cfPaymentId: remote.cf_payment_id || lo.cfPaymentId || null,
@@ -5586,6 +5651,10 @@ class QuickBiteDataService {
                                 lo.riderPickupStage !== mappedRemote.riderPickupStage ||
                                 lo.riderWaitingAtDoorstep !== mappedRemote.riderWaitingAtDoorstep ||
                                 lo.paymentStatus !== mappedRemote.paymentStatus ||
+                                lo.paymentMethod !== mappedRemote.paymentMethod ||
+                                lo.isPaidOnline !== mappedRemote.isPaidOnline ||
+                                lo.doorstepUpi !== mappedRemote.doorstepUpi ||
+                                Boolean(lo.addressDetails?.paidMidDelivery) !== Boolean(mappedRemote.addressDetails?.paidMidDelivery) ||
                                 lo.cfPaymentStatus !== mappedRemote.cfPaymentStatus ||
                                 (lo.addressDetails?.refund_status || null) !== (mappedRemote.addressDetails?.refund_status || null);
             if (isDifferent) {
@@ -8959,6 +9028,26 @@ class QuickBiteDataService {
               order.addressDetails = serverOrder.address_details;
               order.address_details = serverOrder.address_details;
             }
+            if (typeof serverOrder.is_paid_online === 'boolean') {
+              order.isPaidOnline = serverOrder.is_paid_online;
+              order.is_paid_online = serverOrder.is_paid_online;
+            }
+            if (typeof serverOrder.doorstep_upi === 'boolean') {
+              order.doorstepUpi = serverOrder.doorstep_upi;
+            }
+            if (serverOrder.payment_status) {
+              order.paymentStatus = serverOrder.payment_status;
+            }
+            if (serverOrder.payment_method) {
+              order.paymentMethod = serverOrder.payment_method;
+            }
+            if (serverOrder.cash_collected !== undefined && serverOrder.cash_collected !== null) {
+              order.cashCollected = Number(serverOrder.cash_collected);
+              order.cash_collected = Number(serverOrder.cash_collected);
+            }
+            if (res?.paidOnlineJustNow) {
+              order._paidOnlineJustNow = true;
+            }
             if (serverStatus && serverStatus !== order.status) {
               // Mixed-corner lobby reconciliation: server keeps overall status (e.g. 'cooking') while main kitchen is ready
               delete order._optimisticTimestamp;
@@ -8993,6 +9082,9 @@ class QuickBiteDataService {
             this.saveOrders(list);
           }
 
+          if (serverOrder && res?.paidOnlineJustNow) {
+            return { ...serverOrder, paidOnlineJustNow: true };
+          }
           return serverOrder || order;
         } catch (actionErr) {
           console.warn('[DataService] updateOrderStatus server sync error:', actionErr?.message || actionErr);
@@ -9033,6 +9125,111 @@ class QuickBiteDataService {
     } catch (err) {}
 
     return order;
+  }
+
+  applyMidDeliveryPaymentUpdate(serverOrder, fallbackOrderId = null) {
+    const rawId = serverOrder?.id || fallbackOrderId;
+    if (!rawId) return null;
+    const norm = (id) => String(id || '').trim().replace(/^#/, '');
+    const targetNorm = norm(rawId);
+    const list = this.getOrders();
+    const idx = list.findIndex(o => o && (o.id === rawId || norm(o.id) === targetNorm));
+    if (idx === -1 && !serverOrder) return null;
+
+    const existing = idx !== -1 ? list[idx] : {};
+    const incomingAddr = (serverOrder?.address_details && typeof serverOrder.address_details === 'object')
+      ? serverOrder.address_details
+      : (serverOrder?.addressDetails && typeof serverOrder.addressDetails === 'object' ? serverOrder.addressDetails : {});
+    const mergedAddr = {
+      ...(existing.addressDetails || existing.address_details || {}),
+      ...incomingAddr,
+      paidMidDelivery: true,
+      paidMidDeliveryAt: incomingAddr.paidMidDeliveryAt || Date.now()
+    };
+
+    const canonicalId = serverOrder?.id || existing.id || (String(rawId).startsWith('#') ? String(rawId) : `#${targetNorm}`);
+    const parsedCreatedAt = typeof existing.createdAt === 'number'
+      ? existing.createdAt
+      : (Number(serverOrder?.created_at || 0) || Date.parse(serverOrder?.created_at || '') || Date.now());
+
+    const updatedOrder = {
+      ...existing,
+      id: canonicalId,
+      createdAt: parsedCreatedAt,
+      status: serverOrder?.status || existing.status || 'accepted',
+      statusLabel: serverOrder?.status_label || serverOrder?.statusLabel || existing.statusLabel || 'Accepted',
+      stepIndex: typeof serverOrder?.step_index === 'number'
+        ? serverOrder.step_index
+        : (typeof existing.stepIndex === 'number' ? existing.stepIndex : 1),
+      eta: serverOrder?.eta || existing.eta || '20 - 30 Minutes',
+      total: serverOrder?.total || existing.total || '₹0',
+      items: Array.isArray(serverOrder?.items) ? serverOrder.items : (existing.items || []),
+      itemsSummary: serverOrder?.items_summary || serverOrder?.itemsSummary || existing.itemsSummary || '',
+      deliveryAddress: serverOrder?.delivery_address || serverOrder?.deliveryAddress || existing.deliveryAddress || 'Express Delivery',
+      deliveryType: serverOrder?.delivery_type || serverOrder?.deliveryType || existing.deliveryType || 'Delivery',
+      customerName: serverOrder?.customer_name || serverOrder?.customerName || existing.customerName || 'Guest',
+      customerEmail: serverOrder?.customer_email || serverOrder?.customerEmail || existing.customerEmail || '',
+      customerPhone: serverOrder?.customer_phone || serverOrder?.customerPhone || existing.customerPhone || '',
+      pickupCode: serverOrder?.pickup_code || serverOrder?.pickupCode || existing.pickupCode || '',
+      trackingToken: serverOrder?.tracking_token || serverOrder?.trackingToken || existing.trackingToken || '',
+      paymentMethod: serverOrder?.payment_method || serverOrder?.paymentMethod || 'Online',
+      paymentStatus: serverOrder?.payment_status || serverOrder?.paymentStatus || 'Paid',
+      isPaidOnline: true,
+      is_paid_online: true,
+      doorstepUpi: Boolean(serverOrder?.doorstep_upi ?? serverOrder?.doorstepUpi ?? false),
+      cashCollected: 0,
+      cash_collected: 0,
+      cfOrderId: serverOrder?.cf_order_id || serverOrder?.cfOrderId || existing.cfOrderId || null,
+      cfPaymentId: serverOrder?.cf_payment_id || serverOrder?.cfPaymentId || existing.cfPaymentId || null,
+      cfPaymentStatus: 'SUCCESS',
+      addressDetails: mergedAddr,
+      address_details: mergedAddr,
+      updatedAt: Date.now()
+    };
+
+    if (idx !== -1) {
+      list[idx] = updatedOrder;
+    } else {
+      list.unshift(updatedOrder);
+    }
+    this.saveOrders(list, {
+      action: 'status_updated',
+      orderId: updatedOrder.id,
+      order: updatedOrder,
+      prevStatus: updatedOrder.status,
+      paymentUpdated: true,
+      paidMidDelivery: true,
+      source: 'customer_midpay',
+      timestamp: Date.now()
+    });
+
+    try {
+      localStorage.setItem('quickbite_order_status_sync', JSON.stringify({
+        orderId: updatedOrder.id,
+        status: updatedOrder.status,
+        prevStatus: updatedOrder.status,
+        statusLabel: updatedOrder.statusLabel,
+        stepIndex: updatedOrder.stepIndex,
+        eta: updatedOrder.eta,
+        order: updatedOrder,
+        paymentUpdated: true,
+        paidMidDelivery: true,
+        source: 'customer_midpay',
+        timestamp: Date.now()
+      }));
+    } catch {}
+
+    try {
+      this._ensureBroadcastSubscribedAndSend('order_payment_updated', {
+        orderId: updatedOrder.id,
+        order: updatedOrder,
+        isPaidOnline: true,
+        paidMidDelivery: true,
+        timestamp: Date.now()
+      }).catch(() => {});
+    } catch {}
+
+    return updatedOrder;
   }
 
   updateOrder(orderId, updatedOrderData) {
@@ -11569,6 +11766,8 @@ class QuickBiteDataService {
       if (!o) return false;
       if (o.doorstepUpi === true || o.doorstep_upi === true) return false;
       if (o.isPaidOnline === true || o.is_paid_online === true) return false;
+      if (String(o.cfPaymentStatus || o.cf_payment_status || '').trim().toUpperCase() === 'SUCCESS') return false;
+      if (o.addressDetails?.paidMidDelivery === true || o.address_details?.paidMidDelivery === true) return false;
       const pay = String(o.paymentMethod || o.payment_method || '').toLowerCase();
       if (pay.includes('online') || pay.includes('upi') || pay.includes('card') || pay.includes('prepaid')) {
         return false;

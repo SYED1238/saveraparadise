@@ -1737,12 +1737,38 @@ const initDeliveryApp = () => {
   // Determine if order is COD or Prepaid
   function isCashOnDelivery(order) {
     if (!order) return true;
-    const method = (order.paymentMethod || order.payment_method || order.paymentStatus || '').toLowerCase();
-    if (method.includes('online') || method.includes('card') || method.includes('upi') || method.includes('prepaid') || Boolean(order.isPaidOnline)) {
+    const payStatus = String(order.paymentStatus || order.payment_status || '').toLowerCase();
+    const cfPayStatus = String(order.cfPaymentStatus || order.cf_payment_status || '').toUpperCase();
+    const method = (order.paymentMethod || order.payment_method || '').toLowerCase();
+    const isCodMethod = method === 'cod' || method.includes('cash on delivery') || method.includes('pay on delivery') || method.includes('cash');
+    const isMidPaidFlag = Boolean(order.addressDetails?.paidMidDelivery || order.address_details?.paidMidDelivery);
+    if (
+      order.isPaidOnline === true ||
+      order.is_paid_online === true ||
+      cfPayStatus === 'SUCCESS' ||
+      isMidPaidFlag ||
+      (payStatus === 'paid' && !isCodMethod && !(Number(order.cashCollected || order.cash_collected || 0) > 0))
+    ) {
+      return false;
+    }
+    const methodOrStatus = (order.paymentMethod || order.payment_method || order.paymentStatus || '').toLowerCase();
+    if (methodOrStatus.includes('online') || methodOrStatus.includes('card') || methodOrStatus.includes('upi') || methodOrStatus.includes('prepaid')) {
       return false;
     }
     return true; // Default to COD in QuickBite
   }
+
+  function isPaidMidDeliveryOrder(order) {
+    if (!order || isCashOnDelivery(order)) return false;
+    const addr = (order.addressDetails && typeof order.addressDetails === 'object')
+      ? order.addressDetails
+      : ((order.address_details && typeof order.address_details === 'object') ? order.address_details : {});
+    const cfId = String(order.cfOrderId || order.cf_order_id || '');
+    return Boolean(addr.paidMidDelivery || cfId.startsWith('midpay_') || cfId.includes('_midpay_'));
+  }
+
+  const knownRiderCodOrderIds = new Set();
+  const alertedRiderMidPayIds = new Set();
 
   // Calculate road network distance between two lat/lng points in KM (calibrated for street routing)
   function calculateDistanceKm(lat1, lon1, lat2, lon2) {
@@ -2216,6 +2242,21 @@ const initDeliveryApp = () => {
 
     // Auto-close open CNR or Return-to-Kitchen modals if Kitchen/Owner already resolved or reassigned the order remotely
     const normOrdId = (val) => String(val || '').trim().replace(/^#/, '');
+    if (activeConfirmOrder && modalConfirmBackdrop && modalConfirmBackdrop.classList.contains('open')) {
+      const targetConfirmId = normOrdId(activeConfirmOrder.id);
+      const freshConfirm = orders.find(o => o && normOrdId(o.id) === targetConfirmId);
+      const assignedPin = String(freshConfirm?.assignedRiderPin || freshConfirm?.assigned_rider_pin || '').trim();
+      if (!freshConfirm || ['delivered', 'undelivered', 'cancelled'].includes(freshConfirm.status) || (assignedPin && assignedPin !== String(currentRider.pin || '').trim())) {
+        closeConfirmModal();
+        if (freshConfirm && freshConfirm.status === 'delivered') {
+          showToast(`✅ Order #${targetConfirmId} was already completed.`, 'info');
+        }
+      } else if (isCashOnDelivery(activeConfirmOrder) && !isCashOnDelivery(freshConfirm)) {
+        flipConfirmModalToPaidOnline(freshConfirm, { announce: true });
+      } else {
+        activeConfirmOrder = freshConfirm;
+      }
+    }
     if (activeCnrOrder) {
       const targetId = normOrdId(activeCnrOrder.id);
       const freshCnr = orders.find(o => o && normOrdId(o.id) === targetId);
@@ -2233,6 +2274,11 @@ const initDeliveryApp = () => {
         if (freshCnr && freshCnr.status === 'undelivered') {
           showToast(`📦 Order #${targetId} was marked Returned to Kitchen.`, 'info');
         }
+      } else if (isCashOnDelivery(activeCnrOrder) && !isCashOnDelivery(freshCnr)) {
+        activeCnrOrder = freshCnr;
+        if (cnrBoxCod) cnrBoxCod.style.display = 'none';
+        if (cnrBoxPrepaid) cnrBoxPrepaid.style.display = 'block';
+        showToast(`✅ Paid Online — ₹0 to collect for Order #${targetId}!`, 'success');
       }
     }
     if (activeRiderReturnOrder) {
@@ -2276,6 +2322,22 @@ const initDeliveryApp = () => {
         return assignedPin === riderPinStr || !assignedPin;
       }
       return assignedPin === riderPinStr && dataService.isOrderGoingToRestaurant(o);
+    });
+    activeOrders.forEach(ao => {
+      if (!ao || !ao.id) return;
+      const aoClean = normOrdId(ao.id);
+      const aoCod = isCashOnDelivery(ao);
+      if (aoCod) {
+        knownRiderCodOrderIds.add(aoClean);
+      } else if ((knownRiderCodOrderIds.has(aoClean) || isPaidMidDeliveryOrder(ao)) && !alertedRiderMidPayIds.has(aoClean)) {
+        knownRiderCodOrderIds.delete(aoClean);
+        alertedRiderMidPayIds.add(aoClean);
+        if (!isRiderBreakSilenceActive()) {
+          try { playNotificationSound('accepted'); } catch {}
+          try { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch {}
+        }
+        showToast(`✅ Paid Online — ₹0 to collect for Order #${aoClean}!`, 'success');
+      }
     });
     const shiftStartMs = typeof getShiftStartTimeMs === 'function' ? getShiftStartTimeMs() : Date.now();
     const deliveredOrders = orders.filter(o => {
@@ -2499,7 +2561,7 @@ const initDeliveryApp = () => {
 
               <div class="row-finance-badges">
                 <div class="row-price-badge ${isCod ? 'cod' : 'prepaid'}">
-                  <span class="price-badge-label">${isCod ? 'Cash to Collect' : 'Paid Online'}</span>
+                  <span class="price-badge-label">${isCod ? 'Cash to Collect' : (isPaidMidDeliveryOrder(order) ? 'Paid Mid-Delivery' : 'Paid Online')}</span>
                   <strong class="price-badge-val">${isCod ? `₹${cashAmount}` : '₹0'}</strong>
                 </div>
                 <div class="row-payout-badge" title="${escapeHtml(orderPayout.formula)}">
@@ -2649,7 +2711,7 @@ const initDeliveryApp = () => {
                 </div>
                 <div class="row-finance-badges">
                   <div class="row-price-badge ${isCod ? 'cod' : 'prepaid'}">
-                    <span class="price-badge-label">${isCod ? 'Cash on Delivery' : 'Paid Online'}</span>
+                    <span class="price-badge-label">${isCod ? 'Cash on Delivery' : (isPaidMidDeliveryOrder(order) ? 'Paid Mid-Delivery' : 'Paid Online')}</span>
                     <strong class="price-badge-val">${isCod ? `₹${cashAmount}` : '₹0'}</strong>
                   </div>
                   <div class="row-payout-badge" title="${escapeHtml(orderPayout.formula)}">
@@ -2732,7 +2794,7 @@ const initDeliveryApp = () => {
               <!-- Price to Collect & Rider Payout Badges -->
               <div class="row-finance-badges">
                 <div class="row-price-badge ${isCod ? 'cod' : 'prepaid'}">
-                  <span class="price-badge-label">${isCod ? 'Cash to Collect' : 'Paid Online'}</span>
+                  <span class="price-badge-label">${isCod ? 'Cash to Collect' : (isPaidMidDeliveryOrder(order) ? 'Paid Mid-Delivery' : 'Paid Online')}</span>
                   <strong class="price-badge-val">${isCod ? `₹${cashAmount}` : '₹0'}</strong>
                 </div>
                 <div class="row-payout-badge" title="${escapeHtml(orderPayout.formula)}">
@@ -3313,7 +3375,8 @@ const initDeliveryApp = () => {
         checkUpiVerified.checked = false;
         checkUpiVerified.required = false;
       }
-      document.querySelector('.custom-checkbox-row').style.display = 'flex';
+      const checkboxRow = document.querySelector('.custom-checkbox-row');
+      if (checkboxRow) checkboxRow.style.display = 'flex';
     } else {
       if (doorstepPaySelector) doorstepPaySelector.style.display = 'none';
       if (doorstepUpiQrBox) doorstepUpiQrBox.style.display = 'none';
@@ -3321,7 +3384,8 @@ const initDeliveryApp = () => {
       checkCashReceived.checked = true;
       checkCashReceived.required = false;
       if (checkUpiVerified) checkUpiVerified.required = false;
-      document.querySelector('.custom-checkbox-row').style.display = 'none';
+      const checkboxRow = document.querySelector('.custom-checkbox-row');
+      if (checkboxRow) checkboxRow.style.display = 'none';
     }
 
     modalConfirmBackdrop.classList.add('open');
@@ -3330,6 +3394,64 @@ const initDeliveryApp = () => {
       modalConfirmBackdrop.classList.remove('open');
       activeConfirmOrder = null;
     });
+  }
+
+  function flipConfirmModalToPaidOnline(freshOrder, { announce = true } = {}) {
+    if (!freshOrder) return;
+    stopDoorstepPaymentPolling();
+    isOpeningDoorstepScanner = false;
+    currentDoorstepCashfreeSession = null;
+    currentDoorstepPaymentMode = 'cash';
+    activeConfirmOrder = freshOrder;
+
+    if (doorstepPaySelector) doorstepPaySelector.style.display = 'none';
+    if (doorstepUpiQrBox) doorstepUpiQrBox.style.display = 'none';
+    if (confirmCashBox) confirmCashBox.style.display = 'block';
+    if (confirmCashValue) confirmCashValue.textContent = '₹0 (Paid Online)';
+    if (checkCashReceived) {
+      checkCashReceived.checked = true;
+      checkCashReceived.required = false;
+    }
+    if (checkUpiVerified) {
+      checkUpiVerified.checked = false;
+      checkUpiVerified.required = false;
+    }
+    const checkboxRow = document.querySelector('.custom-checkbox-row');
+    if (checkboxRow) checkboxRow.style.display = 'none';
+
+    if (confirmOrderDetails) {
+      let bannerEl = document.getElementById('confirm-midpay-alert-banner');
+      if (!bannerEl) {
+        bannerEl = document.createElement('div');
+        bannerEl.id = 'confirm-midpay-alert-banner';
+        bannerEl.style.cssText = 'background:#ECFDF5;border:1.5px solid #10B981;color:#065F46;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-weight:800;font-size:0.86rem;display:flex;align-items:center;gap:8px;';
+        confirmOrderDetails.prepend(bannerEl);
+      }
+      bannerEl.innerHTML = '<i class="fa-solid fa-circle-check" style="color:#059669;font-size:1.05rem;"></i> <span>✅ Paid Online — ₹0 to collect! Do not collect cash or scan QR.</span>';
+
+      const rows = confirmOrderDetails.querySelectorAll('div');
+      rows.forEach(row => {
+        if (row.textContent && row.textContent.includes('Customer Payment:')) {
+          const spans = row.querySelectorAll('span');
+          if (spans.length > 0) {
+            spans[spans.length - 1].textContent = '✅ Paid Online — ₹0 to collect';
+            spans[spans.length - 1].style.color = '#059669';
+            spans[spans.length - 1].style.fontWeight = '800';
+          }
+        }
+      });
+    }
+
+    if (announce) {
+      if (!isRiderBreakSilenceActive()) {
+        try { playNotificationSound('accepted'); } catch {}
+        try { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch {}
+      }
+      const cleanOrd = String(freshOrder.id || '').replace(/^#/, '');
+      alertedRiderMidPayIds.add(cleanOrd);
+      knownRiderCodOrderIds.delete(cleanOrd);
+      showToast(`✅ Paid Online — ₹0 to collect for Order #${cleanOrd}!`, 'success');
+    }
   }
 
   function resetDoorstepModalState() {
@@ -3539,6 +3661,22 @@ const initDeliveryApp = () => {
           })
         });
         const data = await resp.json().catch(() => ({}));
+        if (data && data.alreadyPaid) {
+          const paidOrder = {
+            ...order,
+            paymentMethod: 'Online',
+            paymentStatus: 'Paid',
+            isPaidOnline: true,
+            is_paid_online: true,
+            doorstepUpi: false,
+            cashCollected: 0
+          };
+          flipConfirmModalToPaidOnline(paidOrder, { announce: true });
+          if (typeof dataService.syncOrdersFromSupabase === 'function') {
+            dataService.syncOrdersFromSupabase(true).catch(() => {});
+          }
+          return;
+        }
         if (!data || !data.success || !data.paymentSessionId) {
           throw new Error(data?.message || data?.error || 'Could not generate UPI QR');
         }
@@ -3561,7 +3699,7 @@ const initDeliveryApp = () => {
             redirectTarget: '_modal',
             mode: cfMode
           });
-          if (!cfResult?.error) {
+          if (!cfResult?.error && activeConfirmOrder && isCashOnDelivery(activeConfirmOrder)) {
             await verifyDoorstepPaymentStatus(currentDoorstepCashfreeSession.cfOrderId, order.id, true);
           }
           return;
@@ -3649,7 +3787,7 @@ const initDeliveryApp = () => {
   function closeConfirmModal() {
     isSubmittingDelivery = false;
     resetDoorstepModalState();
-    modalConfirmBackdrop.classList.remove('open');
+    if (modalConfirmBackdrop) modalConfirmBackdrop.classList.remove('open');
     activeConfirmOrder = null;
     backNav.removeStep('modal-delivery-confirm');
   }
@@ -3851,6 +3989,7 @@ const initDeliveryApp = () => {
 
       // Update in dataService with rider authorization
       let updateResult = null;
+      let serverDeliveryRes = null;
       try {
         updateResult = dataService.updateOrderStatus(orderId, 'delivered', 'rider', {
           assignedRiderPin: activeConfirmOrder.assignedRiderPin,
@@ -3865,7 +4004,7 @@ const initDeliveryApp = () => {
           riderPayoutFormula: orderPayout.formula
         });
         if (updateResult && updateResult.serverPromise) {
-          await updateResult.serverPromise;
+          serverDeliveryRes = await updateResult.serverPromise;
         }
       } catch (actionErr) {
         isSubmittingDelivery = false;
@@ -3879,6 +4018,11 @@ const initDeliveryApp = () => {
         return;
       }
       isSubmittingDelivery = false;
+
+      const paidOnlineJustNow = Boolean(serverDeliveryRes?.paidOnlineJustNow || updateResult?._paidOnlineJustNow);
+      const effectiveIsCod = paidOnlineJustNow ? false : isCod;
+      const effectiveIsDoorstepUpi = paidOnlineJustNow ? false : isDoorstepUpi;
+      const effectiveCash = paidOnlineJustNow ? 0 : cash;
 
       // Trigger Confetti Celebration!
       try {
@@ -3903,17 +4047,30 @@ const initDeliveryApp = () => {
 
       const updatedSummary = dataService.getRiderPayoutSummary(currentRider.pin);
 
-      if (remainingParcels.length > 0) {
+      if (paidOnlineJustNow) {
+        if (!isRiderBreakSilenceActive()) {
+          try { playNotificationSound('accepted'); } catch {}
+        }
+        showToast(`✅ Paid Online Just Now for ${orderId} — ₹0 to collect! Do NOT collect cash from customer. +₹${orderPayout.amount.toFixed(2)} added to your payout balance.`, 'warning');
+      } else if (remainingParcels.length > 0) {
         activeTab = 'active';
         persistRiderTab('active');
         showToast(`🎉 Parcel ${orderId} delivered! +₹${orderPayout.amount.toFixed(2)} added to your payout balance! (Total balance: ₹${updatedSummary.payoutBalance.toFixed(2)}). ${remainingParcels.length} parcel${remainingParcels.length > 1 ? 's' : ''} remaining.`, 'success');
       } else {
         activeTab = 'delivered';
         persistRiderTab('delivered');
-        const paymentMsg = isDoorstepUpi
+        const paymentMsg = effectiveIsDoorstepUpi
           ? `Customer paid ₹${cash} via PhonePe/UPI directly to restaurant (Cash in hand: ₹0).`
-          : (isCod ? `₹${cash} added to Cash in Hand.` : 'Paid Online.');
+          : (effectiveIsCod ? `₹${effectiveCash} added to Cash in Hand.` : 'Paid Online.');
         showToast(`🎉 All parcels delivered! +₹${orderPayout.amount.toFixed(2)} added to your payout balance! (Total balance: ₹${updatedSummary.payoutBalance.toFixed(2)}) • ${paymentMsg}`, 'success');
+      }
+
+      if (paidOnlineJustNow && remainingParcels.length === 0) {
+        activeTab = 'delivered';
+        persistRiderTab('delivered');
+      } else if (paidOnlineJustNow) {
+        activeTab = 'active';
+        persistRiderTab('active');
       }
 
       updateActiveTabUI();
@@ -5373,10 +5530,12 @@ const initDeliveryApp = () => {
     const assignedPin = String(order?.assignedRiderPin || order?.assigned_rider_pin || payload.assignedRiderPin || '').trim();
     const pickupStage = String(order?.riderPickupStage || order?.addressDetails?.riderPickupStage || payload.riderPickupStage || '').trim();
 
+    const isPaidSyncFlag = Boolean(order?.isPaidOnline || order?.is_paid_online || String(order?.paymentStatus || order?.payment_status || '').toLowerCase() === 'paid');
     const syncKey = `${cleanId}:${status}:${assignedPin}:${pickupStage}`;
+    const paymentSyncKey = `${syncKey}:${isPaidSyncFlag ? 1 : 0}`;
     const now = Date.now();
-    if (now - (recentRiderStatusSyncs.get(syncKey) || 0) < 3000) return;
-    recentRiderStatusSyncs.set(syncKey, now);
+    if (now - (recentRiderStatusSyncs.get(paymentSyncKey) || 0) < 3000) return;
+    recentRiderStatusSyncs.set(paymentSyncKey, now);
 
     // If order leaves ready_for_pickup or is claimed by another rider, remove from ringingParcelsQueue
     if (status !== 'ready_for_pickup' || (assignedPin && myPin && assignedPin !== myPin)) {

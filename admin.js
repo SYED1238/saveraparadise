@@ -5206,10 +5206,14 @@ const initAdminApp = () => {
           order.cfPaymentId
         )
       );
+      const isPaidMidDelivery = Boolean(
+        isPaidOnline &&
+        (order.addressDetails?.paidMidDelivery || order.address_details?.paidMidDelivery || String(order.cfOrderId || order.cf_order_id || '').startsWith('midpay_'))
+      );
       if (isPaidOnline) {
         paymentStatusBadge = `
           <span class="order-payment-pill is-online" title="Customer paid online via UPI/Card">
-            <i class="fa-solid fa-circle-check"></i> Paid Online
+            <i class="fa-solid fa-circle-check"></i> ${isPaidMidDelivery ? 'Paid Online (Mid-Delivery)' : 'Paid Online'}
           </span>
         `;
         totalLabel = 'Total Paid';
@@ -5243,7 +5247,7 @@ const initAdminApp = () => {
       }
 
       const compactPayLabel = isPaidOnline
-        ? 'Paid Online'
+        ? (isPaidMidDelivery ? 'Paid Mid-Delivery' : 'Paid Online')
         : (isDoorstepUpiCard ? 'Doorstep UPI' : 'Cash (COD)');
       const compactPayClass = isPaidOnline
         ? 'is-online'
@@ -5734,11 +5738,18 @@ const initAdminApp = () => {
       totalLabelEl.textContent = isPaid ? 'Total Amount Paid' : 'Amount to Collect';
     }
 
+    const isModalMidDelivery = Boolean(
+      (order.isPaidOnline === true || order.is_paid_online === true || isModalOnline) &&
+      (order.addressDetails?.paidMidDelivery || order.address_details?.paidMidDelivery || String(order.cfOrderId || order.cf_order_id || '').startsWith('midpay_'))
+    );
     const orderDetailPaymentTag = document.getElementById('order-detail-payment-tag');
     if (orderDetailPaymentTag) {
       if (order.isPaidOnline === true || order.paymentMethod === 'online' || isModalOnline) {
         orderDetailPaymentTag.className = 'readonly-payment-tag payment-online';
         orderDetailPaymentTag.innerHTML = '<i class="fa-solid fa-circle-check"></i> Paid Online';
+        if (isModalMidDelivery) {
+          orderDetailPaymentTag.innerHTML = '<i class="fa-solid fa-circle-check"></i> Paid Online (Mid-Delivery)';
+        }
       } else if (order.doorstepUpi === true || order.paymentMethod === 'doorstep_upi' || isModalDoorstepUpi) {
         orderDetailPaymentTag.className = 'readonly-payment-tag payment-upi';
         if (isPaid) {
@@ -5917,6 +5928,19 @@ const initAdminApp = () => {
 
     if (orderDetailEta && order.eta) {
       orderDetailEta.textContent = order.eta;
+    }
+
+    const modalPayTag = document.getElementById('order-detail-payment-tag');
+    if (modalPayTag) {
+      const isLiveMidPay = Boolean(isOnline && (order.addressDetails?.paidMidDelivery || order.address_details?.paidMidDelivery || String(order.cfOrderId || order.cf_order_id || '').startsWith('midpay_')));
+      if (isOnline) {
+        modalPayTag.className = 'readonly-payment-tag payment-online';
+        modalPayTag.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${isLiveMidPay ? 'Paid Online (Mid-Delivery)' : 'Paid Online'}`;
+      }
+      const totalLbl = document.getElementById('order-detail-total-label') || (modalOrderBackdrop && modalOrderBackdrop.querySelector('.readonly-total-label'));
+      if (totalLbl && (isOnline || status === 'delivered')) {
+        totalLbl.textContent = 'Total Amount Paid';
+      }
     }
 
     // Configure the Advance Status action button
@@ -6190,7 +6214,9 @@ const initAdminApp = () => {
       )
     );
     if (isPaidOnlineKOT) {
+      const isKotMidPay = Boolean(order.addressDetails?.paidMidDelivery || order.address_details?.paidMidDelivery || String(order.cfOrderId || order.cf_order_id || '').startsWith('midpay_'));
       paymentLabel = 'PAID ONLINE';
+      if (isKotMidPay) paymentLabel = 'PAID ONLINE (MID-DELIVERY)';
     } else if (isDoorstepUpiKOT) {
       paymentLabel = 'DOORSTEP UPI';
     }
@@ -8296,9 +8322,12 @@ const initAdminApp = () => {
     if (!orderId || !status) return;
 
     const normOrderId = String(orderId).replace(/^#/, '');
+    const allOrders = dataService.getOrders();
+    const order = payload.order || allOrders.find(o => String(o.id || '').replace(/^#/, '') === normOrderId);
+    const isPaidFlag = Boolean(order?.isPaidOnline || order?.is_paid_online || String(order?.paymentStatus || order?.payment_status || '').toLowerCase() === 'paid');
 
-    // Deduplicate identical status transitions across channels within 3 seconds
-    const syncKey = `${normOrderId}:${status}`;
+    // Deduplicate identical status+payment transitions across channels within 3 seconds
+    const syncKey = `${normOrderId}:${status}:${isPaidFlag ? 1 : 0}`;
     const now = Date.now();
     const lastSync = recentAdminStatusSyncs.get(syncKey) || 0;
     if (now - lastSync < 3000) {
@@ -8306,8 +8335,6 @@ const initAdminApp = () => {
     }
     recentAdminStatusSyncs.set(syncKey, now);
 
-    const allOrders = dataService.getOrders();
-    const order = payload.order || allOrders.find(o => String(o.id || '').replace(/^#/, '') === normOrderId);
     if (order && !isMainKitchenOrderVisible(order)) return;
     const customer = order?.customerName || payload.customerName || 'Customer';
 
@@ -8349,8 +8376,15 @@ const initAdminApp = () => {
       return;
     }
 
-    // 2. Status Transition Guard: If previous status matches current status, no new transition occurred
+    // 2. Status Transition Guard: If previous status matches current status, handle payment updates cleanly
     if (payload.prevStatus && payload.prevStatus === status) {
+      if (payload.paymentUpdated && isPaidFlag && !hasAdminBeenAlerted(orderId, 'paid_online')) {
+        markAdminAlerted(orderId, 'paid_online');
+        const dispIdPaid = formatDisplayOrderId(orderId);
+        showToast(`💳 Payment Received: Order ${dispIdPaid} paid online mid-delivery! (${customer})`, 'success');
+      }
+      renderOrders();
+      updateOrderBadges();
       return;
     }
 

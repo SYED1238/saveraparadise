@@ -142,7 +142,7 @@ function computeOrdersVersion(orders) {
     if (!o) continue;
     const stage = o.address_details?.riderPickupStage || o.riderPickupStage || '';
     const waitTs = o.address_details?.waitingStartedAt || '';
-    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
+    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.payment_status || ''}|${o.is_paid_online ? 1 : 0}|${o.address_details?.paidMidDelivery ? 1 : 0}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
     for (let j = 0; j < str.length; j++) {
       hash = ((hash << 5) + hash) + str.charCodeAt(j);
       hash = hash & hash;
@@ -1100,8 +1100,9 @@ export async function onRequest(context) {
     (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
   const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
     (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const injectedTestSb = isTestEnv ? (context?.sb || null) : null;
 
-  if (!supabaseUrl || !serviceKey) {
+  if (!injectedTestSb && (!supabaseUrl || !serviceKey)) {
     if (isTestEnv && action === 'check_cod_eligibility') {
       const checkRes = await checkCustomerCodBlocked(null, {
         phone: body.phone || body.customerPhone,
@@ -1715,6 +1716,7 @@ export async function onRequest(context) {
           if (typeof body.isPaidOnline === 'boolean') enforcedIsPaidOnline = body.isPaidOnline;
         }
 
+        let paidOnlineJustNowTest = false;
         if (status === 'delivered') {
           const isPrepaid = Boolean(existing.is_paid_online === true && existing.payment_status === 'Paid');
           const isCfSuccess = String(existing.cf_payment_status || '').toUpperCase() === 'SUCCESS';
@@ -1731,12 +1733,25 @@ export async function onRequest(context) {
           enforcedDoorstepUpi = effectiveDoorstep;
 
           if (wasPrepaidStorefront || effectiveDoorstep) {
+            const callerExpectedCod = Boolean(
+              (typeof inputCash === 'number' && inputCash > 0) ||
+              body.isPaidOnline === false ||
+              body.is_paid_online === false ||
+              (inputDoorstepUpi === false && !effectiveDoorstep) ||
+              (inputDoorstepUpi === true && wasPrepaidStorefront)
+            );
+            if (isPrepaid && callerExpectedCod) {
+              paidOnlineJustNowTest = true;
+            }
             enforcedPaymentStatus = 'Paid';
             enforcedCash = 0;
             enforcedIsPaidOnline = true;
             if (effectiveDoorstep) {
               enforcedDoorstepUpi = true;
               enforcedPaymentMethod = 'doorstep_upi';
+            } else if (wasPrepaidStorefront) {
+              enforcedDoorstepUpi = false;
+              enforcedPaymentMethod = existing.payment_method || 'Online';
             }
           } else {
             enforcedIsPaidOnline = false;
@@ -1811,7 +1826,11 @@ export async function onRequest(context) {
         };
         const tIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
         if (tIdx !== -1) testOrders[tIdx] = updated;
-        return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+        return jsonResponse({
+          success: true,
+          order: updated,
+          ...(paidOnlineJustNowTest ? { paidOnlineJustNow: true } : {})
+        }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       if (action === 'assign_order') {
@@ -2245,8 +2264,11 @@ export async function onRequest(context) {
   }
 
   try {
-    const { createClient } = await import('@supabase/supabase-js');
-    const sb = createClient(supabaseUrl, serviceKey);
+    let sb = injectedTestSb;
+    if (!sb) {
+      const { createClient } = await import('@supabase/supabase-js');
+      sb = createClient(supabaseUrl, serviceKey);
+    }
 
     switch (action) {
       // 0. Lightweight Edge-Cached Kitchen Monitor Poll (Absorbs Android APK Background Loop)
@@ -2266,7 +2288,13 @@ export async function onRequest(context) {
           total: row.total,
           pickup_code: hasAuth ? (row.pickup_code || '') : '',
           created_at: row.created_at,
-          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : ''
+          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          ...(hasAuth ? {
+            payment_status: row.payment_status || '',
+            is_paid_online: Boolean(row.is_paid_online),
+            payment_method: row.payment_method || '',
+            doorstep_upi: Boolean(row.doorstep_upi)
+          } : {})
         }));
 
         if (!hasAuth && typeof caches !== 'undefined' && caches.default) {
@@ -2369,7 +2397,7 @@ export async function onRequest(context) {
         // Prioritize active orders (cooking, ready_for_pickup, accepted, pending) so active kitchen prep orders never drop off
         let { data: activeOrders, error: activeErr } = await sb
           .from('orders')
-          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
+          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, payment_status, is_paid_online, payment_method, doorstep_upi, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
           .neq('status', 'pending_payment')
           .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
           .order('created_at', { ascending: false })
@@ -2378,7 +2406,7 @@ export async function onRequest(context) {
         if (activeErr && (activeErr.code === '42703' || String(activeErr.message || '').includes('order_scope') || String(activeErr.message || '').includes('corner_statuses'))) {
           const retryActive = await sb
             .from('orders')
-            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, address_details, items')
+            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, payment_status, is_paid_online, payment_method, doorstep_upi, address_details, items')
             .neq('status', 'pending_payment')
             .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
             .order('created_at', { ascending: false })
@@ -2450,6 +2478,10 @@ export async function onRequest(context) {
           pickup_code: row.pickup_code || '',
           created_at: row.created_at,
           assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          payment_status: row.payment_status || '',
+          is_paid_online: Boolean(row.is_paid_online),
+          payment_method: row.payment_method || '',
+          doorstep_upi: Boolean(row.doorstep_upi),
           order_scope: getEffectiveOrderScope(row)
         }));
         kitchenPollCachedAt = now;
@@ -2525,7 +2557,7 @@ export async function onRequest(context) {
 
         let { data: activeOrders, error: activeErr } = await sb
           .from('orders')
-          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
+          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, payment_status, is_paid_online, payment_method, doorstep_upi, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
           .neq('status', 'pending_payment')
           .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
           .order('created_at', { ascending: false })
@@ -2534,7 +2566,7 @@ export async function onRequest(context) {
         if (activeErr && (activeErr.code === '42703' || String(activeErr.message || '').includes('order_scope') || String(activeErr.message || '').includes('corner_statuses'))) {
           const retryActive = await sb
             .from('orders')
-            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, address_details, items')
+            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, payment_status, is_paid_online, payment_method, doorstep_upi, address_details, items')
             .neq('status', 'pending_payment')
             .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
             .order('created_at', { ascending: false })
@@ -2555,6 +2587,10 @@ export async function onRequest(context) {
           pickup_code: row.pickup_code || '',
           created_at: row.created_at,
           assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          payment_status: row.payment_status || '',
+          is_paid_online: Boolean(row.is_paid_online),
+          payment_method: row.payment_method || '',
+          doorstep_upi: Boolean(row.doorstep_upi),
           order_scope: getEffectiveOrderScope(row)
         }));
         kitchenPollCachedAt = now;
@@ -2873,7 +2909,19 @@ export async function onRequest(context) {
         });
 
         let finalTrackedOrders = verifiedOrders;
-        if (verifiedOrders.some(o => o && o.status === 'pending_payment' && o.cf_order_id)) {
+        const hasPendingOrMidpay = verifiedOrders.some(o => {
+          if (!o) return false;
+          if (o.status === 'pending_payment' && o.cf_order_id) return true;
+          const primaryCf = String(o.cf_order_id || '');
+          const midCf = String(o.address_details?.midpayCfOrderId || '');
+          return Boolean(
+            !o.is_paid_online &&
+            o.payment_status !== 'Paid' &&
+            !['delivered', 'undelivered', 'cancelled'].includes(o.status) &&
+            (primaryCf.startsWith('midpay_') || primaryCf.includes('_midpay_') || midCf.startsWith('midpay_'))
+          );
+        });
+        if (hasPendingOrMidpay) {
           try {
             const rec = await reconcilePendingCashfreeOrders({
               sb,
@@ -3047,7 +3095,22 @@ export async function onRequest(context) {
         }
 
         // Payment status & Cash collection handling
+        let paidOnlineJustNow = false;
+        let enforceUnpaidGuardOnSave = false;
         if (status === 'delivered') {
+          // Requirement 3: Re-read is_paid_online & payment fields fresh from Postgres right before saving
+          const initialIsPaidOnline = Boolean(existing.is_paid_online);
+          try {
+            const { data: freshPayRow } = await sb
+              .from('orders')
+              .select('id, status, is_paid_online, payment_status, payment_method, doorstep_upi, cf_order_id, cf_payment_id, cf_payment_status, cash_collected, address_details')
+              .eq('id', existing.id)
+              .maybeSingle();
+            if (freshPayRow) {
+              Object.assign(existing, freshPayRow);
+            }
+          } catch {}
+
           const isPrepaid = Boolean(existing.is_paid_online === true && existing.payment_status === 'Paid');
           let isCfSuccess = String(existing.cf_payment_status || '').toUpperCase() === 'SUCCESS';
           const hasDoorstepCfId = String(existing.cf_order_id || '').startsWith('doorstep_') || String(existing.cf_order_id || '').includes('_doorstep_');
@@ -3079,6 +3142,15 @@ export async function onRequest(context) {
           updatePayload.doorstep_upi = effectiveDoorstep;
 
           if (wasPrepaidStorefront || effectiveDoorstep) {
+            const callerExpectedCodOrUnpaid = Boolean(
+              (typeof cashCollected === 'number' && cashCollected > 0) ||
+              isPaidOnline === false ||
+              (doorstepUpi === false && !effectiveDoorstep) ||
+              (doorstepUpi === true && wasPrepaidStorefront)
+            );
+            if (isPrepaid && (callerExpectedCodOrUnpaid || !initialIsPaidOnline)) {
+              paidOnlineJustNow = true;
+            }
             updatePayload.payment_status = 'Paid';
             updatePayload.cash_collected = 0;
             updatePayload.is_paid_online = true;
@@ -3088,8 +3160,12 @@ export async function onRequest(context) {
               if (existing.cf_payment_status !== 'SUCCESS') {
                 updatePayload.cf_payment_status = existing.cf_payment_status || 'MANUAL_VERIFIED';
               }
+            } else if (wasPrepaidStorefront) {
+              updatePayload.doorstep_upi = false;
+              updatePayload.payment_method = existing.payment_method || 'Online';
             }
           } else {
+            enforceUnpaidGuardOnSave = true;
             updatePayload.is_paid_online = false;
             updatePayload.doorstep_upi = false;
             updatePayload.payment_method = 'cod';
@@ -3136,6 +3212,9 @@ export async function onRequest(context) {
         } else {
           query = query.eq('status', existing.status);
         }
+        if (enforceUnpaidGuardOnSave && typeof query.neq === 'function') {
+          query = query.neq('is_paid_online', true);
+        }
 
         let { data: updatedList, error: updateErr } = await query.select();
         if (updateErr && stripMissingCornerOrderColumns(updatePayload, updateErr)) {
@@ -3146,12 +3225,43 @@ export async function onRequest(context) {
           retryQ = auth.payload?.role === 'rider'
             ? retryQ.eq('assigned_rider_pin', String(auth.payload.riderPin || '').trim()).eq('status', 'on_the_way')
             : retryQ.eq('status', existing.status);
+          if (enforceUnpaidGuardOnSave && typeof retryQ.neq === 'function') {
+            retryQ = retryQ.neq('is_paid_online', true);
+          }
           const retryRes = await retryQ.select();
           updatedList = retryRes.data;
           updateErr = retryRes.error;
         }
 
         if (updateErr) throw updateErr;
+
+        if ((!updatedList || updatedList.length === 0) && enforceUnpaidGuardOnSave) {
+          // Concurrent mid-delivery online payment may have flipped is_paid_online=true right before update
+          const { data: raceRow } = await sb
+            .from('orders')
+            .select('*')
+            .eq('id', existing.id)
+            .maybeSingle();
+          if (raceRow && raceRow.is_paid_online === true && raceRow.payment_status === 'Paid' && !['delivered', 'undelivered', 'cancelled'].includes(raceRow.status)) {
+            paidOnlineJustNow = true;
+            updatePayload.cash_collected = 0;
+            updatePayload.is_paid_online = true;
+            updatePayload.payment_status = 'Paid';
+            updatePayload.doorstep_upi = Boolean(raceRow.doorstep_upi);
+            updatePayload.payment_method = raceRow.doorstep_upi ? 'doorstep_upi' : (raceRow.payment_method || 'Online');
+            delete updatePayload.tip_amount;
+            let raceQ = sb
+              .from('orders')
+              .update(updatePayload)
+              .eq('id', existing.id);
+            raceQ = auth.payload?.role === 'rider'
+              ? raceQ.eq('assigned_rider_pin', String(auth.payload.riderPin || '').trim()).eq('status', 'on_the_way')
+              : raceQ.eq('status', raceRow.status);
+            const raceRes = await raceQ.select();
+            updatedList = raceRes.data;
+            if (raceRes.error) throw raceRes.error;
+          }
+        }
 
         if (!updatedList || updatedList.length === 0) {
           return jsonResponse({
@@ -3167,7 +3277,11 @@ export async function onRequest(context) {
             await dispatchEmailTask(context, sendOrderDeliveredInvoiceEmail({ order: updated, env, sb }));
           }
         }
-        return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+        return jsonResponse({
+          success: true,
+          order: updated,
+          ...(paidOnlineJustNow ? { paidOnlineJustNow: true } : {})
+        }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'check_cod_eligibility': {

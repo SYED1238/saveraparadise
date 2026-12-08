@@ -12,7 +12,44 @@ import {
 } from './_cashfree.js';
 import { verifySignedPayload, verifyAdminToken } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
-import { invalidatePendingCashfreeSweepMemoryCache } from './order-action.js';
+import { invalidatePendingCashfreeSweepMemoryCache, invalidateOrderActionMemoryCache } from './order-action.js';
+
+function parseAddrObj(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return { ...raw };
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+async function resolveSupabaseJwtUserId(req, supabaseUrl, serviceKey) {
+  try {
+    const authHeader = req.headers?.authorization || req.headers?.Authorization || '';
+    const match = String(authHeader).match(/^Bearer\s+(.+)$/i);
+    const token = match ? match[1].trim() : '';
+    if (!token || token.split('.').length !== 3 || !supabaseUrl) return null;
+    const apiKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || serviceKey;
+    if (!apiKey) return null;
+    const resp = await fetch(`${String(supabaseUrl).replace(/\/+$/, '')}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${token}`
+      }
+    });
+    if (!resp.ok) return null;
+    const user = await resp.json().catch(() => null);
+    return user && user.id ? String(user.id) : null;
+  } catch {
+    return null;
+  }
+}
 
 const ALLOWED_ORIGINS = [
   'https://foodbliz.in',
@@ -67,6 +104,162 @@ export default async function handler(req, res) {
 
     const action = String(body?.action || 'create').trim();
 
+    if (action === 'create_mid_delivery_pg') {
+      const cleanId = String(body?.orderId || '').trim().replace(/^#+/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!cleanId) {
+        return res.status(400).json({ error: 'Bad Request', message: 'Valid orderId is required' });
+      }
+
+      const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
+      const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+      const isStaff = Boolean(staffAuth && staffAuth.valid);
+      const { supabaseUrl, serviceKey } = getSupabaseServiceCreds();
+      const isTestEnv = Boolean(
+        process.env.NODE_ENV === 'test' ||
+        process.env.npm_lifecycle_event === 'test' ||
+        (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+      );
+
+      let sb = (isTestEnv && req?.sb) ? req.sb : null;
+      if (!sb && supabaseUrl && serviceKey) {
+        const { createClient } = await import('@supabase/supabase-js');
+        sb = createClient(supabaseUrl, serviceKey);
+      }
+
+      if (!sb) {
+        if (!isTestEnv) {
+          return res.status(503).json({ error: 'Service Unavailable', message: 'Database connection unavailable' });
+        }
+        if (!isStaff && !providedToken) {
+          return res.status(403).json({ error: 'Forbidden', message: 'Valid trackingToken is required to pay for this order' });
+        }
+        const fallbackAmount = Math.max(1, Math.round(Number(body?.amount || 100)));
+        const pgRes = await createPgOrder({
+          orderId: `#${cleanId}`,
+          amount: fallbackAmount,
+          customerPhone: body?.customerPhone || '9999999999',
+          customerName: body?.customerName || 'Guest Customer',
+          customerEmail: body?.customerEmail || 'customer@saveraparadise.com',
+          returnUrl: body?.returnUrl || '',
+          orderPrefix: 'midpay_'
+        });
+        if (!pgRes.success) {
+          return res.status(500).json({ error: 'Order Creation Failed', message: pgRes.error });
+        }
+        return res.status(200).json({
+          ...pgRes,
+          orderId: `#${cleanId}`,
+          trackingToken: providedToken || null,
+          amount: fallbackAmount,
+          isMidDelivery: true
+        });
+      }
+
+      const { data: existingOrder, error: lookupErr } = await sb
+        .from('orders')
+        .select('*')
+        .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+        .maybeSingle();
+
+      if (lookupErr) {
+        return res.status(500).json({ error: 'Database Error', message: 'Failed to load order for online payment' });
+      }
+      if (!existingOrder) {
+        return res.status(404).json({ error: 'Not Found', message: 'Order not found' });
+      }
+
+      const orderToken = String(existingOrder.tracking_token || existingOrder.trackingToken || '').trim();
+      let authedUserId = null;
+      if (!isStaff && !(providedToken && orderToken && providedToken === orderToken)) {
+        authedUserId = await resolveSupabaseJwtUserId(req, supabaseUrl, serviceKey);
+      }
+      const isAuthorized = Boolean(
+        isStaff ||
+        (providedToken && orderToken && providedToken === orderToken) ||
+        (authedUserId && existingOrder.user_id && authedUserId === String(existingOrder.user_id))
+      );
+      if (!isAuthorized) {
+        return res.status(403).json({ error: 'Forbidden', message: 'You are not authorized to pay for this order.' });
+      }
+
+      const curStatus = String(existingOrder.status || '').toLowerCase();
+      if (curStatus === 'pending_payment') {
+        return res.status(400).json({ error: 'Pending Checkout', message: 'Please complete initial checkout payment first.' });
+      }
+      if (['delivered', 'undelivered', 'cancelled'].includes(curStatus)) {
+        return res.status(400).json({
+          error: 'Order Completed',
+          status: curStatus,
+          message: `Order is already ${curStatus} and cannot be paid online.`
+        });
+      }
+
+      const alreadyPaid = Boolean(
+        existingOrder.is_paid_online === true ||
+        String(existingOrder.payment_status || '').toLowerCase() === 'paid' ||
+        String(existingOrder.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+      );
+      if (alreadyPaid) {
+        return res.status(400).json({
+          error: 'Already Paid',
+          alreadyPaid: true,
+          message: 'This order is already paid online.'
+        });
+      }
+
+      const existingAddr = parseAddrObj(existingOrder.address_details);
+      const rawTotal = typeof existingAddr.numericTotal === 'number'
+        ? existingAddr.numericTotal
+        : (typeof existingOrder.numeric_total === 'number'
+            ? existingOrder.numeric_total
+            : (parseFloat(String(existingOrder.total || 0).replace(/[^0-9.]/g, '')) || 0));
+      const authoritativeAmount = Math.max(1, Math.round(rawTotal));
+
+      const pgRes = await createPgOrder({
+        orderId: existingOrder.id,
+        amount: authoritativeAmount,
+        customerPhone: existingOrder.customer_phone || body?.customerPhone || '9999999999',
+        customerName: existingOrder.customer_name || body?.customerName || 'Customer',
+        customerEmail: existingOrder.customer_email || body?.customerEmail || 'customer@saveraparadise.com',
+        returnUrl: body?.returnUrl || '',
+        orderPrefix: 'midpay_'
+      });
+
+      if (!pgRes.success) {
+        return res.status(500).json({ error: 'Order Creation Failed', message: pgRes.error });
+      }
+
+      const nextAddr = {
+        ...existingAddr,
+        midpayCfOrderId: pgRes.cfOrderId,
+        midpayInitiatedAt: Date.now()
+      };
+      if (String(existingOrder.cf_order_id || '').includes('doorstep_') && !nextAddr.doorstepCfOrderId) {
+        nextAddr.doorstepCfOrderId = existingOrder.cf_order_id;
+      }
+
+      const { error: saveMetaErr } = await sb
+        .from('orders')
+        .update({
+          cf_order_id: pgRes.cfOrderId,
+          payment_gateway: 'cashfree',
+          address_details: nextAddr
+        })
+        .eq('id', existingOrder.id);
+
+      if (saveMetaErr) {
+        console.warn('[Cashfree MidPay] Metadata update warning:', saveMetaErr.message);
+      }
+
+      return res.status(200).json({
+        ...pgRes,
+        orderId: existingOrder.id,
+        trackingToken: existingOrder.tracking_token || providedToken || null,
+        amount: authoritativeAmount,
+        isMidDelivery: true
+      });
+    }
+
     if (action === 'verify_payment') {
       const cfOrderId = String(body?.cfOrderId || body?.cf_order_id || '').trim();
       if (!cfOrderId) {
@@ -87,14 +280,22 @@ export default async function handler(req, res) {
         });
       }
 
+      const isTestVerify = Boolean(
+        process.env.NODE_ENV === 'test' ||
+        process.env.npm_lifecycle_event === 'test' ||
+        (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+      );
+
       let recorded = null;
       try {
         recorded = await recordVerifiedCashfreePayment({
           cfOrderId,
           cfPaymentId: verifyRes.cfPaymentId,
           paymentAmount: verifyRes.paymentAmount,
-          cleanOrderId: String(body?.orderId || '').replace(/^#+/, '')
+          cleanOrderId: String(body?.orderId || '').replace(/^#+/, ''),
+          sb: (isTestVerify && req?.sb) ? req.sb : null
         });
+        invalidateOrderActionMemoryCache();
       } catch (dbErr) {
         console.error('[Cashfree Verify] Supabase update error:', dbErr.message);
         return res.status(503).json({
@@ -103,6 +304,28 @@ export default async function handler(req, res) {
           retryable: true,
           error: 'Database sync temporarily unavailable',
           message: 'Payment received; retrying order confirmation.'
+        });
+      }
+
+      if (recorded?.conflictRefundInitiated) {
+        const conflictOrder = recorded?.order || null;
+        const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
+        const orderToken = String(conflictOrder?.tracking_token || conflictOrder?.trackingToken || '').trim();
+        const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+        const isAuthorized = Boolean(
+          !conflictOrder ||
+          (providedToken && orderToken && providedToken === orderToken) ||
+          (staffAuth && staffAuth.valid)
+        );
+        return res.status(200).json({
+          success: true,
+          paid: false,
+          conflictRefundInitiated: true,
+          conflictReason: recorded.conflictReason,
+          message: recorded.conflictReason,
+          cfOrderId,
+          orderId: conflictOrder?.id || body?.orderId || null,
+          ...(isAuthorized && conflictOrder ? { order: conflictOrder } : {})
         });
       }
 
@@ -115,7 +338,8 @@ export default async function handler(req, res) {
 
       if (!recorded?.updated && !recorded?.idempotent) {
         const isTestWithoutDb = Boolean(
-          (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))) &&
+          isTestVerify &&
+          !req?.sb &&
           !process.env.SUPABASE_URL && !process.env.VITE_SUPABASE_URL
         );
         if (!isTestWithoutDb) {
@@ -133,10 +357,16 @@ export default async function handler(req, res) {
       const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
       const orderToken = String(updatedOrder?.tracking_token || updatedOrder?.trackingToken || '').trim();
       const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+      let authedUserId = null;
+      if (updatedOrder && !(providedToken && orderToken && providedToken === orderToken) && !(staffAuth && staffAuth.valid)) {
+        const { supabaseUrl: vSbUrl, serviceKey: vSvcKey } = getSupabaseServiceCreds();
+        authedUserId = await resolveSupabaseJwtUserId(req, vSbUrl, vSvcKey);
+      }
       const isAuthorized = Boolean(
         !updatedOrder ||
         (providedToken && orderToken && providedToken === orderToken) ||
-        (staffAuth && staffAuth.valid)
+        (staffAuth && staffAuth.valid) ||
+        (authedUserId && updatedOrder.user_id && authedUserId === String(updatedOrder.user_id))
       );
 
       const responsePayload = {
@@ -146,7 +376,8 @@ export default async function handler(req, res) {
         cfPaymentId: verifyRes.cfPaymentId,
         paymentAmount: verifyRes.paymentAmount,
         paymentMethod: verifyRes.paymentMethod,
-        orderId: updatedOrder?.id || body?.orderId || null
+        orderId: updatedOrder?.id || body?.orderId || null,
+        isMidDelivery: Boolean(recorded?.isMidDelivery || updatedOrder?.address_details?.paidMidDelivery)
       };
 
       if (isAuthorized) {

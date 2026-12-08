@@ -7479,10 +7479,18 @@ function initStorefrontApp() {
     const addr = (order.address_details && typeof order.address_details === 'object')
       ? order.address_details
       : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+    const isCodOrCashSettled = Boolean(
+      (method.includes('cod') || method.includes('cash')) &&
+      order.is_paid_online !== true &&
+      order.isPaidOnline !== true &&
+      cfStatus !== 'success' &&
+      !addr.paidMidDelivery
+    );
     return Boolean(
       order.is_paid_online ||
       order.isPaidOnline ||
-      status === 'paid' ||
+      addr.paidMidDelivery ||
+      (status === 'paid' && !isCodOrCashSettled && !(Number(order.cash_collected || order.cashCollected || 0) > 0)) ||
       cfStatus === 'success' ||
       cfStatus === 'refund_initiated' ||
       cfStatus === 'refunded' ||
@@ -7494,6 +7502,57 @@ function initStorefrontApp() {
       addr.refund_status ||
       addr.refund_initiated_at
     );
+  }
+
+  function isOrderPaidMidDelivery(order) {
+    if (!order || !isOrderPaidOnline(order)) return false;
+    const addr = (order.address_details && typeof order.address_details === 'object')
+      ? order.address_details
+      : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+    const cfId = String(order.cfOrderId || order.cf_order_id || '');
+    return Boolean(addr.paidMidDelivery || cfId.startsWith('midpay_') || cfId.includes('_midpay_'));
+  }
+
+  function isTakeawayOrder(order) {
+    if (!order) return false;
+    const addr = (order.address_details && typeof order.address_details === 'object')
+      ? order.address_details
+      : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+    const tag = String(addr.tag || addr.fulfillmentType || order.orderType || order.fulfillmentType || order.deliveryMode || '').toLowerCase();
+    const fullAddr = String(order.deliveryAddress || order.delivery_address || '').toLowerCase();
+    const payMethod = String(order.paymentMethod || order.payment_method || '').toLowerCase();
+    return Boolean(
+      tag.includes('takeaway') ||
+      tag.includes('pickup') ||
+      fullAddr.includes('takeaway') ||
+      fullAddr.includes('self pickup') ||
+      fullAddr.includes('self-pickup') ||
+      fullAddr.includes('counter pickup') ||
+      payMethod.includes('takeaway')
+    );
+  }
+
+  function getOrderTotalNumeric(order) {
+    if (!order) return 0;
+    const addr = (order.address_details && typeof order.address_details === 'object')
+      ? order.address_details
+      : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+    if (typeof addr.numericTotal === 'number' && Number.isFinite(addr.numericTotal) && addr.numericTotal > 0) {
+      return Math.round(addr.numericTotal);
+    }
+    if (typeof order.numeric_total === 'number' && Number.isFinite(order.numeric_total) && order.numeric_total > 0) {
+      return Math.round(order.numeric_total);
+    }
+    const parsed = parseFloat(String(order.total || '0').replace(/[^0-9.]/g, '')) || 0;
+    return Math.round(parsed);
+  }
+
+  function canPayOrderMidDelivery(order) {
+    if (!order) return false;
+    const status = String(order.status || '').toLowerCase();
+    if (!['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(status)) return false;
+    if (isOrderPaidOnline(order)) return false;
+    return getOrderTotalNumeric(order) > 0;
   }
 
   function getOrderRefundState(order) {
@@ -7538,8 +7597,12 @@ function initStorefrontApp() {
     updateLiveOrderTrackPulse();
     const allUserOrders = dataService.getCustomerOrders(currentUser?.id, userEmail, userPhone);
 
-    // Look for target order in customer's own orders (or explicit orderId)
-    let order = orderId ? (allUserOrders.find(o => o.id === orderId) || orders.find(o => o.id === orderId)) : null;
+    // Look for target order in customer's own orders (or explicit orderId), normalized across '#' prefix
+    const cleanTargetId = orderId ? String(orderId).trim().replace(/^#/, '') : '';
+    let order = cleanTargetId
+      ? (allUserOrders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanTargetId) ||
+         orders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanTargetId))
+      : null;
     if (!order) {
       order = activeOrders[0] || allUserOrders[0] || null;
     }
@@ -7611,7 +7674,9 @@ function initStorefrontApp() {
       if (order.pickupCode) {
         metaParts.push(`🏷️ Bag: <strong>${escapeHtml(order.pickupCode)}</strong>`);
       }
-      if (order.paymentMethod) {
+      if (isOrderPaidOnline(order)) {
+        metaParts.push(isOrderPaidMidDelivery(order) ? '💳 Paid Online Mid-Delivery ✅ (₹0 due)' : '💳 Paid Online ✅ (₹0 due)');
+      } else if (order.paymentMethod) {
         metaParts.push(`💵 ${escapeHtml(order.paymentMethod)}`);
       }
       if (order.deliveryAddress) {
@@ -7800,6 +7865,60 @@ function initStorefrontApp() {
           etaBreakdownEl.style.display = 'block';
           etaBreakdownEl.textContent = `🍳 Prep: ${etaInfo.prepLabel} + 🛵 Delivery: ${etaInfo.rideLabel}`;
         }
+      }
+    }
+
+    // Mid-Delivery Pay Online Card (Active unpaid Delivery COD & Takeaway orders)
+    const trackerMidpayCard = document.getElementById('tracker-midpay-card');
+    if (trackerMidpayCard) {
+      const statusLower = String(order.status || '').toLowerCase();
+      if (canPayOrderMidDelivery(order)) {
+        const payableAmt = getOrderTotalNumeric(order);
+        const takeaway = isTakeawayOrder(order);
+        const headline = takeaway
+          ? 'Pay Online Now — Express Pickup'
+          : (statusLower === 'on_the_way' ? 'Pay Now for Hassle-Free Delivery' : 'Pay Online Now — Hassle-Free Handover');
+        const subline = takeaway
+          ? `Skip the counter billing wait — pay ₹${payableAmt} online via UPI or Card.`
+          : (order.riderWaitingAtDoorstep
+              ? `Rider is at your door! Pay ₹${payableAmt} online right now — no cash or QR scan needed.`
+              : `No doorstep cash or QR wait — pay ₹${payableAmt} via UPI/Card and rider gets updated live.`);
+        trackerMidpayCard.classList.remove('is-paid');
+        trackerMidpayCard.style.display = 'flex';
+        trackerMidpayCard.innerHTML = `
+          <div class="tracker-midpay-top">
+            <div class="tracker-midpay-icon"><i class="fa-solid fa-bolt"></i></div>
+            <div>
+              <div class="tracker-midpay-title">${headline}</div>
+              <div class="tracker-midpay-sub">${subline}</div>
+            </div>
+          </div>
+          <button type="button" class="btn-tracker-pay-mid-delivery" id="btn-tracker-pay-mid-delivery" data-order-id="${escapeHtml(order.id)}">
+            <i class="fa-solid fa-credit-card"></i>
+            <span>Pay ₹${payableAmt} Online Now</span>
+          </button>
+        `;
+        const payBtn = document.getElementById('btn-tracker-pay-mid-delivery');
+        if (payBtn) {
+          payBtn.addEventListener('click', () => {
+            startMidDeliveryOnlinePayment(order.id, payBtn);
+          });
+        }
+      } else if (isOrderPaidMidDelivery(order) && !['cancelled', 'undelivered'].includes(statusLower)) {
+        trackerMidpayCard.classList.add('is-paid');
+        trackerMidpayCard.style.display = 'flex';
+        trackerMidpayCard.innerHTML = `
+          <div class="tracker-midpay-top">
+            <div class="tracker-midpay-icon"><i class="fa-solid fa-circle-check"></i></div>
+            <div>
+              <div class="tracker-midpay-title">✅ Paid Online Mid-Delivery</div>
+              <div class="tracker-midpay-sub">₹0 to collect at delivery — kitchen &amp; delivery partner updated live!</div>
+            </div>
+          </div>
+        `;
+      } else {
+        trackerMidpayCard.style.display = 'none';
+        trackerMidpayCard.innerHTML = '';
       }
     }
 
@@ -8355,9 +8474,12 @@ function initStorefrontApp() {
     if (trackerActiveContent) trackerActiveContent.style.display = 'block';
 
     const allUserOrders = dataService.getCustomerOrders(currentUser?.id, userEmail, userPhone);
+    const cleanOpenId = orderIdToOpen ? String(orderIdToOpen).trim().replace(/^#/, '') : '';
     let targetOrder = null;
-    if (orderIdToOpen) {
-      targetOrder = allUserOrders.find(o => o.id === orderIdToOpen) || orders.find(o => o.id === orderIdToOpen);
+    if (cleanOpenId) {
+      targetOrder =
+        allUserOrders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanOpenId) ||
+        orders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanOpenId);
     }
     if (!targetOrder) {
       targetOrder = activeOrders[0] || allUserOrders[0] || null;
@@ -8506,7 +8628,11 @@ function initStorefrontApp() {
       const safeSummary = escapeHtml(order.itemsSummary || (order.items && order.items.map(i => `${i.quantity}x ${i.name}`).join(', ')) || 'Crispy Chicken Food Package');
       const safeAddress = escapeHtml(order.deliveryAddress || 'Doorstep Delivery');
       const safeTotal = escapeHtml(order.total || '₹0');
-      const safePayment = escapeHtml(order.paymentMethod || 'Cash on Delivery');
+      const paidOnline = isOrderPaidOnline(order);
+      const paidMidDeliv = isOrderPaidMidDelivery(order);
+      const safePayment = paidOnline
+        ? (paidMidDeliv ? 'Paid Online Mid-Delivery ✅' : 'Paid Online ✅')
+        : escapeHtml(order.paymentMethod || 'Cash on Delivery');
       const safeStatusLabel = escapeHtml(statusLabel);
 
       let cardCallBtnHtml = '';
@@ -8544,11 +8670,19 @@ function initStorefrontApp() {
         </button>
       ` : '';
 
+      const canPayNow = !isPast && canPayOrderMidDelivery(order);
+      const midPayBtnHtml = canPayNow ? `
+        <button type="button" class="btn-card-midpay" data-midpay-id="${safeId}" title="Pay Online Now for hassle-free delivery">
+          <i class="fa-solid fa-bolt"></i> Pay Now
+        </button>
+      ` : '';
+
       const actionBtnHtml = isPast ? `
         <button type="button" class="btn-card-reorder" data-reorder-id="${safeId}" title="Reorder these dishes">
           <i class="fa-solid fa-arrows-rotate"></i> Reorder Items
         </button>
       ` : `
+        ${midPayBtnHtml}
         ${cardCallBtnHtml}
         ${cancelBtnHtml}
         <button type="button" class="btn-card-track" data-track-id="${safeId}" title="Live Track Order">
@@ -8619,6 +8753,16 @@ function initStorefrontApp() {
         const id = btn.getAttribute('data-track-id');
         closeMyOrdersModalInternal();
         openOrderModal(id, false);
+      });
+    });
+
+    // Attach Mid-Delivery Pay Now actions
+    myOrdersList.querySelectorAll('[data-midpay-id]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-midpay-id');
+        closeMyOrdersModalInternal();
+        openOrderModal(id, false);
+        startMidDeliveryOnlinePayment(id);
       });
     });
 
@@ -9769,6 +9913,352 @@ function initStorefrontApp() {
     flashTabTitle(`🎉 ORDER CONFIRMED: ${finalOrderId}`);
   }
 
+  let activeMidPayRecoveryTimer = null;
+  let isProcessingMidPay = false;
+  let isRedirectingMidPay = false;
+  let activeMidPayBtnRef = null;
+
+  function resetMidPayButtonsState() {
+    isProcessingMidPay = false;
+    isRedirectingMidPay = false;
+    const refs = new Set();
+    if (activeMidPayBtnRef && activeMidPayBtnRef.isConnected) refs.add(activeMidPayBtnRef);
+    const trackerBtn = document.getElementById('btn-tracker-pay-mid-delivery');
+    if (trackerBtn) refs.add(trackerBtn);
+    document.querySelectorAll('[data-midpay-id]').forEach(el => refs.add(el));
+    refs.forEach(btn => {
+      if (!btn) return;
+      btn.disabled = false;
+      const ordIdAttr = btn.getAttribute('data-order-id') || btn.getAttribute('data-midpay-id') || '';
+      const ord = ordIdAttr ? (dataService.getOrderById(ordIdAttr) || null) : null;
+      const amt = ord ? getOrderTotalNumeric(ord) : 0;
+      if (btn.id === 'btn-tracker-pay-mid-delivery') {
+        btn.innerHTML = `<i class="fa-solid fa-credit-card"></i> <span>${amt > 0 ? `Pay ₹${amt} Online Now` : 'Pay Online Now'}</span>`;
+      } else if (btn.hasAttribute('data-midpay-id')) {
+        btn.innerHTML = `<i class="fa-solid fa-credit-card"></i> ${amt > 0 ? `Pay ₹${amt} Now` : 'Pay Now'}`;
+      }
+    });
+    activeMidPayBtnRef = null;
+  }
+
+  async function finalizeMidDeliveryOnlinePayment(serverOrder, fallbackOrderId = null) {
+    if (activeMidPayRecoveryTimer) {
+      clearInterval(activeMidPayRecoveryTimer);
+      activeMidPayRecoveryTimer = null;
+    }
+    const finalId = serverOrder?.id || fallbackOrderId;
+    if (!finalId) return;
+
+    try {
+      sessionStorage.removeItem('savera_pending_mid_pay');
+      localStorage.removeItem('savera_pending_mid_pay');
+    } catch {}
+
+    let resolvedOrder = serverOrder || null;
+    const cleanId = String(finalId).replace(/^#/, '');
+    const canonicalId = `#${cleanId}`;
+    try {
+      const myIds = JSON.parse(localStorage.getItem('quickbite_my_order_ids') || '[]');
+      if (Array.isArray(myIds) && !myIds.some(id => String(id || '').replace(/^#/, '') === cleanId)) {
+        myIds.push(serverOrder?.id || canonicalId);
+        localStorage.setItem('quickbite_my_order_ids', JSON.stringify(myIds));
+      }
+    } catch {}
+    if (!resolvedOrder) {
+      let lookupToken = '';
+      try {
+        const tokens = JSON.parse(localStorage.getItem('quickbite_tracking_tokens') || '{}');
+        lookupToken = tokens[finalId] || tokens[cleanId] || tokens[`#${cleanId}`] || '';
+      } catch {}
+      if (lookupToken) {
+        try {
+          const trackRes = await dataService._orderAction('track_orders', {
+            orderIds: [finalId],
+            trackingTokens: { [finalId]: lookupToken, [cleanId]: lookupToken }
+          });
+          if (trackRes && Array.isArray(trackRes.orders) && trackRes.orders.length > 0) {
+            resolvedOrder = trackRes.orders[0];
+          }
+        } catch {}
+      }
+    }
+
+    const updatedLocal = dataService.applyMidDeliveryPaymentUpdate(resolvedOrder, finalId);
+    orders = dataService.getOrders();
+    markCustomerAlerted(finalId, 'paid_online');
+
+    try {
+      triggerSafeConfetti({
+        particleCount: 75,
+        spread: 65,
+        origin: { y: 0.65 }
+      });
+    } catch {}
+    playNotificationSound('accepted');
+    showToast('✅ Paid Online! ₹0 to collect at delivery — rider & kitchen updated live!', 'success');
+
+    if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) {
+      if (!activeOrderId || String(activeOrderId).replace(/^#/, '') === cleanId) {
+        renderOrderTracker(updatedLocal?.id || finalId);
+      }
+    } else {
+      openOrderModal(updatedLocal?.id || finalId, false);
+    }
+    if (modalMyOrdersBackdrop && modalMyOrdersBackdrop.classList.contains('open')) {
+      renderMyOrdersList();
+    }
+    updateLiveOrderTrackPulse();
+  }
+
+  async function startMidDeliveryOnlinePayment(orderId, triggerBtn = null) {
+    if (!orderId || isProcessingMidPay) return;
+    const order = dataService.getOrderById(orderId) ||
+      dataService.getOrders().find(o => o && String(o.id || '').replace(/^#/, '') === String(orderId).replace(/^#/, ''));
+    if (!order) {
+      showToast('Order details not found. Please refresh.', 'error');
+      return;
+    }
+    if (!canPayOrderMidDelivery(order)) {
+      renderOrderTracker(order.id);
+      showToast(isOrderPaidOnline(order) ? '✅ This order is already paid online!' : 'This order can no longer be paid online.', 'info');
+      return;
+    }
+
+    isProcessingMidPay = true;
+    isRedirectingMidPay = false;
+    const btnEl = triggerBtn || document.getElementById('btn-tracker-pay-mid-delivery');
+    activeMidPayBtnRef = btnEl || null;
+    const originalBtnHtml = btnEl ? btnEl.innerHTML : '';
+    const restoreBtn = () => {
+      if (btnEl && btnEl.isConnected && originalBtnHtml) {
+        btnEl.disabled = false;
+        btnEl.innerHTML = originalBtnHtml;
+      }
+      resetMidPayButtonsState();
+    };
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Opening Cashfree Payment...';
+    }
+
+    try {
+      let trackingToken = order.trackingToken || order.tracking_token || '';
+      if (!trackingToken && typeof localStorage !== 'undefined') {
+        try {
+          const tokens = JSON.parse(localStorage.getItem('quickbite_tracking_tokens') || '{}');
+          const cleanId = String(order.id).replace(/^#/, '');
+          trackingToken = tokens[order.id] || tokens[cleanId] || tokens[`#${cleanId}`] || '';
+        } catch {}
+      }
+
+      let accessToken = '';
+      try {
+        if (supabase && supabase.auth && typeof supabase.auth.getSession === 'function') {
+          const { data: sessData } = await supabase.auth.getSession();
+          accessToken = sessData?.session?.access_token || '';
+        }
+      } catch {}
+
+      const cleanId = String(order.id).replace(/^#/, '');
+      const returnUrl = `${window.location.origin}/?payment_return=1&mid_pay=1&order_id=${encodeURIComponent(cleanId)}&cf_order_id={order_id}`;
+      const headers = { 'Content-Type': 'application/json' };
+      if (accessToken) {
+        headers['Authorization'] = `Bearer ${accessToken}`;
+      }
+
+      const pgResp = await fetch('/api/cashfree-create-order', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'create_mid_delivery_pg',
+          orderId: order.id,
+          trackingToken,
+          returnUrl
+        })
+      });
+      const pgData = await pgResp.json().catch(() => ({}));
+
+      if (!pgResp.ok || !pgData?.success) {
+        if (pgData?.alreadyPaid) {
+          if (typeof dataService.syncCustomerActiveOrders === 'function') {
+            await dataService.syncCustomerActiveOrders(true).catch(() => {});
+          }
+          renderOrderTracker(order.id);
+          renderMyOrdersList();
+          showToast('✅ This order is already paid online!', 'success');
+          restoreBtn();
+          return;
+        }
+        showToast(`⚠️ ${pgData?.message || pgData?.error || 'Could not start online payment.'}`, 'error');
+        restoreBtn();
+        return;
+      }
+
+      const pendingMeta = JSON.stringify({
+        orderId: order.id,
+        cfOrderId: pgData.cfOrderId,
+        trackingToken: pgData.trackingToken || trackingToken,
+        ts: Date.now()
+      });
+      try {
+        sessionStorage.setItem('savera_pending_mid_pay', pendingMeta);
+        localStorage.setItem('savera_pending_mid_pay', pendingMeta);
+      } catch {}
+
+      const verifyMidPayNow = async () => {
+        const vResp = await fetch('/api/cashfree-create-order', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'verify_payment',
+            cfOrderId: pgData.cfOrderId,
+            orderId: order.id,
+            trackingToken: pgData.trackingToken || trackingToken
+          })
+        });
+        const vData = await vResp.json().catch(() => ({}));
+        return { vResp, vData };
+      };
+
+      if (pgData.isMock) {
+        const amt = pgData.amount || getOrderTotalNumeric(order);
+        const simulatePaid = typeof window.confirm === 'function'
+          ? window.confirm(`[Local Sandbox Mode] Simulate ₹${amt} mid-delivery online payment for Order ${order.id}?`)
+          : true;
+        if (!simulatePaid) {
+          try {
+            sessionStorage.removeItem('savera_pending_mid_pay');
+            localStorage.removeItem('savera_pending_mid_pay');
+          } catch {}
+          showToast('Online payment cancelled. Order remains Cash on Delivery.', 'info');
+          restoreBtn();
+          return;
+        }
+      } else {
+        const CashfreeFn = await waitForCashfreeSdk(3500);
+        if (!CashfreeFn) {
+          showToast('⚠️ Payment gateway is still loading. Please try again in a moment.', 'error');
+          restoreBtn();
+          return;
+        }
+        const cfMode = pgData.cashfreeMode || 'production';
+        const cashfree = CashfreeFn({ mode: cfMode });
+        const cfResult = await cashfree.checkout({
+          paymentSessionId: pgData.paymentSessionId,
+          redirectTarget: '_modal',
+          mode: cfMode
+        });
+
+        if (cfResult && cfResult.redirect) {
+          isRedirectingMidPay = true;
+          return;
+        }
+
+        if (cfResult && cfResult.error) {
+          let recovered = false;
+          let lastData = null;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const { vResp, vData } = await verifyMidPayNow();
+              lastData = vData;
+              if (vResp.ok && vData?.conflictRefundInitiated) {
+                try {
+                  sessionStorage.removeItem('savera_pending_mid_pay');
+                  localStorage.removeItem('savera_pending_mid_pay');
+                } catch {}
+                if (typeof dataService.syncCustomerActiveOrders === 'function') {
+                  await dataService.syncCustomerActiveOrders(true).catch(() => {});
+                }
+                renderOrderTracker(order.id);
+                showToast(`⚠️ ${vData.message || 'Order was already settled; an automatic refund was initiated.'}`, 'warning');
+                restoreBtn();
+                return;
+              }
+              if (vResp.ok && vData?.paid) {
+                recovered = true;
+                await finalizeMidDeliveryOnlinePayment(vData.order, order.id);
+                restoreBtn();
+                return;
+              }
+              const txStatus = String(vData?.paymentStatus || '').toUpperCase();
+              if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+                break;
+              }
+            } catch {}
+            if (attempt < 2) await new Promise(r => setTimeout(r, 2000));
+          }
+          if (!recovered) {
+            const finalTx = String(lastData?.paymentStatus || '').toUpperCase();
+            if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(finalTx)) {
+              try {
+                sessionStorage.removeItem('savera_pending_mid_pay');
+                localStorage.removeItem('savera_pending_mid_pay');
+              } catch {}
+              showToast(`⚠️ ${cfResult.error.message || 'Online payment cancelled. Order remains unpaid / COD.'}`, 'warning');
+            } else {
+              showToast(`⏳ ${cfResult.error.message || 'Payment window closed. If money was debited, your order will update to Paid automatically.'}`, 'info');
+            }
+            restoreBtn();
+            return;
+          }
+        }
+      }
+
+      if (btnEl && btnEl.isConnected) {
+        btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Verifying Payment...';
+      }
+
+      const { vResp, vData } = await verifyMidPayNow();
+      if (vResp.ok && vData?.conflictRefundInitiated) {
+        try {
+          sessionStorage.removeItem('savera_pending_mid_pay');
+          localStorage.removeItem('savera_pending_mid_pay');
+        } catch {}
+        if (typeof dataService.syncCustomerActiveOrders === 'function') {
+          await dataService.syncCustomerActiveOrders(true).catch(() => {});
+        }
+        renderOrderTracker(order.id);
+        showToast(`⚠️ ${vData.message || 'Order was already settled; an automatic refund was initiated.'}`, 'warning');
+        restoreBtn();
+        return;
+      }
+
+      if (vResp.ok && vData?.success && vData?.paid) {
+        await finalizeMidDeliveryOnlinePayment(vData.order, order.id);
+        restoreBtn();
+        return;
+      }
+
+      showToast('⏳ Payment not confirmed yet. If debited, your order will automatically update to Paid shortly.', 'warning');
+      restoreBtn();
+
+      if (activeMidPayRecoveryTimer) clearInterval(activeMidPayRecoveryTimer);
+      const pollStart = Date.now();
+      activeMidPayRecoveryTimer = setInterval(async () => {
+        if (Date.now() - pollStart > 90000) {
+          clearInterval(activeMidPayRecoveryTimer);
+          activeMidPayRecoveryTimer = null;
+          return;
+        }
+        try {
+          const { vResp: pResp, vData: pData } = await verifyMidPayNow();
+          if (pResp.ok && pData?.paid) {
+            clearInterval(activeMidPayRecoveryTimer);
+            activeMidPayRecoveryTimer = null;
+            await finalizeMidDeliveryOnlinePayment(pData.order, order.id);
+          } else if (pResp.ok && pData?.conflictRefundInitiated) {
+            clearInterval(activeMidPayRecoveryTimer);
+            activeMidPayRecoveryTimer = null;
+            showToast(`⚠️ ${pData.message || 'Order already settled; automatic refund initiated.'}`, 'warning');
+          }
+        } catch {}
+      }, 4000);
+    } catch (err) {
+      showToast(`⚠️ ${err?.message || 'Unable to process online payment right now.'}`, 'error');
+      restoreBtn();
+    }
+  }
+
   async function finalizeVerifiedOnlineOrder(serverOrder, fallbackDraft = null, fallbackOrderId = null) {
     if (activePaymentRecoveryTimer) {
       clearInterval(activePaymentRecoveryTimer);
@@ -10767,8 +11257,13 @@ function initStorefrontApp() {
       return;
     }
 
-    // 3. Status Transition Guard: If previous status matches current status, no new transition occurred
+    // 3. Status Transition Guard: If previous status matches current status, check if payment flipped online mid-delivery
     if (updatedData?.prevStatus && updatedData.prevStatus === order.status) {
+      if ((updatedData?.paymentUpdated || isOrderPaidMidDelivery(order)) && isOrderPaidOnline(order) && !hasCustomerBeenAlerted(order.id, 'paid_online')) {
+        markCustomerAlerted(order.id, 'paid_online');
+        playNotificationSound('accepted');
+        showToast(`✅ Paid Online! Order ${dispId} updated to ₹0 due at delivery.`, 'success');
+      }
       return;
     }
 
@@ -15569,6 +16064,112 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     }
   }
 
+  let isRecoveringMidPay = false;
+  let lastMidPayRecoveryCheckAt = 0;
+
+  async function recoverPendingMidPayIfAny() {
+    if (typeof window === 'undefined' || isRecoveringMidPay) return;
+    if (isRedirectingMidPay) {
+      resetMidPayButtonsState();
+    }
+    const now = Date.now();
+    if (now - lastMidPayRecoveryCheckAt < 3500) return;
+
+    let rawMid = null;
+    try {
+      rawMid = sessionStorage.getItem('savera_pending_mid_pay') || localStorage.getItem('savera_pending_mid_pay');
+    } catch {}
+    if (!rawMid) return;
+
+    let midDraft = null;
+    try {
+      midDraft = JSON.parse(rawMid);
+    } catch {
+      try {
+        sessionStorage.removeItem('savera_pending_mid_pay');
+        localStorage.removeItem('savera_pending_mid_pay');
+      } catch {}
+      return;
+    }
+
+    const cfOrderId = String(midDraft?.cfOrderId || '').trim();
+    const orderId = String(midDraft?.orderId || '').trim();
+    const ts = Number(midDraft?.ts || 0);
+    if (!cfOrderId || (ts > 0 && now - ts > 2 * 60 * 60 * 1000)) {
+      try {
+        sessionStorage.removeItem('savera_pending_mid_pay');
+        localStorage.removeItem('savera_pending_mid_pay');
+      } catch {}
+      resetMidPayButtonsState();
+      return;
+    }
+
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('payment_return') === '1' && urlParams.get('cf_order_id') === cfOrderId) {
+        return;
+      }
+    } catch {}
+
+    const existingLocal = (typeof dataService?.getOrders === 'function' ? dataService.getOrders() : [])
+      .find(o => o && String(o.id || '').replace(/^#/, '') === orderId.replace(/^#/, ''));
+    if (existingLocal && isOrderPaidOnline(existingLocal)) {
+      try {
+        sessionStorage.removeItem('savera_pending_mid_pay');
+        localStorage.removeItem('savera_pending_mid_pay');
+      } catch {}
+      resetMidPayButtonsState();
+      return;
+    }
+
+    isRecoveringMidPay = true;
+    lastMidPayRecoveryCheckAt = now;
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      try {
+        if (supabase && supabase.auth && typeof supabase.auth.getSession === 'function') {
+          const { data: sessData } = await supabase.auth.getSession();
+          if (sessData?.session?.access_token) headers['Authorization'] = `Bearer ${sessData.session.access_token}`;
+        }
+      } catch {}
+      const res = await fetch('/api/cashfree-create-order', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'verify_payment',
+          cfOrderId,
+          orderId,
+          trackingToken: midDraft.trackingToken || ''
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.conflictRefundInitiated) {
+        try {
+          sessionStorage.removeItem('savera_pending_mid_pay');
+          localStorage.removeItem('savera_pending_mid_pay');
+        } catch {}
+        resetMidPayButtonsState();
+        showToast(`⚠️ ${data.message || 'Order was already settled; automatic refund initiated.'}`, 'warning');
+      } else if (res.ok && data?.paid) {
+        await finalizeMidDeliveryOnlinePayment(data.order, data.orderId || orderId);
+        resetMidPayButtonsState();
+      } else if (res.ok && data && !data.paid) {
+        const txStatus = String(data.paymentStatus || '').toUpperCase();
+        if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+          try {
+            sessionStorage.removeItem('savera_pending_mid_pay');
+            localStorage.removeItem('savera_pending_mid_pay');
+          } catch {}
+        }
+        resetMidPayButtonsState();
+      }
+    } catch {
+      resetMidPayButtonsState();
+    } finally {
+      isRecoveringMidPay = false;
+    }
+  }
+
   // Auto-pause background timer when tab is hidden, resume on focus
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
@@ -15577,12 +16178,20 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     } else {
       updateStoreStatusUI();
       recoverPendingOnlinePaymentIfAny();
+      recoverPendingMidPayIfAny();
     }
   });
 
   if (typeof window !== 'undefined') {
+    window.addEventListener('pageshow', (evt) => {
+      if (evt?.persisted || isRedirectingMidPay || isProcessingMidPay) {
+        resetMidPayButtonsState();
+        recoverPendingMidPayIfAny();
+      }
+    });
     setTimeout(() => {
       recoverPendingOnlinePaymentIfAny();
+      recoverPendingMidPayIfAny();
     }, 800);
   }
 
@@ -15881,6 +16490,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     const returnParams = new URLSearchParams(window.location.search);
     if (returnParams.get('payment_return') === '1' && returnParams.get('cf_order_id')) {
       const cfOrderIdParam = returnParams.get('cf_order_id');
+      const isMidPayReturnParam = returnParams.get('mid_pay') === '1' || String(cfOrderIdParam || '').startsWith('midpay_');
       const orderIdParam = returnParams.get('order_id') || '';
       const cleanOrderParam = orderIdParam.replace(/^#+/, '');
       const normalizedOrderId = cleanOrderParam ? `#${cleanOrderParam}` : '';
@@ -15890,27 +16500,63 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         } catch {}
       };
 
-      let pendingDraft = null;
+      let pendingMidPay = null;
       try {
-        const rawDraft = sessionStorage.getItem('savera_pending_online_order') || localStorage.getItem('savera_pending_online_order');
-        if (rawDraft) pendingDraft = JSON.parse(rawDraft);
+        const rawMid = sessionStorage.getItem('savera_pending_mid_pay') || localStorage.getItem('savera_pending_mid_pay');
+        if (rawMid) {
+          const parsedMid = JSON.parse(rawMid);
+          const ageMs = parsedMid?.ts ? (Date.now() - Number(parsedMid.ts)) : 0;
+          if (!ageMs || ageMs <= 2 * 60 * 60 * 1000) {
+            pendingMidPay = parsedMid;
+          } else {
+            sessionStorage.removeItem('savera_pending_mid_pay');
+            localStorage.removeItem('savera_pending_mid_pay');
+          }
+        }
       } catch {}
 
-      let lookupToken = pendingDraft?.trackingToken || '';
+      const isMidPayRedirectMatch = Boolean(
+        isMidPayReturnParam ||
+        (pendingMidPay && String(pendingMidPay.cfOrderId || '') === String(cfOrderIdParam))
+      );
+
+      let pendingDraft = null;
+      if (!isMidPayRedirectMatch) {
+        try {
+          const rawDraft = sessionStorage.getItem('savera_pending_online_order') || localStorage.getItem('savera_pending_online_order');
+          if (rawDraft) pendingDraft = JSON.parse(rawDraft);
+        } catch {}
+      }
+
+      let lookupToken = (isMidPayRedirectMatch ? pendingMidPay?.trackingToken : pendingDraft?.trackingToken) || '';
       if (!lookupToken && typeof localStorage !== 'undefined') {
         try {
           const tokens = JSON.parse(localStorage.getItem('quickbite_tracking_tokens') || '{}');
           lookupToken = tokens[normalizedOrderId] || tokens[cleanOrderParam] || '';
         } catch {}
       }
+      if (!lookupToken && cleanOrderParam) {
+        const localOrd = dataService.getOrders().find(o => o && String(o.id || '').replace(/^#/, '') === cleanOrderParam);
+        lookupToken = localOrd?.trackingToken || localOrd?.tracking_token || '';
+      }
 
       showToast('⏳ Verifying your Cashfree payment...', 'info');
       const pollStart = Date.now();
       const verifyRedirectPayment = async () => {
         try {
+          const headers = { 'Content-Type': 'application/json' };
+          try {
+            if (supabase && supabase.auth && typeof supabase.auth.getSession === 'function') {
+              const { data: sessData } = await supabase.auth.getSession();
+              if (sessData?.session?.access_token) {
+                headers['Authorization'] = `Bearer ${sessData.session.access_token}`;
+              }
+            }
+          } catch {}
+
           const resp = await fetch('/api/cashfree-create-order', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
               action: 'verify_payment',
               cfOrderId: cfOrderIdParam,
@@ -15919,9 +16565,28 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
             })
           });
           const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data?.conflictRefundInitiated) {
+            clearReturnUrlParams();
+            try {
+              sessionStorage.removeItem('savera_pending_mid_pay');
+              localStorage.removeItem('savera_pending_mid_pay');
+            } catch {}
+            showToast(`⚠️ ${data.message || 'Order was already completed; an automatic refund has been initiated.'}`, 'warning');
+            return;
+          }
           if (resp.ok && data?.success && data?.paid) {
             clearReturnUrlParams();
-            await finalizeVerifiedOnlineOrder(data.order, pendingDraft, data.orderId || normalizedOrderId);
+            const resolvedMidPay = Boolean(
+              isMidPayReturnParam ||
+              (pendingMidPay && String(pendingMidPay.cfOrderId || '') === String(cfOrderIdParam)) ||
+              data?.isMidDelivery ||
+              data?.order?.address_details?.paidMidDelivery
+            );
+            if (resolvedMidPay) {
+              await finalizeMidDeliveryOnlinePayment(data.order, data.orderId || normalizedOrderId);
+            } else {
+              await finalizeVerifiedOnlineOrder(data.order, pendingDraft, data.orderId || normalizedOrderId);
+            }
             return;
           }
           const statusUpper = String(data?.paymentStatus || '').toUpperCase();
@@ -15931,12 +16596,26 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
             return;
           }
           clearReturnUrlParams();
+          if (isMidPayRedirectMatch) {
+            try {
+              sessionStorage.removeItem('savera_pending_mid_pay');
+              localStorage.removeItem('savera_pending_mid_pay');
+            } catch {}
+            resetMidPayButtonsState();
+          }
           showToast(`⚠️ Payment not completed (${data?.paymentStatus || 'PENDING'}). If debited, check My Orders shortly.`, 'warning');
         } catch {
           if ((Date.now() - pollStart) < 90000) {
             setTimeout(verifyRedirectPayment, 4000);
           } else {
             clearReturnUrlParams();
+            if (isMidPayRedirectMatch) {
+              try {
+                sessionStorage.removeItem('savera_pending_mid_pay');
+                localStorage.removeItem('savera_pending_mid_pay');
+              } catch {}
+              resetMidPayButtonsState();
+            }
             showToast('⚠️ Could not verify payment status immediately. Check My Orders shortly.', 'warning');
           }
         }

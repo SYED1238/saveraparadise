@@ -220,6 +220,8 @@ export function isOnlineOrderPayment(order) {
   if (!order) return false;
   if (order.doorstepUpi === true || order.doorstep_upi === true) return true;
   if (order.isPaidOnline === true || order.is_paid_online === true) return true;
+  if (String(order.cfPaymentStatus || order.cf_payment_status || '').trim().toUpperCase() === 'SUCCESS') return true;
+  if (order.addressDetails?.paidMidDelivery === true || order.address_details?.paidMidDelivery === true) return true;
   const pm = String(order.paymentMethod || order.payment_method || '').toLowerCase();
   return pm.includes('online') || pm.includes('upi') || pm.includes('card') || pm.includes('prepaid');
 }

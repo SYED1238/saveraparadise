@@ -44,8 +44,9 @@ export function cleanPhone(phone) {
 
 const DEFAULT_SITE_URL = 'https://saveraparadise.foodbliz.in';
 
-export function sanitizeCashfreeReturnUrl(rawUrl, cleanOrderId, isProd = false) {
-  const fallback = `${DEFAULT_SITE_URL}/?payment_return=1&order_id=${encodeURIComponent(cleanOrderId)}&cf_order_id={order_id}`;
+export function sanitizeCashfreeReturnUrl(rawUrl, cleanOrderId, isProd = false, { isMidDelivery = false } = {}) {
+  const midPayParam = isMidDelivery ? '&mid_pay=1' : '';
+  const fallback = `${DEFAULT_SITE_URL}/?payment_return=1${midPayParam}&order_id=${encodeURIComponent(cleanOrderId)}&cf_order_id={order_id}`;
   if (!rawUrl || typeof rawUrl !== 'string') return fallback;
   try {
     const u = new URL(rawUrl);
@@ -83,11 +84,14 @@ export async function createPgOrder({
   customerName = 'Guest Customer',
   customerEmail = 'customer@saveraparadise.com',
   returnUrl = '',
+  orderPrefix = 'qb_',
   env = null
 }) {
   const cfg = getCashfreeConfig(env);
   const cleanOrderId = String(orderId).replace(/^#+/, '');
   const cleanAmount = Math.max(1, Math.round(Number(amount) * 100) / 100);
+  const safePrefix = ['qb_', 'midpay_', 'doorstep_'].includes(String(orderPrefix)) ? String(orderPrefix) : 'qb_';
+  const isMidDelivery = safePrefix === 'midpay_';
 
   if (!cfg.isConfigured) {
     // Strictly forbid mock payment order creation in production
@@ -101,7 +105,7 @@ export async function createPgOrder({
     return {
       success: true,
       isMock: true,
-      cfOrderId: `cf_${cleanOrderId}`,
+      cfOrderId: isMidDelivery ? `midpay_${cleanOrderId}_${Date.now().toString().slice(-4)}` : `cf_${cleanOrderId}`,
       paymentSessionId: mockSessionId,
       orderAmount: cleanAmount,
       orderCurrency: 'INR',
@@ -111,9 +115,9 @@ export async function createPgOrder({
   }
 
   try {
-    const safeReturnUrl = sanitizeCashfreeReturnUrl(returnUrl, cleanOrderId, cfg.isProd);
+    const safeReturnUrl = sanitizeCashfreeReturnUrl(returnUrl, cleanOrderId, cfg.isProd, { isMidDelivery });
     const payload = {
-      order_id: `qb_${cleanOrderId}_${Date.now().toString().slice(-4)}`,
+      order_id: `${safePrefix}${cleanOrderId}_${Date.now().toString().slice(-4)}`,
       order_amount: cleanAmount,
       order_currency: 'INR',
       customer_details: {
@@ -126,7 +130,9 @@ export async function createPgOrder({
         return_url: safeReturnUrl,
         notify_url: `${DEFAULT_SITE_URL}/api/cashfree-webhook`
       },
-      order_note: `Savera Paradise Order #${cleanOrderId}`
+      order_note: isMidDelivery
+        ? `Savera Paradise Mid-Delivery Payment #${cleanOrderId}`
+        : `Savera Paradise Order #${cleanOrderId}`
     };
 
     const resp = await fetch(`${cfg.pgBaseUrl}/orders`, {
@@ -261,6 +267,29 @@ export function getSupabaseServiceCreds(env = null) {
   return { supabaseUrl, serviceKey };
 }
 
+function parseAddressDetailsLocal(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return { ...raw };
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+export function extractOrderIdFromCfOrderId(cfOrderId) {
+  return String(cfOrderId || '')
+    .trim()
+    .replace(/^(?:order_|qb_|doorstep_|midpay_|cf_)+/, '')
+    .replace(/_\d{4}$/, '')
+    .replace(/^#+/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
 export async function recordVerifiedCashfreePayment({
   cfOrderId,
   cfPaymentId,
@@ -281,7 +310,7 @@ export async function recordVerifiedCashfreePayment({
   }
 
   const safeCfOrderId = String(cfOrderId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-  const safeOrderId = String(cleanOrderId || '').replace(/^#+/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeOrderId = String(cleanOrderId || '').replace(/^#+/, '').replace(/[^a-zA-Z0-9_-]/g, '') || extractOrderIdFromCfOrderId(safeCfOrderId);
   if (!safeCfOrderId && !safeOrderId) {
     return { updated: false, order: null };
   }
@@ -325,7 +354,67 @@ export async function recordVerifiedCashfreePayment({
     };
   }
 
-  const isDoorstepOrder = String(cfOrderId || '').includes('doorstep_') || Boolean(existingOrder.doorstep_upi);
+  const isMidDeliveryOrder = String(cfOrderId || '').startsWith('midpay_') || String(cfOrderId || '').includes('_midpay_');
+  const isDoorstepOrder = !isMidDeliveryOrder && (String(cfOrderId || '').includes('doorstep_') || Boolean(existingOrder.doorstep_upi));
+  const wasAlreadyActive = Boolean(existingOrder.status && existingOrder.status !== 'pending_payment');
+  const existingAddr = parseAddressDetailsLocal(existingOrder.address_details);
+
+  const existingDeliveredWithCash = Boolean(existingOrder.status === 'delivered' && Number(existingOrder.cash_collected || 0) > 0);
+  const existingTerminalClosed = Boolean(['cancelled', 'undelivered'].includes(existingOrder.status) || existingDeliveredWithCash);
+  const existingPaidViaAnotherTx = Boolean(
+    (existingOrder.payment_status === 'Paid' || existingOrder.is_paid_online === true) &&
+    (!cfPaymentId || existingOrder.cf_payment_id !== String(cfPaymentId))
+  );
+
+  if ((existingTerminalClosed || existingPaidViaAnotherTx) && (isMidDeliveryOrder || isDoorstepOrder)) {
+    const conflictReason = existingPaidViaAnotherTx
+      ? 'Order was already paid via another transaction. Automatic refund initiated for this duplicate payment.'
+      : (existingDeliveredWithCash
+          ? 'Order was already delivered with cash collected. Automatic refund initiated for your online payment.'
+          : `Order is already ${existingOrder.status}. Automatic refund initiated for your online payment.`);
+
+    let refundRes = null;
+    if (safeCfOrderId && existingAddr?.latePaymentConflict?.cfOrderId !== safeCfOrderId) {
+      try {
+        refundRes = await initiatePgOrderRefund({
+          cfOrderId: safeCfOrderId,
+          refundAmount: (Number.isFinite(paymentAmount) && paymentAmount > 0) ? paymentAmount : (orderTotal > 0 ? orderTotal : undefined),
+          refundNote: `Savera Paradise Duplicate/Late Payment Conflict Refund (#${existingOrder.id})`,
+          env
+        });
+      } catch (refErr) {
+        refundRes = { success: false, error: refErr?.message || 'Refund trigger failed' };
+      }
+      try {
+        await sb
+          .from('orders')
+          .update({
+            address_details: {
+              ...existingAddr,
+              latePaymentConflict: {
+                cfOrderId: safeCfOrderId,
+                cfPaymentId: cfPaymentId ? String(cfPaymentId) : null,
+                amount: (Number.isFinite(paymentAmount) && paymentAmount > 0) ? paymentAmount : orderTotal,
+                reason: conflictReason,
+                refundInitiated: Boolean(refundRes?.success),
+                refundStatus: refundRes?.refundStatus || (refundRes?.success ? 'PENDING' : 'FAILED'),
+                detectedAt: Date.now()
+              }
+            }
+          })
+          .eq('id', existingOrder.id);
+      } catch {}
+    }
+
+    return {
+      updated: false,
+      conflictRefundInitiated: true,
+      conflictReason,
+      refundResult: refundRes,
+      order: existingOrder
+    };
+  }
+
   const updateFields = {
     cf_order_id: safeCfOrderId || existingOrder.cf_order_id || null,
     cf_payment_id: cfPaymentId ? String(cfPaymentId) : (existingOrder.cf_payment_id || null),
@@ -337,6 +426,16 @@ export async function recordVerifiedCashfreePayment({
     cash_collected: 0,
     payment_gateway: 'cashfree'
   };
+
+  if (isMidDeliveryOrder || (wasAlreadyActive && !isDoorstepOrder)) {
+    updateFields.address_details = {
+      ...existingAddr,
+      paidMidDelivery: true,
+      paidMidDeliveryAt: existingAddr.paidMidDeliveryAt || Date.now(),
+      midpayCfOrderId: safeCfOrderId || existingAddr.midpayCfOrderId || null,
+      midpayCfPaymentId: cfPaymentId ? String(cfPaymentId) : (existingAddr.midpayCfPaymentId || null)
+    };
+  }
 
   if (!existingOrder.status || existingOrder.status === 'pending_payment') {
     const isOutsideOnly = String(
@@ -364,8 +463,8 @@ export async function recordVerifiedCashfreePayment({
   const finalOrder = savedOrder || { ...existingOrder, ...updateFields };
   try {
     if (finalOrder && finalOrder.customer_email) {
-      const emailPromise = isDoorstepOrder
-        ? (finalOrder.status === 'delivered'
+      const emailPromise = (isMidDeliveryOrder || wasAlreadyActive)
+        ? ((isDoorstepOrder && finalOrder.status === 'delivered')
             ? Promise.resolve(null)
             : sendCashfreeReceiptEmail({ order: finalOrder, env, sb }))
         : sendOrderConfirmedEmail({ order: finalOrder, isCashfreePaidReceipt: true, env, sb });
@@ -373,7 +472,11 @@ export async function recordVerifiedCashfreePayment({
     }
   } catch {}
 
-  return { updated: true, order: finalOrder };
+  return {
+    updated: true,
+    order: finalOrder,
+    isMidDelivery: Boolean(isMidDeliveryOrder || (wasAlreadyActive && !isDoorstepOrder))
+  };
 }
 
 export async function recordVerifiedCashfreeRefund({
@@ -924,6 +1027,25 @@ export async function reconcilePendingCashfreeOrders({
       return { checked: 0, promotedIds: [], promotedOrders: [], orders: [], error: error.message, hasActivePending: true };
     }
     candidates = Array.isArray(data) ? data : [];
+    try {
+      const midProbe = sb.from('orders').select('id, status, cf_order_id, is_paid_online, payment_status, created_at, address_details');
+      if (midProbe && typeof midProbe.like === 'function' && typeof midProbe.eq === 'function') {
+        const { data: midRows } = await midProbe
+          .like('cf_order_id', 'midpay_%')
+          .eq('is_paid_online', false)
+          .order('created_at', { ascending: false })
+          .limit(Math.max(maxChecks * 2, 6));
+        if (Array.isArray(midRows) && midRows.length > 0) {
+          const seen = new Set(candidates.map(c => String(c?.id || '')));
+          for (const mr of midRows) {
+            if (mr?.id && !seen.has(String(mr.id))) {
+              seen.add(String(mr.id));
+              candidates.push(mr);
+            }
+          }
+        }
+      }
+    } catch {}
   }
 
   if (pendingCashfreeVerifyCooldown.size > 200) {
@@ -937,9 +1059,20 @@ export async function reconcilePendingCashfreeOrders({
   let eligibleCount = 0;
   const toCheck = [];
   for (const row of candidates) {
-    if (!row || row.status !== 'pending_payment') continue;
-    const cfOrderId = String(row.cf_order_id || '').trim();
-    if (!cfOrderId || cfOrderId.startsWith('doorstep_') || cfOrderId.startsWith('qb_doorstep_') || cfOrderId.includes('_doorstep_')) {
+    if (!row) continue;
+    const midpayCfId = String(row?.address_details?.midpayCfOrderId || '').trim();
+    const primaryCfId = String(row?.cf_order_id || '').trim();
+    const isMidpayCandidate = Boolean(
+      !row.is_paid_online &&
+      row.payment_status !== 'Paid' &&
+      !['pending_payment', 'delivered', 'undelivered', 'cancelled'].includes(row.status) &&
+      (primaryCfId.startsWith('midpay_') || primaryCfId.includes('_midpay_') || midpayCfId.startsWith('midpay_'))
+    );
+    if (row.status !== 'pending_payment' && !isMidpayCandidate) continue;
+    const cfOrderId = isMidpayCandidate
+      ? ((primaryCfId.startsWith('midpay_') || primaryCfId.includes('_midpay_')) ? primaryCfId : midpayCfId)
+      : primaryCfId;
+    if (!cfOrderId || (!isMidpayCandidate && (cfOrderId.startsWith('doorstep_') || cfOrderId.startsWith('qb_doorstep_') || cfOrderId.includes('_doorstep_')))) {
       continue;
     }
     const createdAt = Number(row.created_at || 0);
@@ -952,7 +1085,7 @@ export async function reconcilePendingCashfreeOrders({
       continue;
     }
     if (toCheck.length < maxChecks) {
-      toCheck.push(row);
+      toCheck.push({ row, cfOrderId });
     }
   }
 
@@ -965,8 +1098,7 @@ export async function reconcilePendingCashfreeOrders({
   const promotedOrders = [];
   const updatedById = new Map();
 
-  for (const row of toCheck) {
-    const cfOrderId = String(row.cf_order_id || '').trim();
+  for (const { row, cfOrderId } of toCheck) {
     pendingCashfreeVerifyCooldown.set(cfOrderId, now);
     checked += 1;
     try {
