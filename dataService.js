@@ -178,7 +178,8 @@ export const DEFAULT_PAYOUT_CONFIG = {
     mode: 'zero',        // 'zero' | 'half' | 'base' | 'custom'
     customAmount: 20     // ₹20 default custom fuel allowance
   },
-  minCashfreeUpiPayout: 500 // ₹500 minimum before Cashfree UPI 1-click transfer (saves fees)
+  minCashfreeUpiPayout: 500, // ₹500 minimum when using Cashfree Payouts API (saves transfer fees)
+  upiPayoutMode: 'direct_upi' // 'direct_upi' (₹0 fee QR/App) | 'cashfree_api' (automated Cashfree Payouts V2)
 };
 
 export function getShiftStartTimeMs(refTime = Date.now()) {
@@ -4550,12 +4551,21 @@ class QuickBiteDataService {
             if (idx >= 0) {
               riders[idx].payoutPaidAt = payload.paidAt || Date.now();
               riders[idx].payoutAmountPaid = Number(payload.amount) || 0;
+              if (payload.method) {
+                riders[idx].payoutMethodPref = payload.method;
+                riders[idx].lastPayoutMethod = payload.method;
+              }
+              if (payload.utr !== undefined) {
+                riders[idx].lastPayoutRef = payload.utr || null;
+              }
               this.saveRiders(riders);
             }
             try {
               localStorage.setItem(`quickbite_rider_payout_paid_${cleanPin}`, JSON.stringify({
                 paidAt: payload.paidAt || Date.now(),
-                amount: payload.amount
+                amount: payload.amount,
+                method: payload.method || riders[idx]?.lastPayoutMethod || 'cash',
+                utr: payload.utr || null
               }));
             } catch {}
             this.notifyChange('payout_paid', payload);
@@ -10669,6 +10679,8 @@ class QuickBiteDataService {
             bankAccountNo: r.bank_account_no || r.bankAccountNo || existing?.bankAccountNo || null,
             bankIfsc: r.bank_ifsc || r.bankIfsc || existing?.bankIfsc || null,
             payoutMethodPref: r.payout_method_pref || r.payoutMethodPref || existing?.payoutMethodPref || 'cash',
+            lastPayoutMethod: r.payout_method_pref || r.payoutMethodPref || existing?.lastPayoutMethod || existing?.payoutMethodPref || 'cash',
+            lastPayoutRef: existing?.lastPayoutRef || null,
             cashSettledAt: r.cash_settled_at || existing?.cashSettledAt || null,
             cashTakenAt: r.cash_settled_at || existing?.cashTakenAt || existing?.cashSettledAt || null,
             payoutPaidAt: r.payout_paid_at || existing?.payoutPaidAt || null,
@@ -10700,6 +10712,7 @@ class QuickBiteDataService {
           if (!hasNewerLocalPayout && ('payout_paid_at' in r) && (r.payout_paid_at === null || r.payout_paid_at === 0)) {
             mappedRider.payoutPaidAt = null;
             mappedRider.payoutAmountPaid = Number(r.payout_amount_paid ?? 0) || 0;
+            mappedRider.lastPayoutRef = null;
             try {
               if (pin && typeof localStorage !== 'undefined') {
                 localStorage.removeItem(`quickbite_rider_payout_paid_${pin}`);
@@ -12263,6 +12276,7 @@ class QuickBiteDataService {
       const n = Number(val);
       return Number.isFinite(n) ? Math.max(0, Math.min(25000, Math.round(n))) : DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout;
     };
+    const parseUpiMode = (val) => (val === 'cashfree_api' ? 'cashfree_api' : 'direct_upi');
     try {
       const s = this.getSettings();
       if (s && s.payoutConfig && typeof s.payoutConfig === 'object') {
@@ -12272,7 +12286,8 @@ class QuickBiteDataService {
           tieredMilestone: { ...DEFAULT_PAYOUT_CONFIG.tieredMilestone, ...(s.payoutConfig.tieredMilestone || {}) },
           flatLinear: { ...DEFAULT_PAYOUT_CONFIG.flatLinear, ...(s.payoutConfig.flatLinear || {}) },
           undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(s.payoutConfig.undeliveredCompensation || {}) },
-          minCashfreeUpiPayout: parseMinThreshold(s.payoutConfig.minCashfreeUpiPayout)
+          minCashfreeUpiPayout: parseMinThreshold(s.payoutConfig.minCashfreeUpiPayout),
+          upiPayoutMode: parseUpiMode(s.payoutConfig.upiPayoutMode)
         };
       }
       const raw = localStorage.getItem('quickbite_payout_config');
@@ -12285,7 +12300,8 @@ class QuickBiteDataService {
             tieredMilestone: { ...DEFAULT_PAYOUT_CONFIG.tieredMilestone, ...(parsed.tieredMilestone || {}) },
             flatLinear: { ...DEFAULT_PAYOUT_CONFIG.flatLinear, ...(parsed.flatLinear || {}) },
             undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(parsed.undeliveredCompensation || {}) },
-            minCashfreeUpiPayout: parseMinThreshold(parsed.minCashfreeUpiPayout)
+            minCashfreeUpiPayout: parseMinThreshold(parsed.minCashfreeUpiPayout),
+            upiPayoutMode: parseUpiMode(parsed.upiPayoutMode)
           };
         }
       }
@@ -12334,7 +12350,8 @@ class QuickBiteDataService {
           : 'zero',
         customAmount: parseNum(config.undeliveredCompensation?.customAmount, 20, 0)
       },
-      minCashfreeUpiPayout: Math.min(25000, Math.round(parseNum(config.minCashfreeUpiPayout, DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout, 0)))
+      minCashfreeUpiPayout: Math.min(25000, Math.round(parseNum(config.minCashfreeUpiPayout, DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout, 0))),
+      upiPayoutMode: config.upiPayoutMode === 'cashfree_api' ? 'cashfree_api' : 'direct_upi'
     };
 
     let syncPromise = null;
@@ -12762,8 +12779,16 @@ class QuickBiteDataService {
     return num;
   }
 
-  markRiderPayoutPaid(riderPin, amount) {
+  markRiderPayoutPaid(riderPin, amount, options = {}) {
     const cleanPin = String(riderPin || '').trim();
+    const rawMethod = String(options?.method || 'cash').trim().toLowerCase();
+    const normalizedMethod = (rawMethod === 'upi' || rawMethod === 'upi_direct')
+      ? 'upi_direct'
+      : (rawMethod === 'cashfree_upi' || rawMethod === 'cashfree' ? 'cashfree_upi' : 'cash');
+    const cleanUtr = String(options?.utr || '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    const cleanUpiVpa = String(options?.upiVpa || '').trim().slice(0, 64);
+    const deductsCashDrawer = normalizedMethod === 'cash';
+
     const riders = this.getRiders();
     const idx = riders.findIndex(r => String(r.pin || '').trim() === cleanPin);
     if (idx >= 0) {
@@ -12790,6 +12815,9 @@ class QuickBiteDataService {
 
       riders[idx].payoutPaidAt = paidTime;
       riders[idx].payoutAmountPaid = newPaidAmount;
+      riders[idx].payoutMethodPref = normalizedMethod;
+      riders[idx].lastPayoutMethod = normalizedMethod;
+      riders[idx].lastPayoutRef = cleanUtr || null;
       this._lastLocalPayoutMutation = { pin: cleanPin, ts: Date.now() };
       this.saveRiders(riders);
       this.saveOrUpdateRider(riders[idx]);
@@ -12798,7 +12826,9 @@ class QuickBiteDataService {
         serverPromise = this._adminStoreAction('record_rider_payout', {
           riderPin: cleanPin,
           paidAt: paidTime,
-          amount: newPaidAmount
+          amount: newPaidAmount,
+          payoutMethod: normalizedMethod,
+          ...(cleanUtr ? { utr: cleanUtr } : {})
         }).catch(err => {
           console.warn('[DataService] Background record_rider_payout error:', err?.message || err);
           throw err;
@@ -12808,18 +12838,62 @@ class QuickBiteDataService {
       try {
         localStorage.setItem(`quickbite_rider_payout_paid_${cleanPin}`, JSON.stringify({
           paidAt: paidTime,
-          amount: newPaidAmount
+          amount: newPaidAmount,
+          method: normalizedMethod,
+          utr: cleanUtr || null
         }));
       } catch {}
-      this.notifyChange('payout_paid', { riderPin: cleanPin, paidAt: paidTime, amount: newPaidAmount });
+      try {
+        const rawAudit = localStorage.getItem('quickbite_drawer_audit') || '[]';
+        const auditLog = JSON.parse(rawAudit);
+        auditLog.unshift({
+          type: normalizedMethod === 'cash'
+            ? 'PAYOUT_CASH'
+            : (normalizedMethod === 'cashfree_upi' ? 'PAYOUT_CASHFREE_UPI' : 'PAYOUT_UPI_DIRECT'),
+          method: normalizedMethod,
+          deductsCashDrawer,
+          riderPin: cleanPin,
+          riderName: riders[idx].name,
+          amount: Math.round(settledAmount * 100) / 100,
+          upiVpa: cleanUpiVpa || riders[idx].upiVpa || null,
+          utr: cleanUtr || null,
+          timestamp: paidTime
+        });
+        localStorage.setItem('quickbite_drawer_audit', JSON.stringify(auditLog.slice(0, 100)));
+      } catch {}
+      this.notifyChange('payout_paid', {
+        riderPin: cleanPin,
+        paidAt: paidTime,
+        amount: newPaidAmount,
+        method: normalizedMethod,
+        deductsCashDrawer,
+        utr: cleanUtr || null
+      });
       if (this.sharedBroadcastChannel) {
         this.sharedBroadcastChannel.send({
           type: 'broadcast',
           event: 'payout_paid',
-          payload: { riderPin: cleanPin, paidAt: paidTime, amount: newPaidAmount }
+          payload: {
+            riderPin: cleanPin,
+            paidAt: paidTime,
+            amount: newPaidAmount,
+            method: normalizedMethod,
+            deductsCashDrawer,
+            utr: cleanUtr || null
+          }
         }).catch(() => {});
       }
-      return { success: true, paidAt: paidTime, amount: newPaidAmount, rider: riders[idx], serverPromise };
+      return {
+        success: true,
+        paidAt: paidTime,
+        amount: newPaidAmount,
+        settledAmount: Math.round(settledAmount * 100) / 100,
+        method: normalizedMethod,
+        deductsCashDrawer,
+        utr: cleanUtr || null,
+        rider: riders[idx],
+        serverPromise
+      };
     }
     return { success: false };
   }

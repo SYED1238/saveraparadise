@@ -880,7 +880,11 @@ export default async function handler(req, res) {
       if (action === 'record_rider_payout') {
         const pin = String(body.riderPin || body.pin || '').trim();
         if (!pin) return res.status(400).json({ error: 'Rider PIN is required' });
-        return res.status(200).json({ success: true, pin, paidAt: Number(body.paidAt) || Date.now(), amount: body.amount || 0 });
+        const rawMethod = String(body.payoutMethod || body.payout_method || '').trim().toLowerCase();
+        const normalizedMethod = (rawMethod === 'upi' || rawMethod === 'upi_direct')
+          ? 'upi_direct'
+          : (rawMethod === 'cashfree_upi' || rawMethod === 'cashfree' ? 'cashfree_upi' : 'cash');
+        return res.status(200).json({ success: true, pin, paidAt: Number(body.paidAt) || Date.now(), amount: body.amount || 0, payoutMethod: normalizedMethod });
       }
       if (action === 'reset_defaults' || action === 'reset_business_data') {
         return res.status(200).json({ success: true, message: 'Store reset successfully' });
@@ -2408,11 +2412,17 @@ export default async function handler(req, res) {
         const paidAt = Number(body.paidAt) || Date.now();
         const updateFields = { payout_paid_at: paidAt };
         if (body.amount !== undefined) updateFields.payout_amount_paid = Number(body.amount) || 0;
+        const rawMethod = String(body.payoutMethod || body.payout_method || '').trim().toLowerCase();
+        if (rawMethod) {
+          updateFields.payout_method_pref = (rawMethod === 'upi' || rawMethod === 'upi_direct')
+            ? 'upi_direct'
+            : (rawMethod === 'cashfree_upi' || rawMethod === 'cashfree' ? 'cashfree_upi' : 'cash');
+        }
         const { data, error } = await sb.from('riders').update(updateFields).eq('pin', pin).select();
         if (error) throw error;
         invalidateRidersListCache();
         invalidateOrderActionMemoryCache({ preserveSyncOrders: true });
-        return res.status(200).json({ success: true, pin, paidAt, data });
+        return res.status(200).json({ success: true, pin, paidAt, payoutMethod: updateFields.payout_method_pref || null, data });
       }
 
       case 'reset_defaults':

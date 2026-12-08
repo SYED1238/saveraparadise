@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dataService, DEFAULT_PAYOUT_CONFIG } from '../dataService.js';
+import QRCode from 'qrcode';
+import { buildDirectUpiPaymentUri, computePeriodPayoutDrawerSplit } from '../owner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -246,5 +248,95 @@ test.describe('OWNER 3 PAYOUT COMPENSATION MODELS SUITE', () => {
     assert.ok(html.includes('id="cfg-min-cashfree-upi-payout"'), 'owner.html must include min Cashfree payout input');
     assert.ok(html.includes('class="btn-min-payout-preset"'), 'owner.html must include min payout presets');
     assert.ok(js.includes('buildCashfreeUpiPayoutBtn') && js.includes('data-below-min'), 'owner.js must enforce min Cashfree payout threshold');
+  });
+
+  test('14. Direct Owner UPI QR & App Pay defaults active with ₹0 minimum and local NPCI QR generation', async () => {
+    const defCfg = dataService.getPayoutConfig();
+    assert.equal(defCfg.upiPayoutMode, 'direct_upi', 'Default UPI payout mode must be direct_upi (₹0 fee)');
+
+    const cfModeCfg = dataService.savePayoutConfig({ ...defCfg, upiPayoutMode: 'cashfree_api' });
+    assert.equal(cfModeCfg.upiPayoutMode, 'cashfree_api');
+    assert.equal(dataService.getPayoutConfig().upiPayoutMode, 'cashfree_api');
+
+    const badModeCfg = dataService.savePayoutConfig({ ...defCfg, upiPayoutMode: 'invalid_mode' });
+    assert.equal(badModeCfg.upiPayoutMode, 'direct_upi', 'Invalid upiPayoutMode must fall back to direct_upi');
+
+    const upiUri = buildDirectUpiPaymentUri({
+      upiVpa: ' 9876543210@ybl ',
+      riderName: 'Zabiullah Khan',
+      amount: 140,
+      note: 'Savera Payout Zabi'
+    });
+    assert.ok(upiUri.startsWith('upi://pay?pa=9876543210@ybl&'));
+    assert.ok(upiUri.includes('am=140.00&cu=INR'));
+    assert.ok(upiUri.includes('pn=Zabiullah%20Khan'));
+    assert.equal(buildDirectUpiPaymentUri({ upiVpa: 'invalid_vpa', riderName: 'A', amount: 100 }), '');
+    assert.equal(buildDirectUpiPaymentUri({ upiVpa: 'a@ybl', riderName: 'A', amount: 0 }), '');
+
+    const qrDataUrl = await QRCode.toDataURL(upiUri, { width: 220, margin: 2 });
+    assert.ok(qrDataUrl.startsWith('data:image/png;base64,'), 'Local QR generator must produce PNG data URL');
+
+    const html = fs.readFileSync(path.join(rootDir, 'owner.html'), 'utf-8');
+    const js = fs.readFileSync(path.join(rootDir, 'owner.js'), 'utf-8');
+    assert.ok(html.includes('id="cfg-upi-payout-mode"'));
+    assert.ok(html.includes('id="owner-direct-upi-modal"'));
+    assert.ok(html.includes('id="owner-upi-qr-img"'));
+    assert.ok(html.includes('id="btn-open-upi-app"'));
+    assert.ok(html.includes('id="btn-copy-upi-vpa"'));
+    assert.ok(html.includes('id="btn-copy-upi-amount"'));
+    assert.ok(html.includes('id="owner-upi-utr-input"'));
+    assert.ok(html.includes('id="btn-confirm-upi-payout"'));
+    assert.ok(!js.includes('api.qrserver.com'), 'owner.js must generate QR locally without external QR APIs');
+    assert.ok(js.includes("if (activeUpiPayoutMode === 'cashfree_api')") && js.includes('is-direct-upi'), 'Direct UPI mode must bypass the ₹500 Cashfree lock');
+  });
+
+  test('15. Direct UPI payouts record method upi_direct and never deduct from physical Cash Drawer reconciliation', () => {
+    const now = Date.now();
+    dataService.saveRiders([
+      { pin: '2233', name: 'Zabi', phone: '9876543210', upiVpa: 'zabi@ybl', payoutPaidAt: null, payoutAmountPaid: 0 },
+      { pin: '4422', name: 'Imran', phone: '9876543211', upiVpa: 'imran@ybl', payoutPaidAt: null, payoutAmountPaid: 0 }
+    ]);
+    dataService.saveOrders([
+      { id: '#ORD-U1', status: 'delivered', total: 500, paymentMethod: 'COD', assignedRiderPin: '2233', deliveredAt: now - 60000, addressDetails: { distanceKm: 1.0 } },
+      { id: '#ORD-U2', status: 'delivered', total: 400, paymentMethod: 'COD', assignedRiderPin: '4422', deliveredAt: now - 50000, addressDetails: { distanceKm: 1.0 } }
+    ]);
+
+    const upiRes = dataService.markRiderPayoutPaid('2233', 25, {
+      method: 'upi',
+      utr: '434210099881',
+      upiVpa: 'zabi@ybl'
+    });
+    assert.equal(upiRes.success, true);
+    assert.equal(upiRes.method, 'upi_direct');
+    assert.equal(upiRes.deductsCashDrawer, false);
+    assert.equal(upiRes.utr, '434210099881');
+
+    const cashRes = dataService.markRiderPayoutPaid('4422', 25, { method: 'cash' });
+    assert.equal(cashRes.success, true);
+    assert.equal(cashRes.method, 'cash');
+    assert.equal(cashRes.deductsCashDrawer, true);
+
+    const zabi = dataService.getRiderByPin('2233');
+    const imran = dataService.getRiderByPin('4422');
+    assert.equal(zabi.payoutMethodPref, 'upi_direct');
+    assert.equal(zabi.lastPayoutMethod, 'upi_direct');
+    assert.equal(imran.payoutMethodPref, 'cash');
+
+    const auditLog = JSON.parse(mockLocalStorage.getItem('quickbite_drawer_audit') || '[]');
+    const upiAudit = auditLog.find(e => e.riderPin === '2233');
+    const cashAudit = auditLog.find(e => e.riderPin === '4422');
+    assert.equal(upiAudit.type, 'PAYOUT_UPI_DIRECT');
+    assert.equal(upiAudit.deductsCashDrawer, false);
+    assert.equal(cashAudit.type, 'PAYOUT_CASH');
+    assert.equal(cashAudit.deductsCashDrawer, true);
+
+    const split = computePeriodPayoutDrawerSplit(
+      dataService.getOrders(),
+      dataService.getRiders(),
+      dataService.getPayoutConfig()
+    );
+    assert.equal(split.totalPayouts, 50);
+    assert.equal(split.upiPayouts, 25);
+    assert.equal(split.cashDrawerPayouts, 25, 'Physical cash drawer must only deduct Cash payouts, never Direct UPI payouts');
   });
 });

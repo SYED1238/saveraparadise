@@ -225,7 +225,8 @@ export default async function handler(req, res) {
             .from('riders')
             .update({
               payout_paid_at: Date.now(),
-              payout_amount_paid: nextAmountPaid
+              payout_amount_paid: nextAmountPaid,
+              payout_method_pref: 'cashfree_upi'
             })
             .eq('pin', cleanPin);
           if (paidAtErr) {

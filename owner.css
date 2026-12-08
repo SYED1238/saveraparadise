@@ -7516,6 +7516,156 @@ body.owner-body .btn-payout-upi.is-below-min:not(:disabled):hover {
   color: #334155;
 }
 
+body.owner-body .btn-payout-upi.is-direct-upi:not(:disabled) {
+  background: linear-gradient(135deg, #0D9488 0%, #0F766E 100%);
+  color: #FFFFFF;
+  box-shadow: 0 3px 10px rgba(13, 148, 136, 0.28);
+}
+
+body.owner-body .btn-payout-upi.is-missing-upi:not(:disabled) {
+  background: #F8FAFC;
+  color: #0F766E;
+  border: 1px dashed #0D9488;
+  box-shadow: none;
+}
+
+.owner-upi-summary-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #F0FDFA 0%, #CCFBF1 100%);
+  border: 1px solid #99F6E4;
+}
+
+.owner-upi-summary-lbl {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #0F766E;
+}
+
+.owner-upi-amount-val {
+  font-size: 1.45rem;
+  font-weight: 800;
+  color: #0F172A;
+  line-height: 1.2;
+}
+
+.owner-upi-vpa-val {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #1E293B;
+  word-break: break-all;
+}
+
+.owner-upi-qr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.02);
+}
+
+.owner-upi-qr-img {
+  width: 210px;
+  height: 210px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #FFFFFF;
+}
+
+.owner-upi-qr-caption {
+  margin-top: 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #475569;
+  text-align: center;
+}
+
+.btn-owner-upi-app {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 0.88rem;
+  text-decoration: none;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24);
+  box-sizing: border-box;
+}
+
+.btn-owner-upi-app:hover {
+  filter: brightness(1.05);
+}
+
+.owner-upi-copy-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.btn-owner-upi-copy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid #CBD5E1;
+  background: #F8FAFC;
+  color: #1E293B;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-owner-upi-copy:hover {
+  background: #E2E8F0;
+}
+
+.owner-upi-fallback-note {
+  margin: 0;
+  font-size: 0.74rem;
+  color: #64748B;
+  line-height: 1.4;
+}
+
+.btn-confirm-upi-payout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: none;
+  background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(5, 150, 105, 0.25);
+}
+
+.btn-confirm-upi-payout:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 body.owner-body .btn-owner-add-rider {
   background: linear-gradient(135deg, var(--fb-coral) 0%, var(--fb-coral-hover) 100%);
   color: #FFFFFF;

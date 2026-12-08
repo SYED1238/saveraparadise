@@ -18,8 +18,9 @@ export function getCashfreeConfig(env = null) {
   const envMode = (readEnv('CASHFREE_ENV') || 'TEST').toUpperCase();
   const webhookSecret = readEnv('CASHFREE_WEBHOOK_SECRET') || secretKey;
 
-  const payoutAppId = readEnv('CASHFREE_PAYOUT_APP_ID') || appId;
-  const payoutSecretKey = readEnv('CASHFREE_PAYOUT_SECRET_KEY') || secretKey;
+  const payoutAppId = readEnv('CASHFREE_PAYOUT_APP_ID') || '';
+  const payoutSecretKey = readEnv('CASHFREE_PAYOUT_SECRET_KEY') || '';
+  const payoutExplicitlyDisabled = readEnv('CASHFREE_PAYOUT_ENABLED') === 'false';
   const payoutWebhookSecret = readEnv('CASHFREE_PAYOUT_WEBHOOK_SECRET') || payoutSecretKey || webhookSecret;
   const payoutPublicKey = String(readEnv('CASHFREE_PAYOUT_PUBLIC_KEY') || '')
     .replace(/^["']|["']$/g, '')
@@ -46,7 +47,7 @@ export function getCashfreeConfig(env = null) {
     payoutWebhookSecret,
     payoutPublicKey,
     isConfigured: Boolean(appId && secretKey),
-    isPayoutConfigured: Boolean(payoutAppId && payoutSecretKey)
+    isPayoutConfigured: Boolean(payoutAppId && payoutSecretKey && !payoutExplicitlyDisabled)
   };
 }
 
@@ -1181,7 +1182,8 @@ export async function recordVerifiedCashfreePayoutWebhook({
     const prevPaidAt = Number(existing?.payout_paid_at) || 0;
     const isRecentSameShift = prevPaidAt > 0 && (Date.now() - prevPaidAt < 16 * 3600 * 1000);
     const updateFields = {
-      payout_paid_at: Math.max(Date.now(), prevPaidAt)
+      payout_paid_at: Math.max(Date.now(), prevPaidAt),
+      payout_method_pref: 'cashfree_upi'
     };
     const amtNum = Number(amount) || 0;
     if (amtNum > 0) {

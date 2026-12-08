@@ -1109,38 +1109,52 @@
                   </span>
                 </div>
 
-                <!-- Cashfree UPI Minimum Payout Threshold -->
+                <!-- UPI Payout Method & Cashfree API Minimum Threshold -->
                 <div class="payout-controls-group" id="controls-cashfree-min-payout">
                   <div class="unreachable-policy-label-row">
-                    <label for="cfg-min-cashfree-upi-payout" class="unreachable-policy-label">
-                      <i class="fa-solid fa-bolt" style="color: #0D9488;"></i> Minimum Cashfree UPI Payout
+                    <label for="cfg-upi-payout-mode" class="unreachable-policy-label">
+                      <i class="fa-solid fa-qrcode" style="color: #0D9488;"></i> Digital UPI Payout Mode
                     </label>
-                    <span class="unreachable-badge">Saves per-transfer fees</span>
+                    <span class="unreachable-badge">Direct UPI = ₹0 Fee</span>
                   </div>
-                  <div class="stepper-grid" style="margin-bottom: 8px;">
-                    <div class="stepper-item">
-                      <div class="stepper-control">
-                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-min-cashfree-upi-payout" data-step="100">− ₹100</button>
-                        <div class="stepper-input-wrap">
-                          <span class="step-unit-prefix">₹</span>
-                          <input type="number" id="cfg-min-cashfree-upi-payout" min="0" max="25000" step="50" value="500" />
-                          <span class="step-unit-suffix">min</span>
+                  <div class="unreachable-controls-row" style="margin-bottom: 12px;">
+                    <select id="cfg-upi-payout-mode" class="unreachable-select">
+                      <option value="direct_upi">Direct UPI QR / App (₹0 Fee, No Minimum — Recommended)</option>
+                      <option value="cashfree_api">Cashfree Payouts V2 API (Automated, Business PAN Required)</option>
+                    </select>
+                  </div>
+                  <div id="wrap-cashfree-min-threshold">
+                    <div class="unreachable-policy-label-row">
+                      <label for="cfg-min-cashfree-upi-payout" class="unreachable-policy-label">
+                        <i class="fa-solid fa-bolt" style="color: #0D9488;"></i> Minimum Cashfree API UPI Payout
+                      </label>
+                      <span class="unreachable-badge">Cashfree API Mode Only</span>
+                    </div>
+                    <div class="stepper-grid" style="margin-bottom: 8px;">
+                      <div class="stepper-item">
+                        <div class="stepper-control">
+                          <button type="button" class="btn-step" data-action="dec" data-target="cfg-min-cashfree-upi-payout" data-step="100">− ₹100</button>
+                          <div class="stepper-input-wrap">
+                            <span class="step-unit-prefix">₹</span>
+                            <input type="number" id="cfg-min-cashfree-upi-payout" min="0" max="25000" step="50" value="500" />
+                            <span class="step-unit-suffix">min</span>
+                          </div>
+                          <button type="button" class="btn-step" data-action="inc" data-target="cfg-min-cashfree-upi-payout" data-step="100">+ ₹100</button>
                         </div>
-                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-min-cashfree-upi-payout" data-step="100">+ ₹100</button>
+                      </div>
+                      <div class="stepper-item presets-container">
+                        <div class="fl-presets-chips">
+                          <button type="button" class="btn-min-payout-preset" data-min="0">₹0 (Any)</button>
+                          <button type="button" class="btn-min-payout-preset active" data-min="500">₹500 (Starter)</button>
+                          <button type="button" class="btn-min-payout-preset" data-min="900">₹900 (Low Fee)</button>
+                          <button type="button" class="btn-min-payout-preset" data-min="1000">₹1,000</button>
+                        </div>
                       </div>
                     </div>
-                    <div class="stepper-item presets-container">
-                      <div class="fl-presets-chips">
-                        <button type="button" class="btn-min-payout-preset" data-min="0">₹0 (Any)</button>
-                        <button type="button" class="btn-min-payout-preset active" data-min="500">₹500 (Starter)</button>
-                        <button type="button" class="btn-min-payout-preset" data-min="900">₹900 (Low Fee)</button>
-                        <button type="button" class="btn-min-payout-preset" data-min="1000">₹1,000</button>
-                      </div>
-                    </div>
+                    <span class="stepper-hint" id="cashfree-min-payout-hint">
+                      Direct UPI QR / App works for any ₹ amount with ₹0 fee (no minimum lock). Cashfree Payouts V2 API threshold applies only when automated Cashfree mode is active.
+                    </span>
                   </div>
-                  <span class="stepper-hint" id="cashfree-min-payout-hint">
-                    Cashfree charges ~₹7.08 per UPI transfer (≤₹1,000) or ₹9.44 (>₹1,000). A ₹500–₹900 minimum bundles 20–30 orders into one 1-click payout. Cash drawer settlements still work for any amount.
-                  </span>
                 </div>
 
                 <!-- LIVE INTERACTIVE TRIP CALCULATOR PREVIEW -->
@@ -1838,7 +1852,7 @@
         </div>
 
         <div class="owner-form-group">
-          <label for="owner-rider-upi" class="owner-form-label"><i class="fa-solid fa-bolt" style="color: #2563EB;"></i> Rider UPI ID (VPA) <span style="font-size:0.75rem; color:#64748B; font-weight:normal;">(For Cashfree Instant Payouts)</span></label>
+          <label for="owner-rider-upi" class="owner-form-label"><i class="fa-solid fa-bolt" style="color: #2563EB;"></i> Rider UPI ID (VPA) <span style="font-size:0.75rem; color:#64748B; font-weight:normal;">(For UPI QR / Instant Payouts)</span></label>
           <input type="text" id="owner-rider-upi" class="owner-form-input" placeholder="e.g. 9845122334@ybl, zaid@okhdfcbank" maxlength="60" />
           <span class="owner-field-hint">Personal PhonePe, Google Pay, BHIM or Paytm UPI ID for instant shift payouts.</span>
         </div>
@@ -1964,6 +1978,73 @@
         <button type="button" class="btn-modal-close" id="btn-cancel-owner-cod-block">Cancel</button>
         <button type="button" class="btn-owner-cod-block" id="btn-confirm-owner-cod-block" style="padding: 9px 16px; font-size: 0.85rem; background: #DC2626; color: #FFFFFF; border-color: #DC2626;">
           <i class="fa-solid fa-ban"></i> Confirm Block COD
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- DIRECT OWNER UPI QR / APP PAYOUT MODAL (₹0 FEE)                -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-direct-upi-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-upi-modal-title">
+    <div class="owner-modal-card" style="max-width: 440px;">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-qrcode" style="color: #0D9488;"></i>
+          <div>
+            <h3 class="modal-order-id" id="owner-upi-modal-title" style="font-family: inherit; font-size: 1.08rem;">Direct UPI Payout (₹0 Fee)</h3>
+            <span class="modal-order-time" id="owner-upi-rider-name">Scan QR or pay via PhonePe / GPay / Paytm</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-upi-payout-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="owner-modal-body" style="padding: 16px 20px; gap: 12px;">
+        <div class="owner-upi-summary-banner">
+          <div>
+            <span class="owner-upi-summary-lbl">PAYABLE AMOUNT</span>
+            <div class="owner-upi-amount-val" id="owner-upi-amount-display">₹0</div>
+          </div>
+          <div style="text-align: right;">
+            <span class="owner-upi-summary-lbl">RIDER UPI ID (VPA)</span>
+            <div class="owner-upi-vpa-val" id="owner-upi-vpa-display">--</div>
+          </div>
+        </div>
+
+        <div class="owner-upi-qr-card" id="owner-upi-qr-wrap">
+          <img id="owner-upi-qr-img" src="" alt="Scan Rider UPI QR Code" class="owner-upi-qr-img" />
+          <div class="owner-upi-qr-caption">
+            <i class="fa-solid fa-shield-check" style="color: #059669;"></i> ₹0 Transfer Fee • Pays Bank-to-Bank (Does not deduct Counter Cash)
+          </div>
+        </div>
+
+        <a id="btn-open-upi-app" href="#" class="btn-owner-upi-app">
+          <i class="fa-solid fa-mobile-screen-button"></i> Open UPI App (PhonePe / GPay / Paytm)
+        </a>
+
+        <div class="owner-upi-copy-row">
+          <button type="button" class="btn-owner-upi-copy" id="btn-copy-upi-vpa">
+            <i class="fa-regular fa-copy"></i> Copy UPI ID
+          </button>
+          <button type="button" class="btn-owner-upi-copy" id="btn-copy-upi-amount">
+            <i class="fa-solid fa-indian-rupee-sign"></i> Copy Amount
+          </button>
+        </div>
+
+        <p class="owner-upi-fallback-note">
+          If PhonePe/GPay blocks browser app-links to personal UPI IDs, scan the QR above or tap <strong>Copy UPI ID</strong> &amp; <strong>Copy Amount</strong> in your UPI app.
+        </p>
+
+        <div class="owner-form-group" style="margin-bottom: 0;">
+          <label for="owner-upi-utr-input" class="owner-form-label" style="font-size: 0.8rem;">
+            <i class="fa-solid fa-hashtag" style="color: #64748B;"></i> UPI Ref / UTR Number <span style="font-weight: 400; color: #64748B;">(Optional — leave blank for 1-tap confirm)</span>
+          </label>
+          <input type="text" id="owner-upi-utr-input" class="owner-form-input" maxlength="40" placeholder="e.g. 434210099881 (optional)" />
+        </div>
+      </div>
+      <div class="owner-modal-footer">
+        <button type="button" class="btn-modal-close" id="btn-cancel-upi-payout">Cancel</button>
+        <button type="button" class="btn-confirm-upi-payout" id="btn-confirm-upi-payout">
+          <i class="fa-solid fa-circle-check"></i> Confirm UPI Paid
         </button>
       </div>
     </div>

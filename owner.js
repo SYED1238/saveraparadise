@@ -26,6 +26,7 @@ import {
   setSoundEnabled
 } from './notificationService.js';
 import { createBackNavigationManager } from './navigationBackService.js';
+import QRCode from 'qrcode';
 
 function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
@@ -178,8 +179,120 @@ let reportStatusFilter = 'all';
 // In-flight payout lock tracking to prevent race conditions during 15s polls
 const activeInFlightPayoutPins = new Set();
 const pendingCashfreeTransferRetryNonce = new Map();
+let activeDirectUpiPayout = null;
 const expandedCashPins = new Set();
 const expandedPayoutPins = new Set();
+
+export function buildDirectUpiPaymentUri({ upiVpa, riderName, amount, note }) {
+  const cleanVpa = String(upiVpa || '').trim().replace(/[^a-zA-Z0-9._@-]/g, '');
+  const numericAmount = Number(amount);
+  if (!cleanVpa || !cleanVpa.includes('@') || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+    return '';
+  }
+  const cleanName = String(riderName || 'Delivery Partner')
+    .replace(/[^\w\s.-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60) || 'Delivery Partner';
+  const cleanNote = String(note || `Savera Payout ${cleanName}`)
+    .replace(/[^\w\s#.-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80) || 'Savera Rider Payout';
+  const formattedAmt = (Math.round(numericAmount * 100) / 100).toFixed(2);
+  return `upi://pay?pa=${cleanVpa}&pn=${encodeURIComponent(cleanName)}&am=${formattedAmt}&cu=INR&tn=${encodeURIComponent(cleanNote)}`;
+}
+
+export function computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig, periodBounds = null) {
+  const riders = Array.isArray(registeredRiders) ? registeredRiders : [];
+  const ordersByRider = new Map();
+  if (Array.isArray(payoutOrders)) {
+    payoutOrders.forEach(o => {
+    let rPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+    const rName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
+    if (!rPin && rName) {
+      const matched = riders.find(r => r && r.name && String(r.name).trim().toLowerCase() === rName);
+      if (matched && matched.pin) rPin = String(matched.pin).trim();
+    }
+    const key = rPin || rName;
+    if (!key) return; // Skip unassigned orders
+    if (!ordersByRider.has(key)) ordersByRider.set(key, []);
+    ordersByRider.get(key).push(o);
+    });
+  }
+
+  let auditEntries = [];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const parsed = JSON.parse(localStorage.getItem('quickbite_drawer_audit') || '[]');
+      if (Array.isArray(parsed)) auditEntries = parsed;
+    }
+  } catch {}
+
+  const boundStartMs = periodBounds?.start ? periodBounds.start.getTime() : 0;
+  const boundEndMs = periodBounds?.end ? periodBounds.end.getTime() : Number.MAX_SAFE_INTEGER;
+  const shiftStartMs = (typeof dataService !== 'undefined' && typeof dataService.getShiftStartTimeMs === 'function')
+    ? dataService.getShiftStartTimeMs()
+    : 0;
+  const rangeStartMs = boundStartMs || shiftStartMs || 0;
+
+  let totalPayouts = 0;
+  let upiPayouts = 0;
+
+  ordersByRider.forEach((rOrders, rKey) => {
+    const payoutResult = dataService.calculateRiderPayout(rOrders, payoutConfig);
+    const riderPayoutAmt = Math.round((payoutResult.exactPayout || payoutResult.totalPayout || 0) * 100) / 100;
+    totalPayouts = Math.round((totalPayouts + riderPayoutAmt) * 100) / 100;
+
+    const matchedRider = riders.find(r => {
+      if (!r) return false;
+      const pin = String(r.pin || '').trim();
+      const nm = String(r.name || '').trim().toLowerCase();
+      return (pin && pin === rKey) || (nm && nm === String(rKey).toLowerCase());
+    });
+    const riderPin = matchedRider ? String(matchedRider.pin || '').trim() : String(rKey).trim();
+
+    const maxOrderTs = rOrders.reduce((mx, o) => {
+      const ts = parseOrderTimestampMs(
+        o?.deliveredAt || o?.delivered_at || o?.undeliveredAt || o?.undelivered_at ||
+        o?.updatedAt || o?.updated_at || o?.claimedAt || o?.claimed_at || o?.createdAt || o?.created_at || o?.ts
+      );
+      return ts > mx ? ts : mx;
+    }, 0);
+
+    const matchingAuditPayouts = auditEntries.filter(entry => {
+      if (!entry || !entry.method) return false;
+      const ePin = String(entry.riderPin || '').trim();
+      const ts = Number(entry.timestamp) || 0;
+      const inRange = ts >= rangeStartMs && ts <= boundEndMs;
+      return ePin && ePin === riderPin && inRange && (entry.type === 'PAYOUT_CASH' || entry.type === 'PAYOUT_UPI_DIRECT' || entry.type === 'PAYOUT_CASHFREE_UPI');
+    });
+
+    if (matchingAuditPayouts.length > 0) {
+      const upiSum = matchingAuditPayouts
+        .filter(e => e.deductsCashDrawer === false || e.method === 'upi_direct' || e.method === 'upi' || e.method === 'cashfree_upi')
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      upiPayouts = Math.round((upiPayouts + Math.min(riderPayoutAmt, upiSum)) * 100) / 100;
+    } else if (matchedRider) {
+      const paidTs = parseOrderTimestampMs(matchedRider.payoutPaidAt ?? matchedRider.payout_paid_at);
+      const method = String(matchedRider.lastPayoutMethod || matchedRider.payoutMethodPref || matchedRider.payout_method_pref || 'cash').toLowerCase();
+      const isUpiMethod = method === 'upi_direct' || method === 'upi' || method === 'cashfree_upi';
+      if (isUpiMethod && paidTs >= rangeStartMs && paidTs <= boundEndMs && (!maxOrderTs || paidTs >= maxOrderTs)) {
+        const recordedAmt = Number(matchedRider.payoutAmountPaid ?? matchedRider.payout_amount_paid) || 0;
+        const settledViaUpi = recordedAmt > 0 ? Math.min(riderPayoutAmt, recordedAmt) : riderPayoutAmt;
+        upiPayouts = Math.round((upiPayouts + settledViaUpi) * 100) / 100;
+      }
+    }
+  });
+
+  const cashDrawerPayouts = Math.round(Math.max(0, totalPayouts - upiPayouts) * 100) / 100;
+  return {
+    ordersByRider,
+    totalPayouts,
+    upiPayouts,
+    cashDrawerPayouts
+  };
+}
 
 function buildDeterministicPayoutTransferId(pin, lastPaidAt, amount, upiVpa, retryNonce = 0) {
   const cleanPin = String(pin || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'rider';
@@ -924,27 +1037,11 @@ export function updateCounterCashDrawerSummary(orders, codRevenue, onlineRevenue
 
   // Group delivered and undelivered orders by rider to calculate period payouts accurately
   const payoutConfig = dataService.getPayoutConfig();
-  let periodPayoutTotal = 0;
-
   const registeredRiders = (typeof dataService !== 'undefined' && dataService.getRiders) ? (dataService.getRiders() || []) : [];
-  const ordersByRider = new Map();
-  payoutOrders.forEach(o => {
-    let rPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
-    const rName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
-    if (!rPin && rName) {
-      const matched = registeredRiders.find(r => r && r.name && String(r.name).trim().toLowerCase() === rName);
-      if (matched && matched.pin) rPin = String(matched.pin).trim();
-    }
-    const key = rPin || rName;
-    if (!key) return; // Skip unassigned orders
-    if (!ordersByRider.has(key)) ordersByRider.set(key, []);
-    ordersByRider.get(key).push(o);
-  });
-
-  ordersByRider.forEach((rOrders) => {
-    const payoutResult = dataService.calculateRiderPayout(rOrders, payoutConfig);
-    periodPayoutTotal = Math.round((periodPayoutTotal + (payoutResult.exactPayout || payoutResult.totalPayout || 0)) * 100) / 100;
-  });
+  const {
+    totalPayouts: periodPayoutTotal,
+    upiPayouts
+  } = computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig);
 
   const periodNetTotal = Math.round((periodInflowTotal - periodPayoutTotal) * 100) / 100;
 
@@ -968,7 +1065,9 @@ export function updateCounterCashDrawerSummary(orders, codRevenue, onlineRevenue
     drawerNetSubEl.className = periodNetTotal >= 0 ? 'math-val num-emerald' : 'math-val num-amber';
   }
   if (drawerNetHintEl) {
-    drawerNetHintEl.textContent = `(₹${periodCodTotal.toLocaleString('en-IN')} Cash + ₹${periodOnlineTotal.toLocaleString('en-IN')} Online) − ₹${periodPayoutTotal.toLocaleString('en-IN')} Payouts`;
+    drawerNetHintEl.textContent = upiPayouts > 0
+      ? `(₹${periodCodTotal.toLocaleString('en-IN')} Cash + ₹${periodOnlineTotal.toLocaleString('en-IN')} Online) − ₹${periodPayoutTotal.toLocaleString('en-IN')} Payouts (₹${upiPayouts.toLocaleString('en-IN')} via UPI)`
+      : `(₹${periodCodTotal.toLocaleString('en-IN')} Cash + ₹${periodOnlineTotal.toLocaleString('en-IN')} Online) − ₹${periodPayoutTotal.toLocaleString('en-IN')} Payouts`;
   }
 
   return {
@@ -2787,6 +2886,11 @@ function initActions() {
       const openRiderMod = document.getElementById('owner-rider-modal');
       if (openRiderMod && openRiderMod.style.display === 'flex') {
         document.getElementById('btn-close-rider-modal')?.click();
+        return;
+      }
+      const openUpiModal = document.getElementById('owner-direct-upi-modal');
+      if (openUpiModal && openUpiModal.style.display === 'flex') {
+        closeDirectUpiPayoutModal();
       }
     });
   }
@@ -2943,6 +3047,38 @@ function initActions() {
   }
   if (riderForm) {
     riderForm.addEventListener('submit', handleOwnerRiderSubmit);
+  }
+
+  // Direct Owner UPI QR / App Payout Modal Controls
+  const directUpiModal = document.getElementById('owner-direct-upi-modal');
+  const btnCloseUpiModal = document.getElementById('btn-close-upi-payout-modal');
+  const btnCancelUpiModal = document.getElementById('btn-cancel-upi-payout');
+  const btnCopyUpiVpa = document.getElementById('btn-copy-upi-vpa');
+  const btnCopyUpiAmount = document.getElementById('btn-copy-upi-amount');
+  const btnConfirmUpiPayout = document.getElementById('btn-confirm-upi-payout');
+
+  if (btnCloseUpiModal) btnCloseUpiModal.addEventListener('click', closeDirectUpiPayoutModal);
+  if (btnCancelUpiModal) btnCancelUpiModal.addEventListener('click', closeDirectUpiPayoutModal);
+  if (directUpiModal) {
+    directUpiModal.addEventListener('click', (e) => {
+      if (e.target === directUpiModal) closeDirectUpiPayoutModal();
+    });
+  }
+  if (btnCopyUpiVpa) {
+    btnCopyUpiVpa.addEventListener('click', () => {
+      if (!activeDirectUpiPayout?.upiVpa) return;
+      copyTextWithFeedback(btnCopyUpiVpa, activeDirectUpiPayout.upiVpa, 'UPI ID copied');
+    });
+  }
+  if (btnCopyUpiAmount) {
+    btnCopyUpiAmount.addEventListener('click', () => {
+      if (!activeDirectUpiPayout) return;
+      const amtClean = String(Math.round(Number(activeDirectUpiPayout.amount || 0) * 100) / 100);
+      copyTextWithFeedback(btnCopyUpiAmount, amtClean, 'Amount copied');
+    });
+  }
+  if (btnConfirmUpiPayout) {
+    btnConfirmUpiPayout.addEventListener('click', handleConfirmDirectUpiPayout);
   }
 
   // Track known orders on startup so existing orders don't re-trigger alerts
@@ -3184,6 +3320,213 @@ function closeOwnerRiderModal() {
   const modal = document.getElementById('owner-rider-modal');
   if (modal) modal.style.display = 'none';
   ownerBackNav.removeStep('owner-modal-rider');
+}
+
+async function copyTextWithFeedback(btn, text, toastLabel) {
+  const rawText = String(text || '');
+  if (!rawText) return;
+  let copied = false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(rawText);
+      copied = true;
+    }
+  } catch {}
+  if (!copied && typeof document !== 'undefined') {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = rawText;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {}
+  }
+  if (copied) {
+    showToast(`✓ ${toastLabel || 'Copied'}: ${rawText}`, 'success');
+    if (btn) {
+      const origHtml = btn.getAttribute('data-orig-html') || btn.innerHTML;
+      btn.setAttribute('data-orig-html', origHtml);
+      btn.innerHTML = '<i class="fa-solid fa-check"></i> Copied!';
+      setTimeout(() => {
+        if (btn && btn.getAttribute('data-orig-html')) {
+          btn.innerHTML = btn.getAttribute('data-orig-html');
+        }
+      }, 1500);
+    }
+  } else {
+    showToast(`Copy manually: ${rawText}`, 'info');
+  }
+}
+
+async function openDirectUpiPayoutModal({ pin, name, phone, amount, upiVpa, prevPaidAtMs = 0 }) {
+  const modal = document.getElementById('owner-direct-upi-modal');
+  if (!modal) return;
+  const numericAmount = Math.round((Number(amount) || 0) * 100) / 100;
+  const cleanVpa = String(upiVpa || '').trim();
+  const upiUri = buildDirectUpiPaymentUri({
+    upiVpa: cleanVpa,
+    riderName: name,
+    amount: numericAmount,
+    note: `Savera Payout ${name}`
+  });
+  if (!upiUri) {
+    showToast('⚠️ Valid rider UPI ID and positive amount required.', 'warning');
+    return;
+  }
+
+  let qrDataUrl = '';
+  try {
+    if (typeof QRCode !== 'undefined' && typeof QRCode.toDataURL === 'function') {
+      qrDataUrl = await QRCode.toDataURL(upiUri, { width: 260, margin: 2, errorCorrectionLevel: 'M' });
+    }
+  } catch (qrErr) {
+    console.warn('[OwnerPayout] Local QR generation warning:', qrErr);
+  }
+  if (!qrDataUrl) {
+    showToast('⚠️ Could not generate QR image locally. Use Open UPI App or Copy UPI ID.', 'warning');
+  }
+
+  const riderSubEl = document.getElementById('owner-upi-rider-name');
+  const amtEl = document.getElementById('owner-upi-amount-display');
+  const vpaEl = document.getElementById('owner-upi-vpa-display');
+  const qrImg = document.getElementById('owner-upi-qr-img');
+  const appLink = document.getElementById('btn-open-upi-app');
+  const utrInput = document.getElementById('owner-upi-utr-input');
+  const confirmBtn = document.getElementById('btn-confirm-upi-payout');
+
+  if (riderSubEl) riderSubEl.textContent = `${name}${phone ? ` (${phone})` : ''} • Scan or Open UPI App`;
+  if (amtEl) amtEl.textContent = `₹${formatInr(numericAmount)}`;
+  if (vpaEl) vpaEl.textContent = cleanVpa;
+  if (qrImg) {
+    qrImg.src = qrDataUrl || '';
+    qrImg.style.display = qrDataUrl ? 'block' : 'none';
+  }
+  if (appLink) appLink.setAttribute('href', upiUri);
+  if (utrInput) utrInput.value = '';
+  if (confirmBtn) {
+    confirmBtn.disabled = false;
+    confirmBtn.innerHTML = '<i class="fa-solid fa-circle-check"></i> Confirm UPI Paid';
+  }
+
+  activeDirectUpiPayout = {
+    pin: String(pin || '').trim(),
+    name: String(name || 'Delivery Partner').trim(),
+    phone: String(phone || '').trim(),
+    amount: numericAmount,
+    upiVpa: cleanVpa,
+    upiUri,
+    prevPaidAtMs: Number(prevPaidAtMs) || 0
+  };
+
+  modal.style.display = 'flex';
+  ownerBackNav.pushStep('owner-modal-upi-payout', () => closeDirectUpiPayoutModal());
+}
+
+function closeDirectUpiPayoutModal() {
+  const modal = document.getElementById('owner-direct-upi-modal');
+  if (modal) modal.style.display = 'none';
+  activeDirectUpiPayout = null;
+  ownerBackNav.removeStep('owner-modal-upi-payout');
+}
+
+async function handleConfirmDirectUpiPayout() {
+  const payoutCtx = activeDirectUpiPayout;
+  if (!payoutCtx || !payoutCtx.pin) return;
+  const { pin, name, amount, upiVpa, prevPaidAtMs } = payoutCtx;
+  if (activeInFlightPayoutPins && activeInFlightPayoutPins.has(pin)) return;
+
+  const confirmBtn = document.getElementById('btn-confirm-upi-payout');
+  const utrInput = document.getElementById('owner-upi-utr-input');
+  const utrVal = (utrInput?.value || '').trim();
+
+  const currentRider = (dataService.getRiders() || []).find(r => String(r?.pin || '').trim() === pin);
+  const currentPaidMs = Number(currentRider?.payoutPaidAt ?? currentRider?.payout_paid_at ?? 0) || 0;
+  if (prevPaidAtMs >= 0 && currentPaidMs > prevPaidAtMs) {
+    closeDirectUpiPayoutModal();
+    showToast(`ℹ️ ${name} payout was already updated in another session. Refreshing...`, 'info');
+    renderDashboard();
+    return;
+  }
+
+  const prevSnapshot = currentRider ? {
+    payoutPaidAt: currentRider.payoutPaidAt ?? null,
+    payoutAmountPaid: currentRider.payoutAmountPaid ?? 0,
+    payoutMethodPref: currentRider.payoutMethodPref ?? 'cash',
+    lastPayoutMethod: currentRider.lastPayoutMethod ?? currentRider.payoutMethodPref ?? 'cash',
+    lastPayoutRef: currentRider.lastPayoutRef ?? null
+  } : null;
+
+  if (activeInFlightPayoutPins) activeInFlightPayoutPins.add(pin);
+  if (confirmBtn) {
+    confirmBtn.disabled = true;
+    confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Recording UPI...';
+  }
+
+  try {
+    const payRes = dataService.markRiderPayoutPaid(pin, amount, {
+      method: 'upi_direct',
+      utr: utrVal,
+      upiVpa
+    });
+    if (!payRes || !payRes.success) {
+      throw new Error('Could not locate rider record for settlement.');
+    }
+    if (payRes.serverPromise && typeof payRes.serverPromise.then === 'function') {
+      await payRes.serverPromise;
+    }
+
+    closeDirectUpiPayoutModal();
+    const utrNote = payRes.utr ? ` (Ref: ${payRes.utr})` : '';
+    playNotificationSound('payout_received');
+    triggerDeviceVibration([120, 60, 180]);
+    flashTabTitle('⚡ UPI PAYOUT PAID');
+    showToast(`✅ Paid ₹${amount.toLocaleString('en-IN')} to ${name} via Direct UPI (${upiVpa})${utrNote}!`, 'success');
+    sendSystemNotification({
+      title: '✅ Direct UPI Payout Recorded',
+      body: `₹${amount.toLocaleString('en-IN')} paid to ${name} via UPI (${upiVpa})${utrNote}.`,
+      tag: `owner-payout-${pin}`,
+      data: { url: '/owner.html' }
+    });
+    renderDashboard();
+  } catch (err) {
+    if (prevSnapshot) {
+      const curRiders = dataService.getRiders() || [];
+      const rIdx = curRiders.findIndex(r => String(r?.pin || '').trim() === pin);
+      if (rIdx >= 0) {
+        Object.assign(curRiders[rIdx], prevSnapshot);
+        dataService.saveRiders(curRiders);
+      }
+      try {
+        if (typeof localStorage !== 'undefined') {
+          if (prevSnapshot.payoutPaidAt) {
+            localStorage.setItem(`quickbite_rider_payout_paid_${pin}`, JSON.stringify({
+              paidAt: prevSnapshot.payoutPaidAt,
+              amount: prevSnapshot.payoutAmountPaid,
+              method: prevSnapshot.lastPayoutMethod,
+              utr: prevSnapshot.lastPayoutRef
+            }));
+          } else {
+            localStorage.removeItem(`quickbite_rider_payout_paid_${pin}`);
+          }
+        }
+      } catch {}
+    }
+    showToast(`⚠️ Failed to save UPI payout for ${name}: ${err?.message || 'Network error'}`, 'error');
+    if (typeof dataService.syncRidersFromSupabase === 'function') {
+      await dataService.syncRidersFromSupabase(true).catch(() => {});
+    }
+    renderDashboard();
+  } finally {
+    if (activeInFlightPayoutPins) activeInFlightPayoutPins.delete(pin);
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+      confirmBtn.innerHTML = '<i class="fa-solid fa-circle-check"></i> Confirm UPI Paid';
+    }
+  }
 }
 
 async function deleteOwnerRider(pin) {
@@ -3508,6 +3851,17 @@ function initNavigation() {
   if (minPayoutInput) {
     minPayoutInput.addEventListener('input', () => syncMinPayoutPresetButtons(minPayoutInput.value));
     minPayoutInput.addEventListener('change', () => syncMinPayoutPresetButtons(minPayoutInput.value));
+  }
+
+  const upiModeSelect = document.getElementById('cfg-upi-payout-mode');
+  const minThresholdWrap = document.getElementById('wrap-cashfree-min-threshold');
+  const syncUpiModeWrapState = (modeVal) => {
+    if (minThresholdWrap) {
+      minThresholdWrap.style.opacity = modeVal === 'cashfree_api' ? '1' : '0.68';
+    }
+  };
+  if (upiModeSelect) {
+    upiModeSelect.addEventListener('change', () => syncUpiModeWrapState(upiModeSelect.value));
   }
 
   // Live Trip Distance Simulator Stepper
@@ -4069,6 +4423,16 @@ function syncPayoutConfigUI(force = false) {
       uWrap.style.display = (uModeEl && uModeEl.value === 'custom') ? 'inline-flex' : 'none';
     }
 
+    const upiModeEl = document.getElementById('cfg-upi-payout-mode');
+    const resolvedUpiMode = cfg.upiPayoutMode === 'cashfree_api' ? 'cashfree_api' : 'direct_upi';
+    if (upiModeEl && (force || upiModeEl !== activeEl)) {
+      upiModeEl.value = resolvedUpiMode;
+    }
+    const minThreshWrap = document.getElementById('wrap-cashfree-min-threshold');
+    if (minThreshWrap) {
+      minThreshWrap.style.opacity = resolvedUpiMode === 'cashfree_api' ? '1' : '0.68';
+    }
+
     const minPayoutVal = (cfg.minCashfreeUpiPayout !== undefined && cfg.minCashfreeUpiPayout !== null && Number.isFinite(Number(cfg.minCashfreeUpiPayout)))
       ? Math.max(0, Math.round(Number(cfg.minCashfreeUpiPayout)))
       : (DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout ?? 500);
@@ -4163,6 +4527,10 @@ function readCurrentPayoutConfigFromUI() {
   const uAmtEl = document.getElementById('payout-undelivered-amount');
   const undeliveredMode = uModeEl ? uModeEl.value : (currentCfg.undeliveredCompensation?.mode || 'zero');
   const undeliveredAmount = uAmtEl ? (parseFloat(uAmtEl.value) || 20) : (currentCfg.undeliveredCompensation?.customAmount || 20);
+  const upiModeEl = document.getElementById('cfg-upi-payout-mode');
+  const upiPayoutMode = upiModeEl
+    ? (upiModeEl.value === 'cashfree_api' ? 'cashfree_api' : 'direct_upi')
+    : (currentCfg.upiPayoutMode === 'cashfree_api' ? 'cashfree_api' : 'direct_upi');
   const minPayoutDefault = (currentCfg.minCashfreeUpiPayout !== undefined && currentCfg.minCashfreeUpiPayout !== null)
     ? currentCfg.minCashfreeUpiPayout
     : (DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout ?? 500);
@@ -4189,7 +4557,8 @@ function readCurrentPayoutConfigFromUI() {
       mode: ['zero', 'half', 'base', 'full', 'custom'].includes(undeliveredMode) ? undeliveredMode : 'zero',
       customAmount: Math.max(0, undeliveredAmount)
     },
-    minCashfreeUpiPayout
+    minCashfreeUpiPayout,
+    upiPayoutMode
   };
 }
 
@@ -4433,7 +4802,9 @@ export function renderKmPayoutsView(orders) {
         isPaid,
         isPaidToday: isPaid,
         paidTime,
-        paidAmount
+        paidAmount,
+        paidMethod: String(r.lastPayoutMethod || r.payoutMethodPref || r.payout_method_pref || 'cash').toLowerCase(),
+        paidRef: r.lastPayoutRef || null
       };
     });
 
@@ -4442,10 +4813,13 @@ export function renderKmPayoutsView(orders) {
         ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
         : 'Unpaid';
       const isLoadingHist = Boolean(ownerHistoryLoadPromise);
+      const isPaidViaUpi = st.paidMethod === 'upi_direct' || st.paidMethod === 'cashfree_upi' || st.paidMethod === 'upi';
+      const paidMethodTag = isPaidViaUpi ? 'via UPI' : 'via Cash';
+      const paidRefSuffix = st.paidRef ? ` • ${escapeHtml(st.paidRef)}` : '';
       return (st.isPaid && st.hasUnpaidBalance)
-        ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} paid, ₹${formatInr(st.currentPayable)} due)</span>`
+        ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} ${paidMethodTag}, ₹${formatInr(st.currentPayable)} due)</span>`
         : (st.isPaid && (st.paidAmount > 0 || st.paidTime)
-          ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)}${st.paidTime ? ` (${st.paidTime})` : ''}</span>`
+          ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)} ${paidMethodTag}${st.paidTime ? ` (${st.paidTime})` : ''}${paidRefSuffix}</span>`
           : (st.needsHistSync && st.calculatedPayout === 0 && !st.hasUnpaidBalance
             ? `<span class="badge-payout-pending" style="background:#e0f2fe; color:#0369a1;"><i class="fa-solid fa-rotate ${isLoadingHist ? 'fa-spin' : ''}"></i> ${isLoadingHist ? 'Syncing prior shifts...' : 'Prior shifts unsynced'}</span>`
             : (st.calculatedPayout === 0 && !st.hasUnpaidBalance
@@ -4453,9 +4827,9 @@ export function renderKmPayoutsView(orders) {
               : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`)));
     };
 
+    const activeUpiPayoutMode = payoutConfig?.upiPayoutMode === 'cashfree_api' ? 'cashfree_api' : 'direct_upi';
     const minCashfreeUpi = (() => {
-      const cfg = (typeof dataService.getPayoutConfig === 'function') ? dataService.getPayoutConfig() : DEFAULT_PAYOUT_CONFIG;
-      const rawMin = cfg?.minCashfreeUpiPayout;
+      const rawMin = payoutConfig?.minCashfreeUpiPayout;
       return (rawMin !== undefined && rawMin !== null && Number.isFinite(Number(rawMin)))
         ? Math.max(0, Math.round(Number(rawMin)))
         : (DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout ?? 500);
@@ -4463,13 +4837,22 @@ export function renderKmPayoutsView(orders) {
 
     const buildCashfreeUpiPayoutBtn = (st, extraClass = '') => {
       const clsSuffix = extraClass ? ` ${extraClass}` : '';
-      const isBelowMin = minCashfreeUpi > 0 && st.currentPayable < minCashfreeUpi;
-      if (isBelowMin) {
-        const remaining = Math.max(0, Math.round((minCashfreeUpi - st.currentPayable) * 100) / 100);
-        return `<button type="button" class="btn-payout-upi is-below-min${clsSuffix}" data-below-min="true" data-min-required="${minCashfreeUpi}" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Minimum ₹${formatInr(minCashfreeUpi)} required for Cashfree UPI Payout (₹${formatInr(remaining)} more due). Settle anytime in Cash."><i class="fa-solid fa-lock"></i> Min ₹${formatInr(minCashfreeUpi)}</button>`;
+      if (activeUpiPayoutMode === 'cashfree_api') {
+        const isBelowMin = minCashfreeUpi > 0 && st.currentPayable < minCashfreeUpi;
+        if (isBelowMin) {
+          const remaining = Math.max(0, Math.round((minCashfreeUpi - st.currentPayable) * 100) / 100);
+          return `<button type="button" class="btn-payout-upi is-below-min${clsSuffix}" data-upi-mode="cashfree_api" data-below-min="true" data-min-required="${minCashfreeUpi}" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Minimum ₹${formatInr(minCashfreeUpi)} required for Cashfree UPI Payout (₹${formatInr(remaining)} more due). Settle anytime in Cash."><i class="fa-solid fa-lock"></i> Min ₹${formatInr(minCashfreeUpi)}</button>`;
+        }
+        const cfAmtLabel = extraClass ? `UPI ₹${formatInr(st.currentPayable)}` : `UPI (₹${formatInr(st.currentPayable)})`;
+        return `<button type="button" class="btn-payout-upi${clsSuffix}" data-upi-mode="cashfree_api" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Instant Transfer via Cashfree Payouts"><i class="fa-solid fa-bolt"></i> ${cfAmtLabel}</button>`;
+      }
+
+      // Direct Owner UPI QR / App Pay (₹0 Fee, Zero Minimum)
+      if (!st.upiVpa) {
+        return `<button type="button" class="btn-payout-upi is-missing-upi${clsSuffix}" data-upi-mode="direct_upi" data-missing-upi="true" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Add rider UPI ID to pay ₹${formatInr(st.currentPayable)} via Direct UPI QR (₹0 Fee)"><i class="fa-solid fa-plus"></i> Add UPI</button>`;
       }
       const amtLabel = extraClass ? `UPI ₹${formatInr(st.currentPayable)}` : `UPI (₹${formatInr(st.currentPayable)})`;
-      return `<button type="button" class="btn-payout-upi${clsSuffix}" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Instant Transfer via Cashfree Payouts"><i class="fa-solid fa-bolt"></i> ${amtLabel}</button>`;
+      return `<button type="button" class="btn-payout-upi is-direct-upi${clsSuffix}" data-upi-mode="direct_upi" data-upi-vpa="${escapeHtml(st.upiVpa)}" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Pay ₹${formatInr(st.currentPayable)} via Direct UPI QR / App (₹0 Fee)"><i class="fa-solid fa-qrcode"></i> ${amtLabel}</button>`;
     };
 
     const buildZeroBalanceActionBtn = (st, extraClass = '') => {
@@ -4640,22 +5023,26 @@ export function renderKmPayoutsView(orders) {
       };
     });
 
-    // Wire Mark Paid button listeners
+    // Wire Mark Paid in Cash button listeners
     document.querySelectorAll('.btn-mark-payout-paid').forEach(btn => {
       btn.onclick = (e) => {
         e.stopPropagation();
         const pin = btn.getAttribute('data-pin');
         const amount = btn.getAttribute('data-amount');
-        if (!pin) return;
+        if (!pin || (activeInFlightPayoutPins && activeInFlightPayoutPins.has(pin))) return;
         const prevPayRider = (dataService.getRiders() || []).find(r => String(r?.pin || '').trim() === String(pin).trim());
         const prevPayoutSnapshot = prevPayRider ? {
           payoutPaidAt: prevPayRider.payoutPaidAt ?? null,
-          payoutAmountPaid: prevPayRider.payoutAmountPaid ?? 0
+          payoutAmountPaid: prevPayRider.payoutAmountPaid ?? 0,
+          payoutMethodPref: prevPayRider.payoutMethodPref ?? 'cash',
+          lastPayoutMethod: prevPayRider.lastPayoutMethod ?? prevPayRider.payoutMethodPref ?? 'cash',
+          lastPayoutRef: prevPayRider.lastPayoutRef ?? null
         } : null;
-        const res = dataService.markRiderPayoutPaid(pin, amount);
+        if (activeInFlightPayoutPins) activeInFlightPayoutPins.add(pin);
+        const res = dataService.markRiderPayoutPaid(pin, amount, { method: 'cash' });
         if (res && res.success) {
           const riderName = res.rider?.name || 'Rider';
-          showToast(`✅ Payout of ₹${Number(amount || 0).toLocaleString('en-IN')} marked as paid to ${riderName}!`, 'success');
+          showToast(`💵 Cash payout of ₹${Number(amount || 0).toLocaleString('en-IN')} marked as paid to ${riderName}!`, 'success');
           renderDashboard();
           if (res.serverPromise && typeof res.serverPromise.catch === 'function') {
             res.serverPromise.catch(async (err) => {
@@ -4672,13 +5059,19 @@ export function renderKmPayoutsView(orders) {
                 await dataService.syncRidersFromSupabase(true).catch(() => {});
               }
               renderDashboard();
+            }).finally(() => {
+              if (activeInFlightPayoutPins) activeInFlightPayoutPins.delete(pin);
             });
+          } else if (activeInFlightPayoutPins) {
+            activeInFlightPayoutPins.delete(pin);
           }
+        } else if (activeInFlightPayoutPins) {
+          activeInFlightPayoutPins.delete(pin);
         }
       };
     });
 
-    // Wire Cashfree Instant UPI Payout button listeners
+    // Wire UPI Payout button listeners (Direct UPI QR/App or optional Cashfree Payouts V2)
     document.querySelectorAll('.btn-payout-upi').forEach(btn => {
       btn.onclick = async (e) => {
         e.stopPropagation();
@@ -4686,9 +5079,10 @@ export function renderKmPayoutsView(orders) {
         const amount = Number(btn.getAttribute('data-amount')) || 0;
         const name = btn.getAttribute('data-name') || 'Delivery Partner';
         const phone = btn.getAttribute('data-phone') || '';
+        const upiMode = btn.getAttribute('data-upi-mode') || activeUpiPayoutMode || 'direct_upi';
         if (!pin || amount <= 0 || (activeInFlightPayoutPins && activeInFlightPayoutPins.has(pin))) return;
 
-        if (btn.getAttribute('data-below-min') === 'true') {
+        if (upiMode === 'cashfree_api' && btn.getAttribute('data-below-min') === 'true') {
           const minReq = Number(btn.getAttribute('data-min-required')) || minCashfreeUpi || 500;
           const remaining = Math.max(0, Math.round((minReq - amount) * 100) / 100);
           showToast(
@@ -4699,16 +5093,23 @@ export function renderKmPayoutsView(orders) {
         }
 
         const rd = (typeof dataService !== 'undefined' && dataService.getRiderByPin) ? dataService.getRiderByPin(pin) : null;
-        let targetUpi = (rd && (rd.upiVpa || rd.upi_vpa)) ? String(rd.upiVpa || rd.upi_vpa).trim() : '';
+        let targetUpi = (rd && (rd.upiVpa || rd.upi_vpa))
+          ? String(rd.upiVpa || rd.upi_vpa).trim()
+          : String(btn.getAttribute('data-upi-vpa') || '').trim();
 
         if (!targetUpi) {
           const cleanDigits = String(phone || '').replace(/\D/g, '').slice(-10);
           const promptDefault = cleanDigits.length === 10 ? `${cleanDigits}@ybl` : '';
-          const entered = prompt(`⚡ Rider ${name} does not have a UPI ID saved.\n\nEnter their PhonePe, Google Pay, or Paytm UPI ID (or tap Cancel to pay in Cash):`, promptDefault);
+          const entered = prompt(`📱 Rider ${name} does not have a UPI ID saved.\n\nEnter their PhonePe, Google Pay, or Paytm UPI ID (or tap Cancel to pay in Cash):`, promptDefault);
           if (!entered || !entered.trim()) {
             return;
           }
-          targetUpi = entered.trim();
+          const cleanEntered = entered.trim();
+          if (!/^[^\s@]{2,}@[^\s@]{2,}$/.test(cleanEntered)) {
+            showToast('⚠️ Invalid UPI ID format (expected e.g. 9876543210@ybl).', 'warning');
+            return;
+          }
+          targetUpi = cleanEntered;
           if (rd) {
             rd.upiVpa = targetUpi;
             rd.upi_vpa = targetUpi;
@@ -4719,6 +5120,22 @@ export function renderKmPayoutsView(orders) {
           }
         }
 
+        const prevPaidAtMs = Number(rd?.payoutPaidAt ?? rd?.payout_paid_at ?? 0) || 0;
+
+        // Default Mode: Direct Owner UPI QR & App Intent (₹0 Fee, Zero Minimum)
+        if (upiMode !== 'cashfree_api') {
+          await openDirectUpiPayoutModal({
+            pin,
+            name,
+            phone,
+            amount,
+            upiVpa: targetUpi,
+            prevPaidAtMs
+          });
+          return;
+        }
+
+        // Optional Cashfree Payouts V2 API Mode (requires Business PAN & Cashfree Payout secrets)
         const confirmed = confirm(`⚡ Initiate Cashfree Instant UPI Payout of ₹${amount.toLocaleString('en-IN')} to ${name}?\n\nTarget UPI VPA: ${targetUpi}`);
         if (!confirmed) return;
 
@@ -4726,7 +5143,6 @@ export function renderKmPayoutsView(orders) {
         btn.disabled = true;
         btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Sending...`;
 
-        const prevPaidAtMs = Number(rd?.payoutPaidAt ?? rd?.payout_paid_at ?? 0) || 0;
         const resolvedUpiForBatch = targetUpi || (function() {
           const rdObj = (typeof dataService !== 'undefined' && dataService.getRiderByPin) ? dataService.getRiderByPin(pin) : null;
           if (rdObj && rdObj.upiVpa && String(rdObj.upiVpa).trim()) return String(rdObj.upiVpa).trim();
@@ -4762,7 +5178,11 @@ export function renderKmPayoutsView(orders) {
           const res = await resp.json().catch(() => null);
           if (resp.ok && res && res.success && (res.status === 'SUCCESS' || res.status === 'RECEIVED' || res.status === 'PENDING' || !res.status)) {
             pendingCashfreeTransferRetryNonce.delete(batchKey);
-            const payRes = dataService.markRiderPayoutPaid(pin, amount);
+            const payRes = dataService.markRiderPayoutPaid(pin, amount, {
+              method: 'cashfree_upi',
+              utr: res.utr || '',
+              upiVpa: resolvedUpiForBatch
+            });
             if (payRes && payRes.serverPromise && typeof payRes.serverPromise.catch === 'function') {
               await payRes.serverPromise.catch(err => {
                 console.warn('[Owner] Failed to persist UPI payout timestamp to server:', err?.message || err);
@@ -5675,30 +6095,15 @@ function renderReportsView() {
 
     // 3. Rider Payouts Calculation for this period (delivered + undelivered)
     const payoutConfig = dataService.getPayoutConfig();
-    let totalRiderPayouts = 0;
     const registeredRiders = (typeof dataService !== 'undefined' && dataService.getRiders) ? (dataService.getRiders() || []) : [];
-    const ordersByRider = new Map();
-
     const payoutOrders = (orders || []).filter(o => o && (String(o.status || '').toLowerCase() === 'delivered' || String(o.status || '').toLowerCase() === 'undelivered'));
-    payoutOrders.forEach(o => {
-      let rPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
-      const rName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
-      if (!rPin && rName) {
-        const matched = registeredRiders.find(r => r && r.name && String(r.name).trim().toLowerCase() === rName);
-        if (matched && matched.pin) rPin = String(matched.pin).trim();
-      }
-      const key = rPin || rName;
-      if (!key) return; // Skip unassigned orders
-      if (!ordersByRider.has(key)) ordersByRider.set(key, []);
-      ordersByRider.get(key).push(o);
-    });
+    const {
+      totalPayouts: totalRiderPayouts,
+      upiPayouts,
+      cashDrawerPayouts
+    } = computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig, bounds);
 
-    ordersByRider.forEach((rOrders) => {
-      const payoutResult = dataService.calculateRiderPayout(rOrders, payoutConfig);
-      totalRiderPayouts = Math.round((totalRiderPayouts + (payoutResult.exactPayout || payoutResult.totalPayout || 0)) * 100) / 100;
-    });
-
-    const netDrawerCash = Math.round((codRevenue - totalRiderPayouts) * 100) / 100;
+    const netDrawerCash = Math.round((codRevenue - cashDrawerPayouts) * 100) / 100;
     const netRetention = Math.round((totalRevenue - totalRiderPayouts) * 100) / 100;
 
     // 4. Update KPI Metric Cards
@@ -5744,7 +6149,9 @@ function renderReportsView() {
       }
     }
     if (elDrawerMath) {
-      elDrawerMath.textContent = `₹${formatInr(codRevenue)} Cash In − ₹${formatInr(totalRiderPayouts)} Payout`;
+      elDrawerMath.textContent = upiPayouts > 0
+        ? `₹${formatInr(codRevenue)} Cash In − ₹${formatInr(cashDrawerPayouts)} Cash Payout (₹${formatInr(upiPayouts)} via UPI)`
+        : `₹${formatInr(codRevenue)} Cash In − ₹${formatInr(cashDrawerPayouts)} Payout`;
     }
 
     if (elNetRetention) elNetRetention.textContent = `₹${formatInr(netRetention)}`;
@@ -6097,29 +6504,15 @@ function printCalendarReport() {
   });
 
   const payoutConfig = dataService.getPayoutConfig();
-  let totalPayouts = 0;
   const registeredRiders = (typeof dataService !== 'undefined' && dataService.getRiders) ? (dataService.getRiders() || []) : [];
-  const ordersByRider = new Map();
+  const {
+    ordersByRider,
+    totalPayouts,
+    upiPayouts,
+    cashDrawerPayouts
+  } = computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig, bounds);
 
-  payoutOrders.forEach(o => {
-    let rPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
-    const rName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
-    if (!rPin && rName) {
-      const matched = registeredRiders.find(r => r && r.name && String(r.name).trim().toLowerCase() === rName);
-      if (matched && matched.pin) rPin = String(matched.pin).trim();
-    }
-    const key = rPin || rName;
-    if (!key) return; // Skip unassigned orders
-    if (!ordersByRider.has(key)) ordersByRider.set(key, []);
-    ordersByRider.get(key).push(o);
-  });
-
-  ordersByRider.forEach(rOrders => {
-    const res = dataService.calculateRiderPayout(rOrders, payoutConfig);
-    totalPayouts += (res.exactPayout || res.totalPayout || 0);
-  });
-
-  const netDrawer = Math.round(codRev - totalPayouts);
+  const netDrawer = Math.round(codRev - cashDrawerPayouts);
   const netRetention = Math.round(totalRev - totalPayouts);
 
   printContainer.innerHTML = `
@@ -6161,7 +6554,7 @@ function printCalendarReport() {
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
           <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">NET CASH IN DRAWER</span>
           <span style="font-size: 1.4rem; font-weight: bold;">₹${netDrawer.toLocaleString('en-IN')}</span>
-          <div style="font-size: 0.72rem; color: #666;">Food Cash − Rider Pay</div>
+          <div style="font-size: 0.72rem; color: #666;">${upiPayouts > 0 ? `Food Cash − Cash Payout (₹${Math.round(upiPayouts).toLocaleString('en-IN')} via UPI)` : 'Food Cash − Rider Pay'}</div>
         </div>
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
           <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">NET SALES RETENTION</span>

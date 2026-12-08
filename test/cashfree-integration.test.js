@@ -33,6 +33,7 @@ import cashfreeWebhookHandler from '../api/cashfree-webhook.js';
 import { onRequest as cfWebhookOnRequest } from '../functions/api/cashfree-webhook.js';
 import orderActionHandler from '../api/order-action.js';
 import adminStoreHandler from '../api/admin-store.js';
+import { onRequest as cfAdminStoreOnRequest } from '../functions/api/admin-store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -660,6 +661,70 @@ describe('CASHFREE PAYMENTS & DOORSTEP DYNAMIC UPI QR TEST SUITE', () => {
         env: { CASHFREE_APP_ID: 'pg_app', CASHFREE_SECRET_KEY: secret, CASHFREE_WEBHOOK_SECRET: secret }
       });
       assert.strictEqual(cfWebhookRes.status, 200);
+    });
+
+    test('Audit 5: Cashfree Payouts V2 stays inactive when only PG keys exist, and Dual-API record_rider_payout persists payoutMethod', async () => {
+      const pgOnlyProdEnv = {
+        CASHFREE_APP_ID: 'pg_app_only',
+        CASHFREE_SECRET_KEY: 'pg_secret_only',
+        CASHFREE_ENV: 'PROD'
+      };
+      const nodeCfg = getCashfreeConfig(pgOnlyProdEnv);
+      const cfCfg = getCfFuncConfig(pgOnlyProdEnv);
+      assert.strictEqual(nodeCfg.isConfigured, true, 'PG should remain configured');
+      assert.strictEqual(cfCfg.isConfigured, true, 'CF PG should remain configured');
+      assert.strictEqual(nodeCfg.isPayoutConfigured, false, 'Cashfree Payouts V2 must NOT auto-enable from PG keys');
+      assert.strictEqual(cfCfg.isPayoutConfigured, false, 'CF Cashfree Payouts V2 must NOT auto-enable from PG keys');
+
+      const resBlocked = await initiateRiderPayout({
+        transferId: 'payout_2233_blocked',
+        amount: 200,
+        riderPin: '2233',
+        upiVpa: 'zabi@ybl',
+        env: pgOnlyProdEnv
+      });
+      assert.strictEqual(resBlocked.success, false);
+      assert.ok(resBlocked.error.includes('not configured in production'));
+
+      const disabledCfg = getCfFuncConfig({
+        ...pgOnlyProdEnv,
+        CASHFREE_PAYOUT_APP_ID: 'payout_id',
+        CASHFREE_PAYOUT_SECRET_KEY: 'payout_sec',
+        CASHFREE_PAYOUT_ENABLED: 'false'
+      });
+      assert.strictEqual(disabledCfg.isPayoutConfigured, false, 'CASHFREE_PAYOUT_ENABLED=false must keep Payouts V2 inactive');
+
+      // Dual-API admin-store record_rider_payout forwards payoutMethod: 'upi_direct'
+      const prevSessionSecret = process.env.SESSION_SECRET;
+      const testSecret = 'test_payout_audit5_session_secret_32!';
+      process.env.SESSION_SECRET = testSecret;
+      try {
+        const ownerToken = createAdminToken(3600000, 'owner');
+        const cfOwnerToken = createCfAdminToken(3600000, 'owner', { SESSION_SECRET: testSecret });
+
+        const { req, res } = createMockReqRes({
+          headers: { authorization: `Bearer ${ownerToken}` },
+          body: { action: 'record_rider_payout', riderPin: '2233', paidAt: Date.now(), amount: 140, payoutMethod: 'upi_direct' }
+        });
+        await adminStoreHandler(req, res);
+        assert.strictEqual(res.statusCode, 200);
+        assert.strictEqual(res.data.payoutMethod, 'upi_direct');
+
+        const cfRes = await cfAdminStoreOnRequest({
+          request: new Request('https://saveraparadise.com/api/admin-store', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfOwnerToken}` },
+            body: JSON.stringify({ action: 'record_rider_payout', riderPin: '2233', paidAt: Date.now(), amount: 140, payoutMethod: 'upi_direct' })
+          }),
+          env: { SESSION_SECRET: testSecret }
+        });
+        assert.strictEqual(cfRes.status, 200);
+        const cfData = await cfRes.json();
+        assert.strictEqual(cfData.payoutMethod, 'upi_direct');
+      } finally {
+        if (prevSessionSecret === undefined) delete process.env.SESSION_SECRET;
+        else process.env.SESSION_SECRET = prevSessionSecret;
+      }
     });
   });
 

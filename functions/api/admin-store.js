@@ -1171,7 +1171,11 @@ export async function onRequest(context) {
       if (action === 'record_rider_payout') {
         const pin = String(body.riderPin || body.pin || '').trim();
         if (!pin) return jsonResponse({ error: 'Rider PIN is required' }, 400, Object.fromEntries(corsHeaders.entries()));
-        return jsonResponse({ success: true, pin, paidAt: Number(body.paidAt) || Date.now(), amount: body.amount || 0 }, 200, Object.fromEntries(corsHeaders.entries()));
+        const rawMethod = String(body.payoutMethod || body.payout_method || '').trim().toLowerCase();
+        const normalizedMethod = (rawMethod === 'upi' || rawMethod === 'upi_direct')
+          ? 'upi_direct'
+          : (rawMethod === 'cashfree_upi' || rawMethod === 'cashfree' ? 'cashfree_upi' : 'cash');
+        return jsonResponse({ success: true, pin, paidAt: Number(body.paidAt) || Date.now(), amount: body.amount || 0, payoutMethod: normalizedMethod }, 200, Object.fromEntries(corsHeaders.entries()));
       }
       if (action === 'reset_defaults' || action === 'reset_business_data') {
         return jsonResponse({ success: true, message: 'Store reset successfully' }, 200, Object.fromEntries(corsHeaders.entries()));
@@ -2725,11 +2729,17 @@ export async function onRequest(context) {
         const paidAt = Number(body.paidAt) || Date.now();
         const updateFields = { payout_paid_at: paidAt };
         if (body.amount !== undefined) updateFields.payout_amount_paid = Number(body.amount) || 0;
+        const rawMethod = String(body.payoutMethod || body.payout_method || '').trim().toLowerCase();
+        if (rawMethod) {
+          updateFields.payout_method_pref = (rawMethod === 'upi' || rawMethod === 'upi_direct')
+            ? 'upi_direct'
+            : (rawMethod === 'cashfree_upi' || rawMethod === 'cashfree' ? 'cashfree_upi' : 'cash');
+        }
         const { data, error } = await sb.from('riders').update(updateFields).eq('pin', pin).select();
         if (error) throw error;
         await purgeRidersListEdgeCache(request, context, pin);
         await purgeKitchenPollEdgeCache(request, context, { preserveSyncOrders: true });
-        return jsonResponse({ success: true, pin, paidAt, data }, 200, Object.fromEntries(corsHeaders.entries()));
+        return jsonResponse({ success: true, pin, paidAt, payoutMethod: updateFields.payout_method_pref || null, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'reset_defaults':
