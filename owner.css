@@ -5060,12 +5060,37 @@ tr.rider-row-off-duty td {
 }
 
 /* CUSTOMER UNREACHABLE DOORSTEP COMPENSATION CONTROLS */
-#controls-unreachable-policy {
+#controls-unreachable-policy,
+#controls-cashfree-min-payout {
   margin-top: 18px;
   padding-top: 18px;
   border-top: 1px solid #E2E8F0;
   width: 100%;
   box-sizing: border-box;
+}
+
+.btn-min-payout-preset {
+  background: #F1F5F9;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #334155;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-min-payout-preset:hover {
+  background: #E2E8F0;
+  color: #0F172A;
+}
+
+.btn-min-payout-preset.active {
+  background: #CCFBF1;
+  border-color: #0D9488;
+  color: #0F766E;
 }
 
 .unreachable-policy-label-row {
@@ -7477,6 +7502,18 @@ body.owner-body .btn-payout-upi:not(:disabled) {
   color: #FFFFFF;
   border: none;
   box-shadow: 0 3px 10px rgba(230, 107, 80, 0.28);
+}
+
+body.owner-body .btn-payout-upi.is-below-min:not(:disabled) {
+  background: #F1F5F9;
+  color: #64748B;
+  border: 1px dashed #CBD5E1;
+  box-shadow: none;
+}
+
+body.owner-body .btn-payout-upi.is-below-min:not(:disabled):hover {
+  background: #E2E8F0;
+  color: #334155;
 }
 
 body.owner-body .btn-owner-add-rider {

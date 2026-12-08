@@ -1109,6 +1109,40 @@
                   </span>
                 </div>
 
+                <!-- Cashfree UPI Minimum Payout Threshold -->
+                <div class="payout-controls-group" id="controls-cashfree-min-payout">
+                  <div class="unreachable-policy-label-row">
+                    <label for="cfg-min-cashfree-upi-payout" class="unreachable-policy-label">
+                      <i class="fa-solid fa-bolt" style="color: #0D9488;"></i> Minimum Cashfree UPI Payout
+                    </label>
+                    <span class="unreachable-badge">Saves per-transfer fees</span>
+                  </div>
+                  <div class="stepper-grid" style="margin-bottom: 8px;">
+                    <div class="stepper-item">
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-min-cashfree-upi-payout" data-step="100">− ₹100</button>
+                        <div class="stepper-input-wrap">
+                          <span class="step-unit-prefix">₹</span>
+                          <input type="number" id="cfg-min-cashfree-upi-payout" min="0" max="25000" step="50" value="500" />
+                          <span class="step-unit-suffix">min</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-min-cashfree-upi-payout" data-step="100">+ ₹100</button>
+                      </div>
+                    </div>
+                    <div class="stepper-item presets-container">
+                      <div class="fl-presets-chips">
+                        <button type="button" class="btn-min-payout-preset" data-min="0">₹0 (Any)</button>
+                        <button type="button" class="btn-min-payout-preset active" data-min="500">₹500 (Starter)</button>
+                        <button type="button" class="btn-min-payout-preset" data-min="900">₹900 (Low Fee)</button>
+                        <button type="button" class="btn-min-payout-preset" data-min="1000">₹1,000</button>
+                      </div>
+                    </div>
+                  </div>
+                  <span class="stepper-hint" id="cashfree-min-payout-hint">
+                    Cashfree charges ~₹7.08 per UPI transfer (≤₹1,000) or ₹9.44 (>₹1,000). A ₹500–₹900 minimum bundles 20–30 orders into one 1-click payout. Cash drawer settlements still work for any amount.
+                  </span>
+                </div>
+
                 <!-- LIVE INTERACTIVE TRIP CALCULATOR PREVIEW -->
                 <div class="live-calc-card">
                   <div class="calc-row">

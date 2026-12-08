@@ -177,7 +177,8 @@ export const DEFAULT_PAYOUT_CONFIG = {
   undeliveredCompensation: {
     mode: 'zero',        // 'zero' | 'half' | 'base' | 'custom'
     customAmount: 20     // ₹20 default custom fuel allowance
-  }
+  },
+  minCashfreeUpiPayout: 500 // ₹500 minimum before Cashfree UPI 1-click transfer (saves fees)
 };
 
 export function getShiftStartTimeMs(refTime = Date.now()) {
@@ -10691,6 +10692,20 @@ class QuickBiteDataService {
               source: 'server_sync'
             });
           }
+          const hasNewerLocalPayout = Boolean(
+            this._lastLocalPayoutMutation &&
+            this._lastLocalPayoutMutation.ts >= (syncStartedAt - 3000) &&
+            ((pin && this._lastLocalPayoutMutation.pin === pin) || (riderId && `rider-${this._lastLocalPayoutMutation.pin}` === riderId))
+          );
+          if (!hasNewerLocalPayout && ('payout_paid_at' in r) && (r.payout_paid_at === null || r.payout_paid_at === 0)) {
+            mappedRider.payoutPaidAt = null;
+            mappedRider.payoutAmountPaid = Number(r.payout_amount_paid ?? 0) || 0;
+            try {
+              if (pin && typeof localStorage !== 'undefined') {
+                localStorage.removeItem(`quickbite_rider_payout_paid_${pin}`);
+              }
+            } catch {}
+          }
           return mappedRider;
         });
         if (this.portalType === 'delivery' && rawRiders.length === 1) {
@@ -12243,6 +12258,11 @@ class QuickBiteDataService {
   }
 
   getPayoutConfig() {
+    const parseMinThreshold = (val) => {
+      if (val === undefined || val === null || val === '') return DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout;
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(0, Math.min(25000, Math.round(n))) : DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout;
+    };
     try {
       const s = this.getSettings();
       if (s && s.payoutConfig && typeof s.payoutConfig === 'object') {
@@ -12251,7 +12271,8 @@ class QuickBiteDataService {
           tieredStandard: { ...DEFAULT_PAYOUT_CONFIG.tieredStandard, ...(s.payoutConfig.tieredStandard || {}) },
           tieredMilestone: { ...DEFAULT_PAYOUT_CONFIG.tieredMilestone, ...(s.payoutConfig.tieredMilestone || {}) },
           flatLinear: { ...DEFAULT_PAYOUT_CONFIG.flatLinear, ...(s.payoutConfig.flatLinear || {}) },
-          undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(s.payoutConfig.undeliveredCompensation || {}) }
+          undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(s.payoutConfig.undeliveredCompensation || {}) },
+          minCashfreeUpiPayout: parseMinThreshold(s.payoutConfig.minCashfreeUpiPayout)
         };
       }
       const raw = localStorage.getItem('quickbite_payout_config');
@@ -12263,7 +12284,8 @@ class QuickBiteDataService {
             tieredStandard: { ...DEFAULT_PAYOUT_CONFIG.tieredStandard, ...(parsed.tieredStandard || {}) },
             tieredMilestone: { ...DEFAULT_PAYOUT_CONFIG.tieredMilestone, ...(parsed.tieredMilestone || {}) },
             flatLinear: { ...DEFAULT_PAYOUT_CONFIG.flatLinear, ...(parsed.flatLinear || {}) },
-            undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(parsed.undeliveredCompensation || {}) }
+            undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(parsed.undeliveredCompensation || {}) },
+            minCashfreeUpiPayout: parseMinThreshold(parsed.minCashfreeUpiPayout)
           };
         }
       }
@@ -12311,7 +12333,8 @@ class QuickBiteDataService {
           ? config.undeliveredCompensation.mode
           : 'zero',
         customAmount: parseNum(config.undeliveredCompensation?.customAmount, 20, 0)
-      }
+      },
+      minCashfreeUpiPayout: Math.min(25000, Math.round(parseNum(config.minCashfreeUpiPayout, DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout, 0)))
     };
 
     let syncPromise = null;
@@ -12767,6 +12790,7 @@ class QuickBiteDataService {
 
       riders[idx].payoutPaidAt = paidTime;
       riders[idx].payoutAmountPaid = newPaidAmount;
+      this._lastLocalPayoutMutation = { pin: cleanPin, ts: Date.now() };
       this.saveRiders(riders);
       this.saveOrUpdateRider(riders[idx]);
       let serverPromise = null;

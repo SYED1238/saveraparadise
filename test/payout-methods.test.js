@@ -228,4 +228,23 @@ test.describe('OWNER 3 PAYOUT COMPENSATION MODELS SUITE', () => {
     // Tiered standard: ₹25 + (4.2 - 1.0) * 10 = ₹25 + 32 = ₹57.00
     assert.equal(res.amount, 57.00);
   });
+
+  test('13. Minimum Cashfree UPI payout threshold defaults to ₹500 and supports ₹0/₹900/₹1000 overrides', () => {
+    const defCfg = dataService.getPayoutConfig();
+    assert.equal(defCfg.minCashfreeUpiPayout, 500, 'Default minimum Cashfree UPI payout must be ₹500');
+
+    const saved900 = dataService.savePayoutConfig({ ...defCfg, minCashfreeUpiPayout: 900 });
+    assert.equal(saved900.minCashfreeUpiPayout, 900);
+    assert.equal(dataService.getPayoutConfig().minCashfreeUpiPayout, 900);
+
+    const savedZero = dataService.savePayoutConfig({ ...defCfg, minCashfreeUpiPayout: 0 });
+    assert.equal(savedZero.minCashfreeUpiPayout, 0);
+    assert.equal(dataService.getPayoutConfig().minCashfreeUpiPayout, 0);
+
+    const html = fs.readFileSync(path.join(rootDir, 'owner.html'), 'utf-8');
+    const js = fs.readFileSync(path.join(rootDir, 'owner.js'), 'utf-8');
+    assert.ok(html.includes('id="cfg-min-cashfree-upi-payout"'), 'owner.html must include min Cashfree payout input');
+    assert.ok(html.includes('class="btn-min-payout-preset"'), 'owner.html must include min payout presets');
+    assert.ok(js.includes('buildCashfreeUpiPayoutBtn') && js.includes('data-below-min'), 'owner.js must enforce min Cashfree payout threshold');
+  });
 });

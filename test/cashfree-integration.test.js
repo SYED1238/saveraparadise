@@ -9,6 +9,7 @@ import {
   createPgOrder,
   generateDoorstepUpiQr,
   verifyCashfreeWebhookSignature,
+  generateCashfreePayoutSignature,
   initiateRiderPayout,
   sanitizeCashfreeReturnUrl,
   recordVerifiedCashfreePayment,
@@ -16,11 +17,20 @@ import {
   initiatePgOrderRefund,
   recordVerifiedCashfreePayoutWebhook
 } from '../api/_cashfree.js';
+import {
+  getCashfreeConfig as getCfFuncConfig,
+  generateCashfreePayoutSignature as generateCfFuncPayoutSignature,
+  initiateRiderPayout as initiateCfFuncRiderPayout,
+  recordVerifiedCashfreePayoutWebhook as recordCfFuncPayoutWebhook
+} from '../functions/api/_cashfree.js';
 import { createAdminToken, signPayload } from '../api/_auth.js';
+import { createAdminToken as createCfAdminToken } from '../functions/api/_auth.js';
 import cashfreePayoutHandler from '../api/cashfree-payout.js';
+import { onRequest as cfPayoutOnRequest } from '../functions/api/cashfree-payout.js';
 import cashfreeCreateOrderHandler from '../api/cashfree-create-order.js';
 import cashfreeGenerateQrHandler from '../api/cashfree-generate-qr.js';
 import cashfreeWebhookHandler from '../api/cashfree-webhook.js';
+import { onRequest as cfWebhookOnRequest } from '../functions/api/cashfree-webhook.js';
 import orderActionHandler from '../api/order-action.js';
 import adminStoreHandler from '../api/admin-store.js';
 
@@ -35,6 +45,10 @@ describe('CASHFREE PAYMENTS & DOORSTEP DYNAMIC UPI QR TEST SUITE', () => {
     delete process.env.CASHFREE_SECRET_KEY;
     delete process.env.CASHFREE_ENV;
     delete process.env.CASHFREE_WEBHOOK_SECRET;
+    delete process.env.CASHFREE_PAYOUT_APP_ID;
+    delete process.env.CASHFREE_PAYOUT_SECRET_KEY;
+    delete process.env.CASHFREE_PAYOUT_WEBHOOK_SECRET;
+    delete process.env.CASHFREE_PAYOUT_PUBLIC_KEY;
     delete process.env.RESTAURANT_UPI_VPA;
   });
 
@@ -210,6 +224,442 @@ describe('CASHFREE PAYMENTS & DOORSTEP DYNAMIC UPI QR TEST SUITE', () => {
       assert.strictEqual(res.status, 'SUCCESS');
       assert.ok(res.utr.startsWith('UTR_MOCK_'));
       assert.ok(res.message.includes('rider.ramesh@okaxis'));
+    });
+
+    test('executes Cashfree Payouts V2 beneficiary + transfer flow with dedicated keys and x-cf-signature', async () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+      });
+
+      const env = {
+        CASHFREE_APP_ID: 'pg_app_id',
+        CASHFREE_SECRET_KEY: 'pg_secret',
+        CASHFREE_PAYOUT_APP_ID: 'payout_client_123',
+        CASHFREE_PAYOUT_SECRET_KEY: 'payout_secret_456',
+        CASHFREE_PAYOUT_PUBLIC_KEY: publicKey.replace(/\n/g, '\\n'),
+        CASHFREE_ENV: 'PROD'
+      };
+
+      const cfg = getCashfreeConfig(env);
+      const cfCfg = getCfFuncConfig(env);
+      assert.strictEqual(cfg.payoutAppId, 'payout_client_123');
+      assert.strictEqual(cfg.payoutSecretKey, 'payout_secret_456');
+      assert.strictEqual(cfg.payoutV2BaseUrl, 'https://api.cashfree.com/payout');
+      assert.strictEqual(cfCfg.payoutV2BaseUrl, 'https://api.cashfree.com/payout');
+      assert.strictEqual(cfg.isPayoutConfigured, true);
+
+      const calls = [];
+      const mockFetch = async (url, init) => {
+        calls.push({ url, init, body: JSON.parse(init.body) });
+        if (url.endsWith('/beneficiary')) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({ subcode: 'beneficiary_id_already_exists', message: 'Beneficiary already exists' })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            transfer_id: 'payout_2233_20261208_1',
+            cf_transfer_id: '98765432',
+            status: 'SUCCESS',
+            transfer_utr: '434210099881'
+          })
+        };
+      };
+
+      for (const fn of [initiateRiderPayout, initiateCfFuncRiderPayout]) {
+        calls.length = 0;
+        const res = await fn({
+          transferId: 'payout_2233_20261208_1',
+          amount: 550,
+          riderPin: '2233',
+          upiVpa: '9876543210@ybl',
+          phone: '+91 98765 43210',
+          name: 'Rider Ramesh #1',
+          env,
+          fetchFn: mockFetch
+        });
+
+        assert.strictEqual(res.success, true);
+        assert.strictEqual(res.status, 'SUCCESS');
+        assert.strictEqual(res.utr, '434210099881');
+        assert.strictEqual(res.cfTransferId, '98765432');
+        assert.strictEqual(calls.length, 2, 'Must call /beneficiary then /transfers');
+
+        assert.strictEqual(calls[0].url, 'https://api.cashfree.com/payout/beneficiary');
+        assert.strictEqual(calls[0].init.headers['x-client-id'], 'payout_client_123');
+        assert.strictEqual(calls[0].init.headers['x-client-secret'], 'payout_secret_456');
+        assert.strictEqual(calls[0].init.headers['x-api-version'], '2024-01-01');
+        assert.ok(calls[0].init.headers['x-cf-signature'], 'Must attach x-cf-signature when public key is configured');
+        assert.strictEqual(calls[0].body.beneficiary_name, 'Rider Ramesh', 'Must strip digits/symbols for Cashfree V2 beneficiary_name');
+        assert.deepStrictEqual(calls[0].body.beneficiary_instrument_details, { vpa: '9876543210@ybl' });
+
+        // Decrypt x-cf-signature with private key to verify RSA-OAEP SHA-1 clientId.timestamp payload
+        const decrypted = crypto.privateDecrypt(
+          { key: privateKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha1' },
+          Buffer.from(calls[0].init.headers['x-cf-signature'], 'base64')
+        ).toString('utf8');
+        assert.match(decrypted, /^payout_client_123\.\d{10}$/);
+
+        assert.strictEqual(calls[1].url, 'https://api.cashfree.com/payout/transfers');
+        assert.strictEqual(calls[1].body.transfer_mode, 'upi');
+        assert.strictEqual(calls[1].body.transfer_amount, 550);
+        assert.strictEqual(calls[1].body.beneficiary_details.beneficiary_id, calls[0].body.beneficiary_id);
+      }
+
+      const directSig = await generateCashfreePayoutSignature('payout_client_123', publicKey);
+      const funcSig = await generateCfFuncPayoutSignature('payout_client_123', publicKey);
+      assert.ok(directSig && funcSig);
+    });
+
+    test('validates payout webhook signature using CASHFREE_PAYOUT_SECRET_KEY separately from PG secret', () => {
+      process.env.CASHFREE_APP_ID = 'pg_app';
+      process.env.CASHFREE_SECRET_KEY = 'pg_secret_only';
+      process.env.CASHFREE_PAYOUT_APP_ID = 'payout_app';
+      process.env.CASHFREE_PAYOUT_SECRET_KEY = 'payout_secret_only';
+
+      const timestamp = String(Date.now());
+      const rawBody = JSON.stringify({
+        type: 'TRANSFER_SUCCESS',
+        data: { transfer_id: 'payout_2233_20261208_1', status: 'SUCCESS', transfer_utr: '434210099881', transfer_amount: 550 }
+      });
+      const payoutSig = crypto.createHmac('sha256', 'payout_secret_only').update(`${timestamp}${rawBody}`).digest('base64');
+      assert.strictEqual(verifyCashfreeWebhookSignature(payoutSig, rawBody, timestamp), true);
+      assert.strictEqual(verifyCashfreeWebhookSignature('invalid_sig', rawBody, timestamp), false);
+    });
+
+    test('Audit 1: changing rider UPI VPA or bank account generates a distinct hashed beneficiary_id (prevents stale payouts)', async () => {
+      const env = {
+        CASHFREE_PAYOUT_APP_ID: 'payout_client_123',
+        CASHFREE_PAYOUT_SECRET_KEY: 'payout_secret_456',
+        CASHFREE_ENV: 'PROD'
+      };
+      const seenBenIds = [];
+      const mockFetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (url.endsWith('/beneficiary')) {
+          seenBenIds.push(body.beneficiary_id);
+          return { ok: true, status: 201, json: async () => ({ beneficiary_id: body.beneficiary_id }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ transfer_id: body.transfer_id, status: 'SUCCESS', transfer_utr: 'UTR123' })
+        };
+      };
+
+      for (const fn of [initiateRiderPayout, initiateCfFuncRiderPayout]) {
+        seenBenIds.length = 0;
+        await fn({ transferId: 'payout_2233_1', amount: 500, riderPin: '2233', upiVpa: 'OldRider@YBL', phone: '9876543210', name: 'Ramesh', env, fetchFn: mockFetch });
+        await fn({ transferId: 'payout_2233_2', amount: 500, riderPin: '2233', upiVpa: 'oldrider@ybl', phone: '9876543210', name: 'Ramesh', env, fetchFn: mockFetch });
+        await fn({ transferId: 'payout_2233_3', amount: 500, riderPin: '2233', upiVpa: 'newrider@okhdfcbank', phone: '9876543210', name: 'Ramesh', env, fetchFn: mockFetch });
+        await fn({ transferId: 'payout_2233_4', amount: 500, riderPin: '2233', bankAccountNo: '1234567890', bankIfsc: 'HDFC0000001', phone: '9876543210', name: 'Ramesh', env, fetchFn: mockFetch });
+
+        assert.strictEqual(seenBenIds[0], seenBenIds[1], 'Case-only UPI change should reuse same beneficiary_id');
+        assert.notStrictEqual(seenBenIds[0], seenBenIds[2], 'Updated UPI VPA must produce a brand-new beneficiary_id');
+        assert.notStrictEqual(seenBenIds[2], seenBenIds[3], 'Switching from UPI to bank account must produce a distinct beneficiary_id');
+        assert.ok(seenBenIds.every(id => id.length <= 50 && /^rider_[a-zA-Z0-9_-]+_[a-f0-9]{12}$/.test(id)));
+      }
+    });
+
+    test('Audit 3: generateCashfreePayoutSignature handles both multiline PEM and literal \\n escaped PEMs', async () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+      });
+      const escapedPem = `"${publicKey.replace(/\n/g, '\\n')}"`;
+      const crlfPem = publicKey.replace(/\n/g, '\r\n');
+
+      for (const fn of [generateCashfreePayoutSignature, generateCfFuncPayoutSignature]) {
+        for (const pemVariant of [publicKey, escapedPem, crlfPem]) {
+          const sig = await fn('CF_PAYOUT_99', pemVariant);
+          assert.ok(sig, 'Signature must be generated for PEM variant');
+          const decrypted = crypto.privateDecrypt(
+            { key: privateKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha1' },
+            Buffer.from(sig, 'base64')
+          ).toString('utf8');
+          assert.match(decrypted, /^CF_PAYOUT_99\.\d{10}$/);
+        }
+      }
+    });
+
+    test('Audit 2 & 4: cashfree-payout rejects rider auth, NaN/negative/over-limit/below-min amounts, concurrent clicks, and caches idempotent live transfers', async () => {
+      const prevSessionSecret = process.env.SESSION_SECRET;
+      const cfAuthEnv = { SESSION_SECRET: 'test_payout_audit_session_secret_32chars' };
+      process.env.SESSION_SECRET = cfAuthEnv.SESSION_SECRET;
+      try {
+        const ownerToken = createAdminToken(3600000, 'owner');
+        const riderToken = createAdminToken(3600000, 'rider', { riderPin: '2233' });
+        const cfOwnerToken = createCfAdminToken(3600000, 'owner', cfAuthEnv);
+        const cfRiderToken = createCfAdminToken(3600000, 'rider', cfAuthEnv, { riderPin: '2233' });
+        const cfAdminToken = createCfAdminToken(3600000, 'admin', cfAuthEnv);
+
+      // 1. Reject rider role (401 from admin/owner token gate) & kitchen admin role (403 Owner-only gate) on both APIs
+      {
+        const { req, res } = createMockReqRes({
+          headers: { authorization: `Bearer ${riderToken}` },
+          body: { riderPin: '2233', amount: 600, upiVpa: 'rider@ybl' }
+        });
+        await cashfreePayoutHandler(req, res);
+        assert.strictEqual(res.statusCode, 401);
+
+        const cfRes = await cfPayoutOnRequest({
+          request: new Request('https://saveraparadise.com/api/cashfree-payout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfRiderToken}` },
+            body: JSON.stringify({ riderPin: '2233', amount: 600, upiVpa: 'rider@ybl' })
+          }),
+          env: cfAuthEnv
+        });
+        assert.strictEqual(cfRes.status, 401);
+
+        const cfAdminRes = await cfPayoutOnRequest({
+          request: new Request('https://saveraparadise.com/api/cashfree-payout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfAdminToken}` },
+            body: JSON.stringify({ riderPin: '2233', amount: 600, upiVpa: 'rider@ybl' })
+          }),
+          env: cfAuthEnv
+        });
+        assert.strictEqual(cfAdminRes.status, 403);
+      }
+
+      // 2. Reject NaN, non-numeric, negative, 0, >100000, and whitespace PIN
+      for (const badBody of [
+        { riderPin: '   ', amount: 600 },
+        { riderPin: '2233', amount: 'abc' },
+        { riderPin: '2233', amount: -50 },
+        { riderPin: '2233', amount: 0 },
+        { riderPin: '2233', amount: 150000 }
+      ]) {
+        const { req, res } = createMockReqRes({
+          headers: { authorization: `Bearer ${ownerToken}` },
+          body: badBody
+        });
+        await cashfreePayoutHandler(req, res);
+        assert.strictEqual(res.statusCode, 400, `Node API must reject invalid payout payload: ${JSON.stringify(badBody)}`);
+
+        const cfRes = await cfPayoutOnRequest({
+          request: new Request('https://saveraparadise.com/api/cashfree-payout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfOwnerToken}` },
+            body: JSON.stringify(badBody)
+          }),
+          env: cfAuthEnv
+        });
+        assert.strictEqual(cfRes.status, 400, `CF API must reject invalid payout payload: ${JSON.stringify(badBody)}`);
+      }
+
+      // 3. Enforce store_settings minCashfreeUpiPayout (₹500) + stale expectedLastPaidAt guard
+      const makeMockSb = ({ riderRow, minThreshold = 500, updates = [] }) => ({
+        from(table) {
+          return {
+            select() { return this; },
+            eq() { return this; },
+            in() {
+              return Promise.resolve({
+                data: [{ id: 'restaurant_config', settings: { payoutConfig: { minCashfreeUpiPayout: minThreshold } } }],
+                error: null
+              });
+            },
+            maybeSingle() {
+              return Promise.resolve({ data: riderRow, error: null });
+            },
+            update(patch) {
+              updates.push({ table, patch });
+              return {
+                eq() { return Promise.resolve({ data: [{ ...riderRow, ...patch }], error: null }); }
+              };
+            }
+          };
+        }
+      });
+
+      const belowMinSb = makeMockSb({
+        riderRow: { pin: '2233', name: 'Ramesh', upi_vpa: 'ramesh@ybl', payout_paid_at: null, payout_amount_paid: 0 },
+        minThreshold: 500
+      });
+      {
+        const { req, res } = createMockReqRes({
+          headers: { authorization: `Bearer ${ownerToken}` },
+          body: { riderPin: '2233', amount: 450, transferId: 'payout_2233_mincheck' }
+        });
+        req.sb = belowMinSb;
+        await cashfreePayoutHandler(req, res);
+        assert.strictEqual(res.statusCode, 400);
+        assert.strictEqual(res.data.error, 'Below Minimum Payout');
+
+        const cfRes = await cfPayoutOnRequest({
+          request: new Request('https://saveraparadise.com/api/cashfree-payout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfOwnerToken}` },
+            body: JSON.stringify({ riderPin: '2233', amount: 450, transferId: 'payout_2233_mincheck' })
+          }),
+          env: cfAuthEnv,
+          sb: belowMinSb
+        });
+        assert.strictEqual(cfRes.status, 400);
+        const cfData = await cfRes.json();
+        assert.strictEqual(cfData.error, 'Below Minimum Payout');
+      }
+
+      // 4. Stale expectedLastPaidAt guard blocks multi-tab double payout
+      const alreadyUpdatedSb = makeMockSb({
+        riderRow: { pin: '2233', name: 'Ramesh', upi_vpa: 'ramesh@ybl', payout_paid_at: 1750000005000, payout_amount_paid: 600 },
+        minThreshold: 500
+      });
+      {
+        const { req, res } = createMockReqRes({
+          headers: { authorization: `Bearer ${ownerToken}` },
+          body: { riderPin: '2233', amount: 600, transferId: 'payout_2233_tab2', expectedLastPaidAt: 0 }
+        });
+        req.sb = alreadyUpdatedSb;
+        await cashfreePayoutHandler(req, res);
+        assert.strictEqual(res.statusCode, 409);
+        assert.strictEqual(res.data.error, 'Duplicate Payout Prevented');
+      }
+
+      // 5. Concurrent in-flight lock + live transferId idempotency across retries
+      process.env.CASHFREE_PAYOUT_APP_ID = 'payout_client_live';
+      process.env.CASHFREE_PAYOUT_SECRET_KEY = 'payout_secret_live';
+      process.env.CASHFREE_ENV = 'PROD';
+
+      let releaseSlowFetch;
+      let transferCalls = 0;
+      const slowFetch = (url, init) => {
+        if (url.endsWith('/beneficiary')) {
+          return Promise.resolve({ ok: true, status: 201, json: async () => ({}) });
+        }
+        transferCalls += 1;
+        return new Promise((resolve) => {
+          releaseSlowFetch = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ transfer_id: JSON.parse(init.body).transfer_id, status: 'SUCCESS', transfer_utr: 'UTR_LOCK_1' })
+          });
+        });
+      };
+
+      const cleanSb = makeMockSb({
+        riderRow: { pin: '7788', name: 'Zabi', upi_vpa: 'zabi@ybl', payout_paid_at: null, payout_amount_paid: 0 },
+        minThreshold: 500
+      });
+      const { req: req1, res: res1 } = createMockReqRes({
+        headers: { authorization: `Bearer ${ownerToken}` },
+        body: { riderPin: '7788', amount: 650, transferId: 'payout_7788_20261208_batch1' }
+      });
+      req1.sb = cleanSb;
+      req1._fetchFn = slowFetch;
+      const p1 = cashfreePayoutHandler(req1, res1);
+
+      // Give p1 a microtask tick to acquire the in-flight lock before issuing concurrent request
+      await new Promise(r => setTimeout(r, 15));
+      const { req: req2, res: res2 } = createMockReqRes({
+        headers: { authorization: `Bearer ${ownerToken}` },
+        body: { riderPin: '7788', amount: 650, transferId: 'payout_7788_20261208_batch2' }
+      });
+      req2.sb = cleanSb;
+      req2._fetchFn = slowFetch;
+      await cashfreePayoutHandler(req2, res2);
+      assert.strictEqual(res2.statusCode, 409, 'Concurrent second request for same rider must be rejected with 409');
+
+      releaseSlowFetch();
+      await p1;
+      assert.strictEqual(res1.statusCode, 200);
+      assert.strictEqual(transferCalls, 1);
+
+      // Retry with identical transferId must return idempotently without calling Cashfree again
+      const { req: reqRetry, res: resRetry } = createMockReqRes({
+        headers: { authorization: `Bearer ${ownerToken}` },
+        body: { riderPin: '7788', amount: 650, transferId: 'payout_7788_20261208_batch1' }
+      });
+      reqRetry.sb = cleanSb;
+      reqRetry._fetchFn = slowFetch;
+      await cashfreePayoutHandler(reqRetry, resRetry);
+      assert.strictEqual(resRetry.statusCode, 200);
+      assert.strictEqual(resRetry.data.idempotent, true);
+      assert.strictEqual(transferCalls, 1, 'Idempotent retry must not execute a second Cashfree transfer');
+      } finally {
+        if (prevSessionSecret === undefined) delete process.env.SESSION_SECRET;
+        else process.env.SESSION_SECRET = prevSessionSecret;
+      }
+    });
+
+    test('Audit 2: TRANSFER_FAILED and TRANSFER_REVERSED webhooks cleanly revert payout_paid_at so owner can retry', async () => {
+      for (const status of ['FAILED', 'REVERSED']) {
+        const updates = [];
+        const mockSb = {
+          from(table) {
+            return {
+              update(patch) {
+                updates.push({ table, patch });
+                return {
+                  eq(col, val) {
+                    updates[updates.length - 1].where = { col, val };
+                    return Promise.resolve({ data: [], error: null });
+                  }
+                };
+              }
+            };
+          }
+        };
+
+        const r1 = await recordVerifiedCashfreePayoutWebhook({
+          transferId: 'payout_2233_20261208_a1b2c3d4',
+          transferStatus: status,
+          amount: 550,
+          sb: mockSb
+        });
+        const r2 = await recordCfFuncPayoutWebhook({
+          transferId: 'payout_2233_20261208_a1b2c3d4',
+          transferStatus: status,
+          amount: 550,
+          sb: mockSb
+        });
+
+        assert.strictEqual(r1.updated, true);
+        assert.strictEqual(r2.updated, true);
+        assert.strictEqual(updates.length, 2);
+        assert.deepStrictEqual(updates[0].patch, { payout_paid_at: null, payout_amount_paid: 0 });
+        assert.deepStrictEqual(updates[0].where, { col: 'pin', val: '2233' });
+        assert.deepStrictEqual(updates[1].patch, { payout_paid_at: null, payout_amount_paid: 0 });
+      }
+
+      // Verify full webhook handler preserves midpay_ and doorstep_ PG routing without interference
+      const secret = 'webhook_pg_secret_123';
+      process.env.CASHFREE_APP_ID = 'pg_app';
+      process.env.CASHFREE_SECRET_KEY = secret;
+      process.env.CASHFREE_WEBHOOK_SECRET = secret;
+      const ts = String(Date.now());
+      const transferBody = JSON.stringify({
+        type: 'TRANSFER_REVERSED',
+        data: { transfer_id: 'payout_2233_20261208_a1b2c3d4', status: 'REVERSED', transfer_amount: 550 }
+      });
+      const sig = crypto.createHmac('sha256', secret).update(`${ts}${transferBody}`).digest('base64');
+      const { req, res } = createMockReqRes({
+        headers: { 'x-webhook-signature': sig, 'x-webhook-timestamp': ts },
+        body: transferBody
+      });
+      req.rawBody = transferBody;
+      await cashfreeWebhookHandler(req, res);
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(res.data.status, 'REVERSED');
+
+      const cfWebhookRes = await cfWebhookOnRequest({
+        request: new Request('https://saveraparadise.com/api/cashfree-webhook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sig, 'x-webhook-timestamp': ts },
+          body: transferBody
+        }),
+        env: { CASHFREE_APP_ID: 'pg_app', CASHFREE_SECRET_KEY: secret, CASHFREE_WEBHOOK_SECRET: secret }
+      });
+      assert.strictEqual(cfWebhookRes.status, 200);
     });
   });
 

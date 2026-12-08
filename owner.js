@@ -177,8 +177,23 @@ let reportStatusFilter = 'all';
 // ==============================================================
 // In-flight payout lock tracking to prevent race conditions during 15s polls
 const activeInFlightPayoutPins = new Set();
+const pendingCashfreeTransferRetryNonce = new Map();
 const expandedCashPins = new Set();
 const expandedPayoutPins = new Set();
+
+function buildDeterministicPayoutTransferId(pin, lastPaidAt, amount, upiVpa, retryNonce = 0) {
+  const cleanPin = String(pin || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'rider';
+  const dateKey = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const seed = `${Number(lastPaidAt) || 0}_${Math.round((Number(amount) || 0) * 100)}_${String(upiVpa || '').trim().toLowerCase()}`;
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const digest = (h >>> 0).toString(16).padStart(8, '0');
+  const suffix = retryNonce > 0 ? `_r${retryNonce}` : '';
+  return `payout_${cleanPin}_${dateKey}_${digest}${suffix}`;
+}
 
 function wireCollapsibleRiderCards(container, expandedSet) {
   if (!container) return;
@@ -3472,6 +3487,29 @@ function initNavigation() {
     });
   });
 
+  // Cashfree Minimum UPI Payout Presets & Live Sync
+  const minPayoutInput = document.getElementById('cfg-min-cashfree-upi-payout');
+  const syncMinPayoutPresetButtons = (val) => {
+    const numVal = Math.max(0, Math.round(Number(val) || 0));
+    document.querySelectorAll('.btn-min-payout-preset').forEach(b => {
+      const pVal = Number(b.getAttribute('data-min'));
+      b.classList.toggle('active', pVal === numVal);
+    });
+  };
+  document.querySelectorAll('.btn-min-payout-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const minVal = Number(btn.getAttribute('data-min'));
+      if (!Number.isFinite(minVal) || !minPayoutInput) return;
+      minPayoutInput.value = Math.max(0, Math.round(minVal));
+      syncMinPayoutPresetButtons(minPayoutInput.value);
+      minPayoutInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+  if (minPayoutInput) {
+    minPayoutInput.addEventListener('input', () => syncMinPayoutPresetButtons(minPayoutInput.value));
+    minPayoutInput.addEventListener('change', () => syncMinPayoutPresetButtons(minPayoutInput.value));
+  }
+
   // Live Trip Distance Simulator Stepper
   const btnSimDec = document.getElementById('btn-sim-dec');
   const btnSimInc = document.getElementById('btn-sim-inc');
@@ -4030,6 +4068,14 @@ function syncPayoutConfigUI(force = false) {
     if (uWrap) {
       uWrap.style.display = (uModeEl && uModeEl.value === 'custom') ? 'inline-flex' : 'none';
     }
+
+    const minPayoutVal = (cfg.minCashfreeUpiPayout !== undefined && cfg.minCashfreeUpiPayout !== null && Number.isFinite(Number(cfg.minCashfreeUpiPayout)))
+      ? Math.max(0, Math.round(Number(cfg.minCashfreeUpiPayout)))
+      : (DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout ?? 500);
+    setVal('cfg-min-cashfree-upi-payout', minPayoutVal);
+    document.querySelectorAll('.btn-min-payout-preset').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-min')) === minPayoutVal);
+    });
   }
 
   // Update card formula tags
@@ -4117,6 +4163,10 @@ function readCurrentPayoutConfigFromUI() {
   const uAmtEl = document.getElementById('payout-undelivered-amount');
   const undeliveredMode = uModeEl ? uModeEl.value : (currentCfg.undeliveredCompensation?.mode || 'zero');
   const undeliveredAmount = uAmtEl ? (parseFloat(uAmtEl.value) || 20) : (currentCfg.undeliveredCompensation?.customAmount || 20);
+  const minPayoutDefault = (currentCfg.minCashfreeUpiPayout !== undefined && currentCfg.minCashfreeUpiPayout !== null)
+    ? currentCfg.minCashfreeUpiPayout
+    : (DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout ?? 500);
+  const minCashfreeUpiPayout = Math.max(0, Math.min(25000, Math.round(numVal('cfg-min-cashfree-upi-payout', minPayoutDefault))));
 
   return {
     activeMethod: activeMethod || 'tiered_standard',
@@ -4138,7 +4188,8 @@ function readCurrentPayoutConfigFromUI() {
     undeliveredCompensation: {
       mode: ['zero', 'half', 'base', 'full', 'custom'].includes(undeliveredMode) ? undeliveredMode : 'zero',
       customAmount: Math.max(0, undeliveredAmount)
-    }
+    },
+    minCashfreeUpiPayout
   };
 }
 
@@ -4402,6 +4453,25 @@ export function renderKmPayoutsView(orders) {
               : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`)));
     };
 
+    const minCashfreeUpi = (() => {
+      const cfg = (typeof dataService.getPayoutConfig === 'function') ? dataService.getPayoutConfig() : DEFAULT_PAYOUT_CONFIG;
+      const rawMin = cfg?.minCashfreeUpiPayout;
+      return (rawMin !== undefined && rawMin !== null && Number.isFinite(Number(rawMin)))
+        ? Math.max(0, Math.round(Number(rawMin)))
+        : (DEFAULT_PAYOUT_CONFIG.minCashfreeUpiPayout ?? 500);
+    })();
+
+    const buildCashfreeUpiPayoutBtn = (st, extraClass = '') => {
+      const clsSuffix = extraClass ? ` ${extraClass}` : '';
+      const isBelowMin = minCashfreeUpi > 0 && st.currentPayable < minCashfreeUpi;
+      if (isBelowMin) {
+        const remaining = Math.max(0, Math.round((minCashfreeUpi - st.currentPayable) * 100) / 100);
+        return `<button type="button" class="btn-payout-upi is-below-min${clsSuffix}" data-below-min="true" data-min-required="${minCashfreeUpi}" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Minimum ₹${formatInr(minCashfreeUpi)} required for Cashfree UPI Payout (₹${formatInr(remaining)} more due). Settle anytime in Cash."><i class="fa-solid fa-lock"></i> Min ₹${formatInr(minCashfreeUpi)}</button>`;
+      }
+      const amtLabel = extraClass ? `UPI ₹${formatInr(st.currentPayable)}` : `UPI (₹${formatInr(st.currentPayable)})`;
+      return `<button type="button" class="btn-payout-upi${clsSuffix}" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Instant Transfer via Cashfree Payouts"><i class="fa-solid fa-bolt"></i> ${amtLabel}</button>`;
+    };
+
     const buildZeroBalanceActionBtn = (st, extraClass = '') => {
       const clsPrefix = extraClass ? `${extraClass} ` : '';
       if (st.needsHistSync) {
@@ -4432,9 +4502,7 @@ export function renderKmPayoutsView(orders) {
               <button type="button" class="btn-mark-payout-paid" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" title="Mark Paid in Cash from Drawer">
                 <i class="fa-solid fa-money-bill-wave"></i> Cash (₹${formatInr(st.currentPayable)})
               </button>
-              <button type="button" class="btn-payout-upi" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}" title="Instant Transfer via Cashfree Payouts">
-                <i class="fa-solid fa-bolt"></i> UPI (₹${formatInr(st.currentPayable)})
-              </button>
+              ${buildCashfreeUpiPayoutBtn(st)}
             </div>
           `;
         } else {
@@ -4502,9 +4570,7 @@ export function renderKmPayoutsView(orders) {
                   <button type="button" class="btn-mark-payout-paid oc-action-btn" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}">
                     <i class="fa-solid fa-money-bill-wave"></i> Cash ₹${formatInr(st.currentPayable)}
                   </button>
-                  <button type="button" class="btn-payout-upi oc-action-btn" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" data-name="${escapeHtml(st.name)}" data-phone="${escapeHtml(st.phone)}">
-                    <i class="fa-solid fa-bolt"></i> UPI ₹${formatInr(st.currentPayable)}
-                  </button>
+                  ${buildCashfreeUpiPayoutBtn(st, 'oc-action-btn')}
                 </div>
               ` : buildZeroBalanceActionBtn(st, 'oc-action-btn')));
 
@@ -4622,6 +4688,16 @@ export function renderKmPayoutsView(orders) {
         const phone = btn.getAttribute('data-phone') || '';
         if (!pin || amount <= 0 || (activeInFlightPayoutPins && activeInFlightPayoutPins.has(pin))) return;
 
+        if (btn.getAttribute('data-below-min') === 'true') {
+          const minReq = Number(btn.getAttribute('data-min-required')) || minCashfreeUpi || 500;
+          const remaining = Math.max(0, Math.round((minReq - amount) * 100) / 100);
+          showToast(
+            `⏳ Minimum ₹${formatInr(minReq)} required for Cashfree UPI Payout (currently ₹${formatInr(amount)} — ₹${formatInr(remaining)} more needed). You can settle anytime via Cash.`,
+            'info'
+          );
+          return;
+        }
+
         const rd = (typeof dataService !== 'undefined' && dataService.getRiderByPin) ? dataService.getRiderByPin(pin) : null;
         let targetUpi = (rd && (rd.upiVpa || rd.upi_vpa)) ? String(rd.upiVpa || rd.upi_vpa).trim() : '';
 
@@ -4650,12 +4726,21 @@ export function renderKmPayoutsView(orders) {
         btn.disabled = true;
         btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Sending...`;
 
+        const prevPaidAtMs = Number(rd?.payoutPaidAt ?? rd?.payout_paid_at ?? 0) || 0;
+        const resolvedUpiForBatch = targetUpi || (function() {
+          const rdObj = (typeof dataService !== 'undefined' && dataService.getRiderByPin) ? dataService.getRiderByPin(pin) : null;
+          if (rdObj && rdObj.upiVpa && String(rdObj.upiVpa).trim()) return String(rdObj.upiVpa).trim();
+          const cleanDigits = String(phone || '').replace(/\D/g, '').slice(-10);
+          return cleanDigits.length === 10 ? `${cleanDigits}@upi` : `${pin}@upi`;
+        })();
+        const batchKey = `${pin}_${prevPaidAtMs}_${Math.round(amount * 100)}_${resolvedUpiForBatch.toLowerCase()}`;
+        const retryNonce = pendingCashfreeTransferRetryNonce.get(batchKey) || 0;
+        const deterministicTransferId = buildDeterministicPayoutTransferId(pin, prevPaidAtMs, amount, resolvedUpiForBatch, retryNonce);
+
         try {
           const token = (typeof ensureAdminToken === 'function')
             ? await ensureAdminToken('owner')
             : (sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token') || '');
-          const dateKey = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-          const deterministicTransferId = `payout_${pin}_${dateKey}_${Date.now()}`;
 
           const resp = await fetch('/api/cashfree-payout', {
             method: 'POST',
@@ -4667,37 +4752,46 @@ export function renderKmPayoutsView(orders) {
             body: JSON.stringify({
               riderPin: pin,
               transferId: deterministicTransferId,
+              expectedLastPaidAt: prevPaidAtMs,
               amount,
               phone,
               name,
-              upiVpa: targetUpi || (function() {
-                const rdObj = (typeof dataService !== 'undefined' && dataService.getRiderByPin) ? dataService.getRiderByPin(pin) : null;
-                if (rdObj && rdObj.upiVpa && String(rdObj.upiVpa).trim()) return String(rdObj.upiVpa).trim();
-                const cleanDigits = String(phone || '').replace(/\D/g, '').slice(-10);
-                return cleanDigits.length === 10 ? `${cleanDigits}@upi` : `${pin}@upi`;
-              })()
+              upiVpa: resolvedUpiForBatch
             })
           });
-          const res = await resp.json();
-          if (res && res.success && (res.status === 'SUCCESS' || res.status === 'RECEIVED' || res.status === 'PENDING' || !res.status)) {
+          const res = await resp.json().catch(() => null);
+          if (resp.ok && res && res.success && (res.status === 'SUCCESS' || res.status === 'RECEIVED' || res.status === 'PENDING' || !res.status)) {
+            pendingCashfreeTransferRetryNonce.delete(batchKey);
             const payRes = dataService.markRiderPayoutPaid(pin, amount);
             if (payRes && payRes.serverPromise && typeof payRes.serverPromise.catch === 'function') {
               await payRes.serverPromise.catch(err => {
                 console.warn('[Owner] Failed to persist UPI payout timestamp to server:', err?.message || err);
               });
             }
+            const refTag = res.utr ? ` (UTR: ${res.utr})` : (res.transferId ? ` (Ref: ${res.transferId})` : '');
+            const isPending = res.status === 'PENDING' || res.status === 'RECEIVED';
             playNotificationSound('payout_received');
             triggerDeviceVibration([120, 60, 180]);
-            flashTabTitle('⚡ PAYOUT COMPLETED');
-            showToast(`⚡ Instant Payout of ₹${amount.toLocaleString('en-IN')} sent to ${name} via Cashfree!`, 'success');
+            flashTabTitle(isPending ? '⏳ PAYOUT INITIATED' : '⚡ PAYOUT COMPLETED');
+            showToast(
+              isPending
+                ? `⏳ Cashfree Payout of ₹${amount.toLocaleString('en-IN')} initiated to ${name}${refTag}. Bank status syncs automatically.`
+                : `⚡ Instant Payout of ₹${amount.toLocaleString('en-IN')} sent to ${name} via Cashfree${refTag}!`,
+              'success'
+            );
             sendSystemNotification({
-              title: '⚡ Instant Payout Executed',
-              body: `₹${amount.toLocaleString('en-IN')} transferred to ${name} via Cashfree UPI.`,
+              title: isPending ? '⏳ Cashfree Payout Processing' : '⚡ Instant Payout Executed',
+              body: `₹${amount.toLocaleString('en-IN')} ${isPending ? 'initiated' : 'transferred'} to ${name} via Cashfree UPI${refTag}.`,
               tag: `owner-payout-${pin}`,
               data: { url: '/owner.html' }
             });
           } else {
-            throw new Error(res.message || 'Payout transfer failed');
+            // Only advance retry nonce on explicit validation/transfer rejection (keep same transferId on network/502 errors)
+            const isTransientReachError = String(res?.message || '').toLowerCase().includes('unreachable');
+            if ((resp.status === 400 || resp.status === 404 || (res?.error === 'Payout Failed' && !isTransientReachError))) {
+              pendingCashfreeTransferRetryNonce.set(batchKey, retryNonce + 1);
+            }
+            throw new Error(res?.message || res?.error || `Payout transfer failed (HTTP ${resp.status})`);
           }
         } catch (err) {
           console.error('[OwnerPayout] Instant transfer error:', err);

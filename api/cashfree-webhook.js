@@ -4,6 +4,7 @@
  * Cryptographically verifies and processes Cashfree payment notifications.
  */
 import { verifyCashfreeWebhookSignature, recordVerifiedCashfreePayment, recordVerifiedCashfreeRefund, recordVerifiedCashfreePayoutWebhook } from './_cashfree.js';
+import { invalidateRidersListCache } from './admin-store.js';
 import { invalidateOrderActionMemoryCache } from './order-action.js';
 
 export const config = {
@@ -55,19 +56,34 @@ export default async function handler(req, res) {
     const eventType = payload.type || '';
     const eventData = payload.data || {};
 
-    // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, etc.)
+    // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, TRANSFER_REVERSED, etc.)
     if (eventType.startsWith('TRANSFER_')) {
-      const transferId = String(eventData.transfer_id || eventData.transferId || '');
-      const transferStatus = String(eventData.status || eventType.replace('TRANSFER_', '')).toUpperCase();
-      const utr = String(eventData.utr || '');
-      const amount = Number(eventData.transfer_amount || eventData.amount || 0);
+      const transferObj = eventData.transfer || eventData;
+      const transferId = String(transferObj.transfer_id || transferObj.transferId || eventData.transfer_id || eventData.transferId || '');
+      const transferStatus = String(transferObj.status || eventData.status || eventType.replace('TRANSFER_', '')).toUpperCase();
+      const utr = String(transferObj.transfer_utr || transferObj.utr || eventData.transfer_utr || eventData.utr || '');
+      const amount = Number(transferObj.transfer_amount || transferObj.amount || eventData.transfer_amount || eventData.amount || 0);
+
+      const isTestWebhook = Boolean(
+        typeof process !== 'undefined' && (
+          process.env?.NODE_ENV === 'test' ||
+          process.env?.npm_lifecycle_event === 'test' ||
+          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+        )
+      );
 
       try {
-        await recordVerifiedCashfreePayoutWebhook({
+        const payoutRec = await recordVerifiedCashfreePayoutWebhook({
           transferId,
           transferStatus,
-          amount
+          amount,
+          sb: (isTestWebhook && req?.sb) ? req.sb : null
         });
+        if (payoutRec?.updated) {
+          try {
+            invalidateRidersListCache();
+          } catch {}
+        }
       } catch (payoutErr) {
         console.error('[Cashfree Webhook] Payout update error:', payoutErr?.message);
         return res.status(500).json({

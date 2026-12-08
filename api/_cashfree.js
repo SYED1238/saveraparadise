@@ -11,25 +11,42 @@ import {
   dispatchEmailTask
 } from './_resend.js';
 
-export function getCashfreeConfig() {
-  const appId = process.env.CASHFREE_APP_ID || process.env.VITE_CASHFREE_APP_ID || '';
-  const secretKey = process.env.CASHFREE_SECRET_KEY || '';
-  const env = (process.env.CASHFREE_ENV || 'TEST').toUpperCase();
-  const webhookSecret = process.env.CASHFREE_WEBHOOK_SECRET || secretKey;
+export function getCashfreeConfig(env = null) {
+  const readEnv = (key) => (env && env[key]) || (typeof process !== 'undefined' && process.env && process.env[key]) || '';
+  const appId = readEnv('CASHFREE_APP_ID') || readEnv('VITE_CASHFREE_APP_ID') || '';
+  const secretKey = readEnv('CASHFREE_SECRET_KEY') || '';
+  const envMode = (readEnv('CASHFREE_ENV') || 'TEST').toUpperCase();
+  const webhookSecret = readEnv('CASHFREE_WEBHOOK_SECRET') || secretKey;
 
-  const isProd = env === 'PROD' || env === 'PRODUCTION';
+  const payoutAppId = readEnv('CASHFREE_PAYOUT_APP_ID') || appId;
+  const payoutSecretKey = readEnv('CASHFREE_PAYOUT_SECRET_KEY') || secretKey;
+  const payoutWebhookSecret = readEnv('CASHFREE_PAYOUT_WEBHOOK_SECRET') || payoutSecretKey || webhookSecret;
+  const payoutPublicKey = String(readEnv('CASHFREE_PAYOUT_PUBLIC_KEY') || '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n')
+    .trim();
+
+  const isProd = envMode === 'PROD' || envMode === 'PRODUCTION';
   const pgBaseUrl = isProd ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
   const payoutBaseUrl = isProd ? 'https://payout-api.cashfree.com/payout' : 'https://payout-gamma.cashfree.com/payout';
+  const payoutV2BaseUrl = isProd ? 'https://api.cashfree.com/payout' : 'https://sandbox.cashfree.com/payout';
 
   return {
     appId,
     secretKey,
-    env,
+    env: envMode,
     isProd,
     webhookSecret,
     pgBaseUrl,
     payoutBaseUrl,
-    isConfigured: Boolean(appId && secretKey)
+    payoutV2BaseUrl,
+    payoutAppId,
+    payoutSecretKey,
+    payoutWebhookSecret,
+    payoutPublicKey,
+    isConfigured: Boolean(appId && secretKey),
+    isPayoutConfigured: Boolean(payoutAppId && payoutSecretKey)
   };
 }
 
@@ -730,8 +747,8 @@ function safeCompare(a, b) {
 /**
  * Cryptographically verifies Cashfree Webhook Signature
  */
-export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp) {
-  const cfg = getCashfreeConfig();
+export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp, env = null) {
+  const cfg = getCashfreeConfig(env);
 
   // Replay Protection: Reject webhooks older than 5 minutes
   const tsNum = Number(timestamp);
@@ -742,43 +759,129 @@ export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp) {
     }
   }
 
-  if (!cfg.webhookSecret || !signature || !timestamp || !rawBody) {
+  const candidateSecrets = Array.from(new Set([
+    cfg.webhookSecret,
+    cfg.payoutWebhookSecret,
+    cfg.payoutSecretKey,
+    cfg.secretKey
+  ].filter(Boolean)));
+
+  if (candidateSecrets.length === 0 || !signature || !timestamp || !rawBody) {
     // In production, strictly reject unauthenticated webhooks
-    if (process.env.NODE_ENV === 'production' || cfg.isProd) {
+    if ((typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'production') || cfg.isProd) {
       return false;
     }
     // In dev/test with mock config, permit if unconfigured
-    return !cfg.isConfigured;
+    return !cfg.isConfigured && !cfg.isPayoutConfigured;
   }
 
   try {
     const payload = `${timestamp}${rawBody}`;
-    const expected = crypto
-      .createHmac('sha256', cfg.webhookSecret)
-      .update(payload)
-      .digest('base64');
-    return safeCompare(signature, expected);
+    for (const secret of candidateSecrets) {
+      const expected = crypto
+        .createHmac('sha256', secret)
+        .update(payload)
+        .digest('base64');
+      if (safeCompare(signature, expected)) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
 }
 
+export async function generateCashfreePayoutSignature(clientId, publicKeyPem) {
+  const cleanClientId = String(clientId || '').trim();
+  const normalizedPem = String(publicKeyPem || '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  if (!cleanClientId || !normalizedPem) return null;
+
+  const timestampSec = Math.floor(Date.now() / 1000);
+  const plainData = `${cleanClientId}.${timestampSec}`;
+
+  // Prefer Web Crypto RSA-OAEP SHA-1 for SPKI PEMs (native on Cloudflare Workers & Node 18+)
+  if (normalizedPem.includes('BEGIN PUBLIC KEY') && globalThis.crypto?.subtle) {
+    try {
+      const b64 = normalizedPem
+        .replace(/-----BEGIN [A-Z0-9 ]+-----/gi, '')
+        .replace(/-----END [A-Z0-9 ]+-----/gi, '')
+        .replace(/\s+/g, '');
+      if (!b64) {
+        throw new Error('Empty PEM public key body');
+      }
+      const binStr = atob(b64);
+      const derBytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) derBytes[i] = binStr.charCodeAt(i);
+      const cryptoKey = await globalThis.crypto.subtle.importKey(
+        'spki',
+        derBytes.buffer,
+        { name: 'RSA-OAEP', hash: 'SHA-1' },
+        false,
+        ['encrypt']
+      );
+      const encrypted = await globalThis.crypto.subtle.encrypt(
+        { name: 'RSA-OAEP' },
+        cryptoKey,
+        new TextEncoder().encode(plainData)
+      );
+      const encBytes = new Uint8Array(encrypted);
+      let binOut = '';
+      for (let i = 0; i < encBytes.length; i++) binOut += String.fromCharCode(encBytes[i]);
+      return btoa(binOut);
+    } catch {
+      // Fall through to node:crypto publicEncrypt fallback
+    }
+  }
+
+  const encryptedBuffer = crypto.publicEncrypt(
+    {
+      key: normalizedPem,
+      padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: 'sha1'
+    },
+    Buffer.from(plainData, 'utf8')
+  );
+  return encryptedBuffer.toString('base64');
+}
+
 /**
- * Initiates Instant Rider Nighttime Payout via Cashfree Payouts API
+ * Initiates Instant Rider Nighttime Payout via Cashfree Payouts V2 API
  */
 export async function initiateRiderPayout({
   transferId,
   amount,
   riderPin,
   upiVpa,
+  bankAccountNo = '',
+  bankIfsc = '',
   phone = '',
-  name = 'Delivery Partner'
+  name = 'Delivery Partner',
+  env = null,
+  fetchFn = null
 }) {
-  const cfg = getCashfreeConfig();
-  const cleanAmount = Math.max(1, Math.round(Number(amount) * 100) / 100);
-  const cleanTransferId = String(transferId || `payout_rd_${riderPin}_${Date.now()}`);
+  const cfg = getCashfreeConfig(env);
+  const parsedAmt = Number(amount);
+  if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+    return {
+      success: false,
+      error: 'Valid positive payout amount is required'
+    };
+  }
+  const cleanAmount = Math.max(1, Math.round(parsedAmt * 100) / 100);
+  const cleanPin = String(riderPin || '').trim();
+  const cleanTransferId = String(transferId || `payout_rd_${cleanPin}_${Date.now()}`);
+  const cleanUpi = String(upiVpa || '').trim();
+  const cleanAccount = String(bankAccountNo || '').replace(/\s+/g, '').trim();
+  const cleanIfsc = String(bankIfsc || '').replace(/\s+/g, '').toUpperCase().trim();
+  const httpFetch = typeof fetchFn === 'function' ? fetchFn : fetch;
 
-  if (!cfg.isConfigured) {
+  if (!cfg.isPayoutConfigured) {
     if (cfg.isProd) {
       return {
         success: false,
@@ -790,66 +893,163 @@ export async function initiateRiderPayout({
       isMock: true,
       transferId: cleanTransferId,
       amount: cleanAmount,
-      riderPin,
+      riderPin: cleanPin,
       status: 'SUCCESS',
       utr: `UTR_MOCK_${Date.now()}`,
       paidAt: Date.now(),
-      message: `Simulated Cashfree Payout of ₹${cleanAmount} to rider ${name} (UPI: ${upiVpa || cleanPhone(phone) + '@upi'})`
+      message: `Simulated Cashfree Payout of ₹${cleanAmount} to rider ${name} (UPI: ${cleanUpi || cleanPhone(phone) + '@upi'})`
+    };
+  }
+
+  if (cleanUpi && !/^[^\s@]{2,}@[^\s@]{2,}$/.test(cleanUpi)) {
+    return {
+      success: false,
+      error: 'Invalid rider UPI ID (VPA) format. Expected format like 9876543210@ybl'
+    };
+  }
+
+  if (!cleanUpi && !(cleanAccount && cleanIfsc)) {
+    return {
+      success: false,
+      error: 'Rider UPI ID (VPA) or bank account + IFSC is required for Cashfree Payout'
     };
   }
 
   try {
-    const payload = {
-      transfer_id: cleanTransferId,
-      transfer_amount: cleanAmount,
-      transfer_mode: upiVpa ? 'upi' : 'banktransfer',
-      beneficiary_details: {
-        beneficiary_name: name,
-        beneficiary_contact_details: {
-          phone: cleanPhone(phone)
-        },
-        beneficiary_instrument_details: upiVpa ? { vpa: upiVpa } : undefined
-      },
-      transfer_remarks: `Savera Paradise Night Delivery Payout #${riderPin}`
-    };
-
-    const resp = await fetch(`${cfg.payoutBaseUrl}/transfers`, {
-      method: 'POST',
-      headers: {
-        'x-client-id': cfg.appId,
-        'x-client-secret': cfg.secretKey,
+    const buildHeaders = async () => {
+      const headers = {
+        'x-client-id': cfg.payoutAppId,
+        'x-client-secret': cfg.payoutSecretKey,
         'Content-Type': 'application/json',
         'x-api-version': '2024-01-01'
+      };
+      if (cfg.payoutPublicKey) {
+        const cfSig = await generateCashfreePayoutSignature(cfg.payoutAppId, cfg.payoutPublicKey);
+        if (cfSig) headers['x-cf-signature'] = cfSig;
+      }
+      return headers;
+    };
+
+    const safePinPart = (cleanPin.replace(/[^a-zA-Z0-9_-]/g, '') || 'rider').slice(0, 24);
+    const instrRaw = cleanUpi
+      ? `upi:${cleanUpi.toLowerCase()}`
+      : `bank:${cleanAccount.toUpperCase()}:${cleanIfsc}`;
+    const instrDigest = crypto.createHash('sha256').update(instrRaw).digest('hex').slice(0, 12);
+    let beneficiaryId = `rider_${safePinPart}_${instrDigest}`.slice(0, 50);
+    const beneficiaryName = String(name || 'Delivery Partner')
+      .replace(/[^a-zA-Z\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100) || 'Delivery Partner';
+    const riderPhone = cleanPhone(phone) || '9999999999';
+
+    // 1. Register / ensure beneficiary in Cashfree Payouts V2
+    const beneficiaryPayload = {
+      beneficiary_id: beneficiaryId,
+      beneficiary_name: beneficiaryName,
+      beneficiary_instrument_details: cleanUpi
+        ? { vpa: cleanUpi }
+        : { bank_account_number: cleanAccount, bank_ifsc: cleanIfsc },
+      beneficiary_contact_details: {
+        beneficiary_phone: riderPhone,
+        beneficiary_country_code: '+91'
+      }
+    };
+
+    const benResp = await httpFetch(`${cfg.payoutV2BaseUrl}/beneficiary`, {
+      method: 'POST',
+      headers: await buildHeaders(),
+      body: JSON.stringify(beneficiaryPayload)
+    });
+    const benData = await benResp.json().catch(() => ({}));
+    const benSubcode = String(benData?.subcode || benData?.code || '').toLowerCase();
+    const benMessage = String(benData?.message || '').toLowerCase();
+    const isSameIdExists = benSubcode === 'beneficiary_id_already_exists' || benMessage.includes('given beneficiary_id');
+    const isInstrumentExists = benResp.status === 409 || benSubcode.includes('already_exists') || benMessage.includes('already exists');
+
+    if (!benResp.ok) {
+      if (isSameIdExists) {
+        // Exact hashed beneficiary_id already exists for this normalized UPI/bank
+      } else if (isInstrumentExists) {
+        const inlineExistingId = benData?.data?.beneficiary_id || benData?.beneficiary_id;
+        if (inlineExistingId) {
+          beneficiaryId = String(inlineExistingId);
+        } else if (!cleanUpi && cleanAccount && cleanIfsc) {
+          const lookupResp = await httpFetch(
+            `${cfg.payoutV2BaseUrl}/beneficiary?bank_account_number=${encodeURIComponent(cleanAccount)}&bank_ifsc=${encodeURIComponent(cleanIfsc)}`,
+            { method: 'GET', headers: await buildHeaders() }
+          ).catch(() => null);
+          const lookupData = lookupResp ? await lookupResp.json().catch(() => ({})) : {};
+          const lookedUpId = lookupData?.beneficiary_id || lookupData?.data?.beneficiary_id;
+          if (!lookedUpId) {
+            return {
+              success: false,
+              error: benData?.message || 'Cashfree beneficiary instrument conflict; could not resolve existing beneficiary_id',
+              code: benData?.subcode || benData?.code
+            };
+          }
+          beneficiaryId = String(lookedUpId);
+        } else {
+          return {
+            success: false,
+            error: benData?.message || 'Cashfree beneficiary instrument conflict; could not resolve existing beneficiary_id',
+            code: benData?.subcode || benData?.code
+          };
+        }
+      } else {
+        return {
+          success: false,
+          error: benData?.message || 'Cashfree beneficiary registration failed',
+          code: benData?.subcode || benData?.code
+        };
+      }
+    }
+
+    // 2. Initiate Standard Transfer V2 referencing registered beneficiary_id
+    const transferPayload = {
+      transfer_id: cleanTransferId,
+      transfer_amount: cleanAmount,
+      transfer_mode: cleanUpi ? 'upi' : 'banktransfer',
+      beneficiary_details: {
+        beneficiary_id: beneficiaryId
       },
-      body: JSON.stringify(payload)
+      transfer_remarks: `Savera Paradise Rider Payout ${cleanPin}`.replace(/[^a-zA-Z0-9\s#-]/g, '').slice(0, 70)
+    };
+
+    const resp = await httpFetch(`${cfg.payoutV2BaseUrl}/transfers`, {
+      method: 'POST',
+      headers: await buildHeaders(),
+      body: JSON.stringify(transferPayload)
     });
 
-    const data = await resp.json();
+    const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       return {
         success: false,
-        error: data.message || 'Cashfree Payout initiation failed',
-        code: data.code
+        error: data?.message || 'Cashfree Payout initiation failed',
+        code: data?.subcode || data?.code
       };
     }
 
-    const status = String(data.status || 'PENDING').toUpperCase();
-    if (status === 'FAILED' || status === 'REJECTED') {
+    const status = String(data?.status || 'PENDING').toUpperCase();
+    if (status === 'FAILED' || status === 'REJECTED' || status === 'REVERSED') {
       return {
         success: false,
-        error: data.message || `Cashfree transfer rejected (${status})`,
+        error: data?.status_description || data?.message || `Cashfree transfer rejected (${status})`,
         status,
         transferId: cleanTransferId,
-        code: data.code
+        code: data?.subcode || data?.code
       };
     }
 
     return {
       success: true,
       transferId: cleanTransferId,
+      cfTransferId: data?.cf_transfer_id || null,
+      beneficiaryId,
       amount: cleanAmount,
       status,
-      utr: data.utr || null,
+      utr: data?.transfer_utr || data?.utr || null,
       paidAt: Date.now()
     };
   } catch (err) {
@@ -957,33 +1157,57 @@ export async function recordVerifiedCashfreePayoutWebhook({
   transferId,
   transferStatus,
   amount = 0,
-  env = null
+  env = null,
+  sb: providedSb = null
 }) {
-  const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
-  if (!supabaseUrl || !serviceKey) {
-    return { updated: false };
+  let sb = providedSb;
+  if (!sb) {
+    const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
+    if (!supabaseUrl || !serviceKey) {
+      return { updated: false };
+    }
+    const { createClient } = await import('@supabase/supabase-js');
+    sb = createClient(supabaseUrl, serviceKey);
   }
-  const match = String(transferId || '').match(/^payout_(?:rd_)?([0-9]{4,6})(?:_|$)/);
+  const match = String(transferId || '').match(/^payout_(?:rd_)?([a-zA-Z0-9]{3,12})(?:_|$)/);
   const riderPin = match ? match[1] : '';
   if (!riderPin) {
     return { updated: false };
   }
-  const { createClient } = await import('@supabase/supabase-js');
-  const sb = createClient(supabaseUrl, serviceKey);
   const upperStatus = String(transferStatus || '').toUpperCase();
 
   if (upperStatus === 'SUCCESS') {
-    const updateFields = { payout_paid_at: Date.now() };
-    if (Number(amount) > 0) updateFields.payout_amount_paid = Number(amount);
-    await sb.from('riders').update(updateFields).eq('pin', riderPin);
+    let existing = null;
+    try {
+      const { data } = await sb
+        .from('riders')
+        .select('pin, payout_paid_at, payout_amount_paid')
+        .eq('pin', riderPin)
+        .maybeSingle();
+      existing = data || null;
+    } catch {}
+    const prevPaidAt = Number(existing?.payout_paid_at) || 0;
+    const isRecentSameShift = prevPaidAt > 0 && (Date.now() - prevPaidAt < 16 * 3600 * 1000);
+    const updateFields = {
+      payout_paid_at: Math.max(Date.now(), prevPaidAt)
+    };
+    const amtNum = Number(amount) || 0;
+    if (amtNum > 0) {
+      updateFields.payout_amount_paid = isRecentSameShift
+        ? Math.max(Number(existing?.payout_amount_paid) || 0, amtNum)
+        : amtNum;
+    }
+    const { error } = await sb.from('riders').update(updateFields).eq('pin', riderPin);
+    if (error) throw error;
     return { updated: true, riderPin, status: upperStatus };
   }
 
   if (['FAILED', 'REJECTED', 'REVERSED'].includes(upperStatus)) {
-    await sb.from('riders').update({
+    const { error } = await sb.from('riders').update({
       payout_paid_at: null,
       payout_amount_paid: 0
     }).eq('pin', riderPin);
+    if (error) throw error;
     return { updated: true, riderPin, status: upperStatus };
   }
 
