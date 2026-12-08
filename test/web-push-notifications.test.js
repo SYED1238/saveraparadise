@@ -939,4 +939,162 @@ test('WEB PUSH LIVE LOCK-SCREEN ORDER TRACKING SUITE', async (t) => {
       false
     );
   });
+
+  await t.test('8. Pre-Play-Store Audit Guards: Android TWA OEM fallback, Doze headers, customer isolation & iOS SW resilience', async () => {
+    const swCode = fs.readFileSync(path.join(ROOT_DIR, 'public', 'sw.js'), 'utf8');
+    const mainCode = fs.readFileSync(path.join(ROOT_DIR, 'main.js'), 'utf8');
+    const javaSvc = fs.readFileSync(
+      path.join(ROOT_DIR, 'android-customer-twa', 'app', 'src', 'main', 'java', 'com', 'saveraparadise', 'app', 'SaveraLiveNotificationService.java'),
+      'utf8'
+    );
+    const manifestXml = fs.readFileSync(
+      path.join(ROOT_DIR, 'android-customer-twa', 'app', 'src', 'main', 'AndroidManifest.xml'),
+      'utf8'
+    );
+    const layoutXml = fs.readFileSync(
+      path.join(ROOT_DIR, 'android-customer-twa', 'app', 'src', 'main', 'res', 'layout', 'notification_live_order.xml'),
+      'utf8'
+    );
+    const statIconXml = fs.readFileSync(
+      path.join(ROOT_DIR, 'android-customer-twa', 'app', 'src', 'main', 'res', 'drawable', 'ic_stat_savera.xml'),
+      'utf8'
+    );
+
+    // 8a. Android TWA Delegation Service safety invariants
+    assert.ok(javaSvc.includes('extends DelegationService'));
+    assert.ok(javaSvc.includes('return true;'), 'Must return true when posting custom TWA notification so Chrome skips duplicate');
+    assert.ok(javaSvc.includes('nm.notify(tag, id, notification)'), 'Must notify with exact platformTag and platformId');
+    assert.ok(javaSvc.includes('super.onCancelNotification(platformTag, platformId)'));
+    assert.ok(javaSvc.includes('Android 16 ProgressStyle failed on this ROM; falling back to RemoteViews card.'), 'Must fall back to RemoteViews card when OEM Android 16 ProgressStyle throws');
+    assert.ok(javaSvc.includes('Math.max(0, Math.min(100, stage.progress))'), 'Progress must be clamped 0..100');
+    assert.ok(javaSvc.includes('PendingIntent.FLAG_IMMUTABLE'));
+    assert.ok(statIconXml.includes('#FFFFFFFF'), 'Status bar small icon must be monochrome white');
+    assert.equal(layoutXml.includes('ConstraintLayout'), false, 'RemoteViews layout must not contain ConstraintLayout');
+    assert.ok(manifestXml.includes('com.saveraparadise.app.SaveraLiveNotificationService'));
+    assert.ok(manifestXml.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'));
+    for (const restrictedPerm of ['SYSTEM_ALERT_WINDOW', 'SCHEDULE_EXACT_ALARM', 'READ_PHONE_STATE', 'ACCESS_BACKGROUND_LOCATION']) {
+      assert.equal(manifestXml.includes(restrictedPerm), false, `Restricted permission must not exist: ${restrictedPerm}`);
+    }
+
+    // 8b. Real-world FCM / Apple Doze & HTTP header check (Urgency: high on stage change, normal on silent refresh, TTL)
+    const sentRequests = [];
+    const subBundle = generateSubscriberSubscription('https://fcm.googleapis.com/fcm/send/doze-device-1');
+    const mockFetch = async (url, init) => {
+      sentRequests.push({ url, headers: init.headers });
+      return new Response('', { status: 201 });
+    };
+    const stageRes = await apiWebPush.sendWebPushToSubscription(
+      subBundle.subscription,
+      { title: 'Arriving in 5 mins', body: 'Rider is near', tag: 'savera-order-QB-1', renotify: true, silent: false },
+      { env: validEnv, fetchFn: mockFetch, ttlSeconds: 0 }
+    );
+    assert.equal(stageRes.ok, true);
+    assert.equal(sentRequests[0].headers.Urgency, 'high');
+    assert.equal(sentRequests[0].headers.TTL, '0', 'Explicit ttlSeconds: 0 must be preserved');
+    assert.equal(sentRequests[0].headers['Content-Encoding'], 'aes128gcm');
+    assert.equal(sentRequests[0].headers['Content-Type'], 'application/octet-stream');
+    assert.ok(sentRequests[0].headers.Authorization.startsWith('vapid t='));
+
+    const silentRes = await apiWebPush.sendWebPushToSubscription(
+      subBundle.subscription,
+      { title: 'Arriving in 4 mins', body: 'Nearby', tag: 'savera-order-QB-1', renotify: false, silent: true },
+      { env: validEnv, fetchFn: mockFetch }
+    );
+    assert.equal(silentRes.ok, true);
+    assert.equal(sentRequests[1].headers.Urgency, 'normal');
+    assert.equal(sentRequests[1].headers.TTL, '3600');
+
+    // 8c. Cross-customer isolation in findSubscriptionsForOrder + repeat-order matching
+    const subVictim = generateSubscriberSubscription('https://fcm.googleapis.com/fcm/send/victim-1');
+    const subWrongCustomer = generateSubscriberSubscription('https://fcm.googleapis.com/fcm/send/wrong-cust-2');
+    const isoSb = createPushSubscriptionsMockSb([
+      {
+        endpoint: subVictim.subscription.endpoint,
+        p256dh: subVictim.subscription.keys.p256dh,
+        auth: subVictim.subscription.keys.auth,
+        order_id: 'QB-8801',
+        customer_phone: '9876543210'
+      },
+      {
+        // Even if order_id somehow matched, different customer_phone must be blocked
+        endpoint: subWrongCustomer.subscription.endpoint,
+        p256dh: subWrongCustomer.subscription.keys.p256dh,
+        auth: subWrongCustomer.subscription.keys.auth,
+        order_id: '#QB-8801',
+        customer_phone: '9999999999'
+      }
+    ]);
+    const isolatedList = await apiWebPush.findSubscriptionsForOrder({
+      orderId: '#QB-8801',
+      customerPhone: '+91 98765 43210',
+      sb: isoSb
+    });
+    assert.equal(isolatedList.length, 1);
+    assert.equal(isolatedList[0].endpoint, subVictim.subscription.endpoint);
+
+    // Repeat Order #2 on same customer phone still matches Victim's active endpoint cleanly
+    const repeatOrderList = await apiWebPush.findSubscriptionsForOrder({
+      orderId: '#QB-9999',
+      customerPhone: '9876543210',
+      sb: isoSb
+    });
+    assert.equal(repeatOrderList.length, 1);
+    assert.equal(repeatOrderList[0].endpoint, subVictim.subscription.endpoint);
+
+    // 8d. iOS Safari 16.4+ SW resilience: unsupported vibrate/actions omitted + throws fall back to safe showNotification
+    const listeners = {};
+    const shownCalls = [];
+    let failFirst = true;
+    const safariSandbox = {
+      self: {
+        location: { origin: 'https://saveraparadise.foodbliz.in' },
+        addEventListener(type, fn) { listeners[type] = fn; },
+        registration: {
+          showNotification(title, opts) {
+            if (failFirst) {
+              failFirst = false;
+              return Promise.reject(new TypeError('Simulated WebKit strict option error'));
+            }
+            shownCalls.push({ title, opts });
+            return Promise.resolve();
+          }
+        },
+        skipWaiting() {}
+      },
+      Notification: { prototype: {} }, // No actions, vibrate, or image supported on iOS Safari
+      clients: { matchAll: () => Promise.resolve([]), openWindow: () => Promise.resolve(null) },
+      URL,
+      encodeURIComponent,
+      caches: { open: () => Promise.resolve({ addAll: () => Promise.resolve() }), keys: () => Promise.resolve([]), delete: () => Promise.resolve() },
+      fetch: () => Promise.resolve(new Response('ok')),
+      Promise,
+      Response,
+      Headers,
+      console
+    };
+    vm.runInNewContext(swCode, safariSandbox);
+    let waitP = null;
+    listeners.push({
+      data: {
+        json: () => ({
+          title: 'Order Confirmed · Savera Paradise',
+          body: 'Kitchen accepted your order #QB-222',
+          image: '/banner.png',
+          orderId: 'QB-222'
+        })
+      },
+      waitUntil(p) { waitP = p; }
+    });
+    await waitP;
+    assert.equal(shownCalls.length, 1, 'Safari fallback must guarantee showNotification succeeds so subscription is never revoked');
+    assert.equal(shownCalls[0].opts.vibrate, undefined);
+    assert.equal(shownCalls[0].opts.actions, undefined);
+    assert.equal(shownCalls[0].opts.icon, '/icon-192.png');
+
+    // 8e. Cold-start ?trackOrder uses syncCustomerActiveOrders & guards against Cashfree payment_return
+    assert.ok(mainCode.includes("urlParams.has('trackOrder') && !urlParams.has('payment_return')"));
+    assert.ok(mainCode.includes('dataService.syncCustomerActiveOrders(true)'));
+    assert.equal(mainCode.includes('dataService.syncOrders'), false, 'Non-existent dataService.syncOrders must never be referenced');
+    assert.ok(mainCode.includes('function resolveCustomerPhoneForOrder'));
+  });
 });

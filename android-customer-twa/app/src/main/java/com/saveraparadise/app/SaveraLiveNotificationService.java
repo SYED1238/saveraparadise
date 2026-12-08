@@ -130,15 +130,28 @@ public class SaveraLiveNotificationService extends DelegationService {
 
             Notification customNotification;
             if (Build.VERSION.SDK_INT >= 36) {
-                customNotification = buildAndroid16PromotedOrderNotification(
-                        title,
-                        body,
-                        stage,
-                        onlyAlertOnce,
-                        whenTs,
-                        contentIntent,
-                        deleteIntent
-                );
+                try {
+                    customNotification = buildAndroid16PromotedOrderNotification(
+                            title,
+                            body,
+                            stage,
+                            onlyAlertOnce,
+                            whenTs,
+                            contentIntent,
+                            deleteIntent
+                    );
+                } catch (Throwable oemErr) {
+                    Log.w(TAG, "Android 16 ProgressStyle failed on this ROM; falling back to RemoteViews card.", oemErr);
+                    customNotification = buildLegacyCardOrderNotification(
+                            title,
+                            body,
+                            stage,
+                            onlyAlertOnce,
+                            whenTs,
+                            contentIntent,
+                            deleteIntent
+                    );
+                }
             } else {
                 customNotification = buildLegacyCardOrderNotification(
                         title,
@@ -221,12 +234,13 @@ public class SaveraLiveNotificationService extends DelegationService {
             @Nullable PendingIntent contentIntent,
             @Nullable PendingIntent deleteIntent
     ) {
+        int clampedProgress = Math.max(0, Math.min(100, stage.progress));
         int segmentColorRes = resolveAccentColorRes(stage);
         int segmentColor = ContextCompat.getColor(this, segmentColorRes);
         int brandColor = ContextCompat.getColor(this, R.color.savera_notif_brand);
 
         Notification.ProgressStyle progressStyle = new Notification.ProgressStyle()
-                .setProgress(stage.progress)
+                .setProgress(clampedProgress)
                 .setStyledByProgress(true)
                 .addProgressSegment(new Notification.ProgressStyle.Segment(100).setColor(segmentColor))
                 .setProgressStartIcon(Icon.createWithResource(this, R.drawable.ic_notif_bag))
@@ -274,11 +288,12 @@ public class SaveraLiveNotificationService extends DelegationService {
             @Nullable PendingIntent contentIntent,
             @Nullable PendingIntent deleteIntent
     ) {
+        int clampedProgress = Math.max(0, Math.min(100, stage.progress));
         RemoteViews cardViews = new RemoteViews(getPackageName(), R.layout.notification_live_order);
         cardViews.setTextViewText(R.id.tv_order_title, title);
         cardViews.setTextViewText(R.id.tv_order_subtitle, body);
         cardViews.setImageViewResource(R.id.iv_stage_icon, stage.iconRes);
-        cardViews.setProgressBar(R.id.pb_order_progress, 100, stage.progress, false);
+        cardViews.setProgressBar(R.id.pb_order_progress, 100, clampedProgress, false);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID_LIVE_ORDERS)
                 .setSmallIcon(R.drawable.ic_stat_savera)

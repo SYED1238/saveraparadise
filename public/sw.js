@@ -207,27 +207,51 @@ self.addEventListener('push', (event) => {
     ? false
     : (typeof data.renotify === 'boolean' ? data.renotify : true);
 
+  const notifProto = typeof Notification !== 'undefined' && Notification.prototype ? Notification.prototype : null;
+  const supportsActions = !notifProto || ('actions' in notifProto);
+  const supportsVibrate = !notifProto || ('vibrate' in notifProto);
+  const supportsImage = !notifProto || ('image' in notifProto);
+
+  const body = data.body || 'Your order status has updated!';
+  const notifData = {
+    url: resolvedUrl,
+    orderId: cleanOrderId
+  };
+
   const options = {
-    body: data.body || 'Your order status has updated!',
+    body,
     icon: data.icon || '/icon-192.png',
     badge: data.badge || '/icon-192.png',
-    ...(data.image ? { image: data.image } : {}),
+    ...(data.image && supportsImage ? { image: data.image } : {}),
     tag,
     renotify,
     silent,
-    data: {
-      url: resolvedUrl,
-      orderId: cleanOrderId
-    },
-    ...(silent ? {} : { vibrate: [200, 100, 200] }),
+    data: notifData,
+    ...(!silent && supportsVibrate ? { vibrate: [200, 100, 200] } : {}),
     requireInteraction: typeof data.requireInteraction === 'boolean' ? data.requireInteraction : false,
-    actions: [
-      { action: 'open_order', title: '👀 Track Order' },
-      { action: 'dismiss', title: '✕ Dismiss' }
-    ]
+    ...(supportsActions
+      ? {
+          actions: [
+            { action: 'open_order', title: '👀 Track Order' },
+            { action: 'dismiss', title: '✕ Dismiss' }
+          ]
+        }
+      : {})
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    Promise.resolve()
+      .then(() => self.registration.showNotification(title, options))
+      .catch(() =>
+        self.registration.showNotification(title, {
+          body,
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          tag,
+          data: notifData
+        })
+      )
+  );
 });
 
 // Notification Click Event - Focus or Open /?trackOrder=<orderId>

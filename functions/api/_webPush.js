@@ -770,12 +770,18 @@ export async function findSubscriptionsForOrder({
     }
   }
 
+  const targetPhone10 = normalizeCustomerPhone(customerPhone);
   const deduped = new Map();
   for (const r of rows) {
     const ep = sanitizeHttpsEndpoint(r?.endpoint);
-    if (ep && !deduped.has(ep)) {
-      deduped.set(ep, r);
+    if (!ep || deduped.has(ep)) continue;
+    const rowPhone10 = normalizeCustomerPhone(r?.customer_phone);
+    // Strict customer isolation: never leak an order notification to a subscription
+    // explicitly bound to a different customer's phone number.
+    if (targetPhone10 && rowPhone10 && rowPhone10 !== targetPhone10) {
+      continue;
     }
+    deduped.set(ep, r);
   }
   return Array.from(deduped.values());
 }
@@ -819,11 +825,14 @@ export async function sendWebPushToSubscription(
     ]);
 
     const resolvedUrgency = urgency || (payload && payload.silent ? 'normal' : 'high');
+    const resolvedTtl = Number.isFinite(Number(ttlSeconds))
+      ? Math.max(0, Math.floor(Number(ttlSeconds)))
+      : 3600;
     const pushRes = await doFetch(endpoint, {
       method: 'POST',
       headers: {
         Authorization: authorization,
-        TTL: String(Math.max(0, Math.floor(Number(ttlSeconds) || 3600))),
+        TTL: String(resolvedTtl),
         Urgency: resolvedUrgency,
         'Content-Type': 'application/octet-stream',
         'Content-Encoding': 'aes128gcm'
