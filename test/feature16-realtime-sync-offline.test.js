@@ -121,18 +121,13 @@ describe('FEATURE #16: MULTI-DEVICE REAL-TIME SYNC, SUPABASE CHANNELS & OFFLINE 
     ];
     dataService.saveOrders(list);
 
-    // Mock supabase.from to simulate server status reversal rejection
-    const origFrom = supabase.from;
-    supabase.from = () => ({
-      update: () => ({
-        or: () => ({
-          neq: async () => ({
-            error: {
-              message: 'Cannot reverse status from delivered to cooking (pipeline monotonicity violation)',
-              code: 'P0001'
-            }
-          })
-        })
+    // Mock fetch (/api/order-action) to simulate authoritative server status reversal rejection
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        error: 'Cannot reverse status from delivered to cooking (pipeline monotonicity violation)'
       })
     });
 
@@ -143,7 +138,7 @@ describe('FEATURE #16: MULTI-DEVICE REAL-TIME SYNC, SUPABASE CHANNELS & OFFLINE 
       assert.ok(target, 'Order must exist');
       assert.strictEqual(Boolean(target.pendingStatusSync), false, 'Must clear pendingStatusSync on server reversal error to break deadlock');
     } finally {
-      supabase.from = origFrom;
+      globalThis.fetch = origFetch;
     }
   });
 

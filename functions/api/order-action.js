@@ -34,7 +34,9 @@ import {
 } from './_resend.js';
 import {
   notifyOrderStatusPush,
-  dispatchWebPushTask
+  dispatchWebPushTask,
+  verifyPushCustomerSession,
+  normalizeCustomerPhone
 } from './_webPush.js';
 
 const KITCHEN_POLL_CACHE_TTL_MS = 25000;
@@ -2886,7 +2888,7 @@ export async function onRequest(context) {
         return jsonResponse({ success: true, riders: safeRows }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
-      // 2. Verified Guest Customer Order Tracking (Requires Order ID + Tracking Token)
+      // 2. Verified Customer Order Tracking (Order Tracking Token + Optional Verified Customer JWT)
       case 'track_orders': {
         const orderIds = Array.isArray(body.orderIds) ? body.orderIds : (body.orderId ? [body.orderId] : []);
         const tokensMap = (body.trackingTokens && typeof body.trackingTokens === 'object') ? body.trackingTokens : {};
@@ -2894,30 +2896,99 @@ export async function onRequest(context) {
           tokensMap[body.orderId] = body.trackingToken;
         }
 
-        if (orderIds.length === 0) {
+        const rawAuth = request.headers.get('authorization') || request.headers.get('Authorization') || '';
+        const bearerMatch = rawAuth.match(/^Bearer\s+(.+)$/i);
+        const candidateJwt = bearerMatch ? bearerMatch[1].trim() : '';
+        let jwtUser = null;
+        if (candidateJwt && candidateJwt.split('.').length === 3) {
+          const jwtRes = await verifyPushCustomerSession(candidateJwt, pushEnv, pushFetchFn);
+          if (jwtRes?.valid && jwtRes.user?.id) {
+            jwtUser = jwtRes.user;
+          } else if (orderIds.length === 0) {
+            return jsonResponse({ error: jwtRes?.error || 'Unauthorized customer session' }, 401, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        if (orderIds.length === 0 && !jwtUser) {
           return jsonResponse({ success: true, orders: [] }, 200, Object.fromEntries(corsHeaders.entries()));
         }
 
-        const cleanIds = orderIds.map(id => String(id || '').replace(/^#/, '')).filter(Boolean);
-        const idVariants = [];
-        cleanIds.forEach(id => {
-          idVariants.push(id);
-          idVariants.push(`#${id}`);
-        });
+        const mergedById = new Map();
 
-        const { data, error } = await sb
-          .from('orders')
-          .select('*')
-          .in('id', idVariants);
-        if (error) throw error;
+        if (orderIds.length > 0) {
+          const cleanIds = orderIds
+            .map(id => String(id || '').replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, ''))
+            .filter(Boolean)
+            .slice(0, 60);
+          if (cleanIds.length > 0) {
+            const idVariants = [];
+            cleanIds.forEach(id => {
+              idVariants.push(id);
+              idVariants.push(`#${id}`);
+            });
 
-        // Strictly filter to orders that match the caller's tracking token
-        const verifiedOrders = (data || []).filter(o => {
-          if (!o) return false;
-          const cleanId = String(o.id).replace(/^#/, '');
-          const expectedToken = tokensMap[o.id] || tokensMap[cleanId] || tokensMap[`#${cleanId}`];
-          return Boolean(expectedToken && o.tracking_token && expectedToken === o.tracking_token);
-        });
+            const { data, error } = await sb
+              .from('orders')
+              .select('*')
+              .in('id', idVariants);
+            if (error) throw error;
+
+            // Strictly filter to orders that match the caller's tracking token
+            (data || []).forEach(o => {
+              if (!o) return;
+              const cleanId = String(o.id).replace(/^#/, '');
+              const expectedToken = tokensMap[o.id] || tokensMap[cleanId] || tokensMap[`#${cleanId}`];
+              if (expectedToken && o.tracking_token && safeEqual(String(expectedToken), String(o.tracking_token))) {
+                mergedById.set(cleanId, o);
+              }
+            });
+          }
+        }
+
+        if (jwtUser) {
+          const safeUid = String(jwtUser.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+          const emailConfirmed = jwtUser.email_confirmed_at !== null;
+          const rawEmail = emailConfirmed ? String(jwtUser.email || '').trim().toLowerCase() : '';
+          const safeEmail = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(rawEmail) ? rawEmail : '';
+          const cleanPhone10 = normalizeCustomerPhone(jwtUser.phone || '');
+          const phoneVariants = [];
+          if (cleanPhone10) {
+            phoneVariants.push(cleanPhone10);
+            if (cleanPhone10.length === 10) {
+              phoneVariants.push(`91${cleanPhone10}`, `+91${cleanPhone10}`);
+            }
+          }
+
+          const orFilters = [];
+          if (safeUid) orFilters.push(`user_id.eq.${safeUid}`);
+          if (safeEmail) orFilters.push(`customer_email.eq.${safeEmail}`);
+          phoneVariants.forEach(pv => {
+            if (/^\+?[0-9]{6,15}$/.test(pv)) {
+              orFilters.push(`customer_phone.eq.${pv}`);
+            }
+          });
+
+          if (orFilters.length > 0) {
+            const { data: jwtData, error: jwtErr } = await sb
+              .from('orders')
+              .select('*')
+              .or(orFilters.join(','))
+              .order('created_at', { ascending: false })
+              .limit(50);
+            if (jwtErr) throw jwtErr;
+            (jwtData || []).forEach(o => {
+              if (!o || !o.id) return;
+              const cleanId = String(o.id).replace(/^#/, '');
+              if (!mergedById.has(cleanId)) {
+                mergedById.set(cleanId, o);
+              }
+            });
+          }
+        }
+
+        const verifiedOrders = Array.from(mergedById.values()).sort(
+          (a, b) => Number(b?.created_at || 0) - Number(a?.created_at || 0)
+        );
 
         let finalTrackedOrders = verifiedOrders;
         const hasPendingOrMidpay = verifiedOrders.some(o => {

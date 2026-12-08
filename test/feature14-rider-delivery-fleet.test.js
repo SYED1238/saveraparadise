@@ -43,9 +43,16 @@ test('FEATURE #14: RIDER DELIVERY FLEET, 4-DIGIT BAG CLAIMING, GPS & PROOF OF DE
     assert.match(dataServiceJs, /o\.status !== 'delivered' && o\.status !== 'cancelled' && o\.status !== 'undelivered'/, 'findOrderByBagCode must exclude undelivered orders');
   });
 
-  await t.test('5. claimOrderByBagCode guards Supabase update with status = ready_for_pickup', () => {
-    assert.match(dataServiceJs, /\.update\(fullPayload\)\s*\.eq\('id', targetId\)\s*\.eq\('status', 'ready_for_pickup'\)/, 'claimOrderByBagCode must guard Supabase update against concurrent claims');
+  await t.test('5. claimOrderByBagCode routes via _orderAction without direct anon orders write and server guards status', () => {
+    const fnStart = dataServiceJs.indexOf('claimOrderByBagCode(');
+    const fnEnd = dataServiceJs.indexOf('_parseSettlementTs(', fnStart);
+    const claimBody = dataServiceJs.slice(fnStart, fnEnd);
+    assert.ok(fnStart !== -1 && fnEnd > fnStart, 'Must locate claimOrderByBagCode in dataService.js');
+    assert.match(claimBody, /this\._orderAction\(['"]claim_order['"]/, 'claimOrderByBagCode must route pickup claims via _orderAction');
+    assert.doesNotMatch(claimBody, /supabase\.from\(['"]orders['"]\)/, 'claimOrderByBagCode must never fall back to direct browser supabase.from("orders") writes');
     assert.match(dataServiceJs, /order\._optimisticTimestamp = Date\.now\(\);/, 'claimOrderByBagCode must set _optimisticTimestamp');
+    const cfOrderAction = fs.readFileSync(path.join(rootDir, 'functions', 'api', 'order-action.js'), 'utf8');
+    assert.match(cfOrderAction, /\.in\('status', \['ready_for_pickup', 'on_the_way'\]\)/, 'Server claim_order must guard concurrent claims by status');
   });
 
   await t.test('6. delivery.js dynamically derives known rider PINs from roster', () => {

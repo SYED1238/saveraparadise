@@ -88,9 +88,17 @@ test('FEATURE #13: KITCHEN ADMIN POS, ORDER LIFECYCLE, SOUNDBOX ALARMS & THERMAL
     assert.match(dataServiceJs, /order\.cancelledAt = Date\.now\(\);\s*order\._optimisticTimestamp = Date\.now\(\);/, 'Cancellation must set _optimisticTimestamp to protect against sync reverts');
   });
 
-  await t.test('11. updateOrderStatus guards Supabase update with .neq("status", "cancelled")', () => {
-    assert.match(dataServiceJs, /update\(fullPayload\)\.eq\('id', targetId\)\.neq\('status', 'cancelled'\)/, 'Forward status progression must never overwrite an already cancelled order in Supabase');
-    assert.match(dataServiceJs, /update\(basePayload\)\.eq\('id', targetId\)\.neq\('status', 'cancelled'\)/, 'Fallback update must also prevent overwriting cancelled status in Supabase');
+  await t.test('11. updateOrderStatus routes via _orderAction (never direct anon orders write) and server guards cancelled orders', () => {
+    const fnStart = dataServiceJs.indexOf('updateOrderStatus(orderId');
+    const fnEnd = dataServiceJs.indexOf('updateOrder(orderId', fnStart);
+    const updateStatusBody = dataServiceJs.slice(fnStart, fnEnd);
+    assert.ok(fnStart !== -1 && fnEnd > fnStart, 'Must locate updateOrderStatus in dataService.js');
+    assert.match(updateStatusBody, /this\._orderAction\(['"]update_status['"]/, 'updateOrderStatus must delegate mutations through _orderAction');
+    assert.doesNotMatch(updateStatusBody, /supabase\.from\(['"]orders['"]\)/, 'updateOrderStatus must never execute direct browser supabase.from("orders") writes');
+    const cfOrderAction = fs.readFileSync(path.join(rootDir, 'functions', 'api', 'order-action.js'), 'utf8');
+    const apiOrderAction = fs.readFileSync(path.join(rootDir, 'api', 'order-action.js'), 'utf8');
+    assert.match(cfOrderAction, /\['delivered', 'undelivered', 'cancelled'\]\.includes\(existing\.status\)/, 'CF order-action must block mutating cancelled orders');
+    assert.match(apiOrderAction, /\['delivered', 'undelivered', 'cancelled'\]\.includes\(existing\.status\)/, 'Node order-action must block mutating cancelled orders');
   });
 
   await t.test('12. syncOfflinePendingOrders drains pendingStatusSync orders to Supabase', () => {

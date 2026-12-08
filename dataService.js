@@ -5103,8 +5103,11 @@ class QuickBiteDataService {
                     eta: orderData.eta || '20 - 30 Minutes',
                     deliveredAt: orderData.deliveredAt ? Number(orderData.deliveredAt) : undefined,
                     cancellationReason: orderData.cancellationReason,
-                    cashCollected: typeof orderData.cashCollected === 'number' ? orderData.cashCollected : orderData.cash_collected,
+                    cashCollected: fullPayload.cash_collected,
                     paymentStatus: orderData.paymentStatus,
+                    paymentMethod: fullPayload.payment_method,
+                    assignedRiderPin: fullPayload.assigned_rider_pin,
+                    pickupCode: fullPayload.pickup_code,
                     doorstepUpi: orderData.doorstepUpi,
                     isPaidOnline: orderData.isPaidOnline
                   });
@@ -5114,47 +5117,25 @@ class QuickBiteDataService {
                     anySynced = true;
                   }
                 } catch (actionErr) {
-                  const errStatus = Number(actionErr?.status || actionErr?.statusCode) || 0;
+                  const errStatus = Number(actionErr?.status || actionErr?.data?.status || actionErr?.statusCode) || 0;
                   const errMsg = String(actionErr?.message || '').toLowerCase();
-                  if ([400, 403, 404, 409].includes(errStatus) || errMsg.includes('cannot reverse') || errMsg.includes('terminal') || errMsg.includes('illegal')) {
+                  const isTerminalOrReversal =
+                    errMsg.includes('cannot reverse') ||
+                    errMsg.includes('reversal') ||
+                    errMsg.includes('terminal') ||
+                    errMsg.includes('illegal') ||
+                    actionErr?.code === 'P0001' ||
+                    actionErr?.code === '23514';
+                  if ([400, 403, 404, 409].includes(errStatus) || isTerminalOrReversal) {
                     authoritativeRejection = true;
                     console.warn('[DataService] Authoritative rejection during pending status sync, discarding stale mutation:', actionErr?.message);
                     delete orderData.pendingStatusSync;
                     anySynced = true;
+                  } else if (errMsg.includes('fetch failed') || errMsg.includes('networkerror') || errMsg.includes('network')) {
+                    console.warn('[DataService] Network unavailable while retrying pending status for ' + orderData.id + '. Retaining pendingStatusSync.');
+                    break;
                   } else {
-                    console.warn('[DataService] Pending status sync via /api/order-action failed, attempting fallback:', actionErr?.message);
-                  }
-                }
-
-                if (!orderActionSuccess && !authoritativeRejection && supabase) {
-                  const query = supabase.from('orders')
-                    .update(fullPayload)
-                    .or(`id.eq.${cleanId},id.eq.${hashId}`)
-                    .neq('status', 'cancelled');
-
-                  const res = (query && typeof query.select === 'function')
-                    ? await query.select('id')
-                    : await query;
-
-                  const { data: updatedRows, error } = res || {};
-
-                  if (!error) {
-                    if (Array.isArray(updatedRows) && updatedRows.length === 0) {
-                      console.warn(`[DataService] Supabase update affected 0 rows for ${orderData.id} (RLS block or non-matching row). Retaining pendingStatusSync.`);
-                    } else {
-                      delete orderData.pendingStatusSync;
-                      anySynced = true;
-                    }
-                  } else {
-                    const errMsg = String(error?.message || '').toLowerCase();
-                    const isTerminalOrReversal = errMsg.includes('reversal') || errMsg.includes('cannot reverse') || errMsg.includes('terminal') || errMsg.includes('cancelled');
-                    if (isTerminalOrReversal || error?.code === 'P0001' || error?.code === '23514') {
-                      console.warn('[DataService] Status update rejected by server rule for ' + orderData.id + '. Dropping stale pending status sync:', error?.message);
-                      delete orderData.pendingStatusSync;
-                      anySynced = true;
-                    } else if (errMsg.includes('fetch failed') || errMsg.includes('networkerror')) {
-                      break;
-                    }
+                    console.warn('[DataService] Pending status sync via /api/order-action deferred (retaining pendingStatusSync):', actionErr?.message);
                   }
                 }
               }
@@ -5417,10 +5398,24 @@ class QuickBiteDataService {
    * Securely sync only orders belonging to the authenticated customer.
    * Prevents leaking other customer names, phones, and addresses.
    */
+  async _getAuthenticatedSupabaseSession() {
+    if (!supabase?.auth || typeof supabase.auth.getSession !== 'function') return null;
+    try {
+      const res = await supabase.auth.getSession();
+      const session = res?.data?.session || null;
+      if (session?.access_token && session?.user?.id) {
+        return session;
+      }
+    } catch {}
+    return null;
+  }
+
   async syncCustomerOrdersFromSupabase(userId = null, email = null, phone = null, force = false) {
     let sessionIds = this.getMyOrderIds();
+    const authSession = await this._getAuthenticatedSupabaseSession();
+    const customerAccessToken = authSession?.access_token || '';
 
-    if (!userId && !email && !phone && sessionIds.length === 0) return;
+    if (!userId && !email && !phone && !customerAccessToken && sessionIds.length === 0) return;
 
     if (!force && Date.now() - this._lastCustomerOrdersSyncTime < 6000) return;
     if (this._isSyncingCustomerOrders) {
@@ -5433,41 +5428,8 @@ class QuickBiteDataService {
       try {
         await this.syncOfflinePendingOrders();
 
-        let query = supabase
-          .from('orders')
-          .select('*')
-          .order('created_at', { ascending: false });
-
-        // Server-side filter to only fetch customer's own orders (eliminates stranger data egress)
-        const filterParts = [];
-        const safeUserId = userId ? String(userId).replace(/[^a-zA-Z0-9_\-]/g, '') : '';
-        const safeEmail = (email && typeof email === 'string' && email.includes('@'))
-          ? email.trim().replace(/[^\w@.+%-]/g, '')
-          : '';
-        const safePhone = phone ? String(phone).replace(/[^0-9+]/g, '') : '';
-
-        if (safeUserId) filterParts.push(`user_id.eq.${safeUserId}`);
-        if (safeEmail) filterParts.push(`customer_email.eq.${safeEmail}`);
-        if (safePhone) filterParts.push(`customer_phone.eq.${safePhone}`);
-        if (sessionIds && sessionIds.length > 0) {
-          const allVariantIds = new Set();
-          sessionIds.forEach(id => {
-            if (!id) return;
-            const strId = String(id).trim();
-            const clean = strId.replace(/^#/, '').trim();
-            if (clean) {
-              allVariantIds.add(clean);
-              allVariantIds.add(`#${clean}`);
-            }
-          });
-          const idList = Array.from(allVariantIds).slice(0, 40);
-          if (idList.length > 0) {
-            filterParts.push(`id.in.(${idList.map(i => `"${i}"`).join(',')})`);
-          }
-        }
-
-        if (filterParts.length > 0) {
-          query = query.or(filterParts.join(','));
+        if (!customerAccessToken && sessionIds.length === 0) {
+          return;
         }
 
         let data = null;
@@ -5477,27 +5439,21 @@ class QuickBiteDataService {
           const tokens = (typeof localStorage !== 'undefined')
             ? JSON.parse(localStorage.getItem('quickbite_tracking_tokens') || '{}')
             : {};
-          if (sessionIds && sessionIds.length > 0) {
-            const trackRes = await this._orderAction('track_orders', { orderIds: sessionIds, trackingTokens: tokens });
+          if ((sessionIds && sessionIds.length > 0) || customerAccessToken) {
+            const trackRes = await this._orderAction('track_orders', {
+              orderIds: sessionIds,
+              trackingTokens: tokens,
+              ...(customerAccessToken ? { accessToken: customerAccessToken } : {})
+            });
             if (trackRes && Array.isArray(trackRes.orders)) {
               trackedOrders = trackRes.orders;
             }
           }
-        } catch {}
-
-        let sbOrders = [];
-        if (supabase && (safeUserId || safeEmail || safePhone)) {
-          try {
-            const sbRes = await query.limit(50);
-            if (sbRes && Array.isArray(sbRes.data)) {
-              sbOrders = sbRes.data;
-            } else if (sbRes && sbRes.error) {
-              error = sbRes.error;
-            }
-          } catch (qErr) {
-            error = qErr;
-          }
+        } catch (trackErr) {
+          error = trackErr;
         }
+
+        const sbOrders = [];
 
         // Merge trackedOrders and authenticated sbOrders, deduplicating by normalized ID
         const mergedMap = new Map();
@@ -6173,6 +6129,13 @@ class QuickBiteDataService {
   async _orderAction(action, payload = {}) {
     if (typeof window === 'undefined') return null;
     try {
+      const requestPayload = (payload && typeof payload === 'object') ? { ...payload } : {};
+      let customerJwt = '';
+      if (typeof requestPayload.accessToken === 'string') {
+        customerJwt = requestPayload.accessToken.trim();
+        delete requestPayload.accessToken;
+      }
+
       let targetRole = null;
       if (this.portalType === 'delivery' || action === 'sync_rider_profile' || action === 'request_cash_handover' || action === 'rider_at_doorstep' || action === 'cancel_doorstep_wait' || action === 'claim_order' || action === 'assign_order' || (action === 'set_rider_duty' && this.portalType !== 'owner' && this.portalType !== 'admin')) {
         targetRole = 'rider';
@@ -6185,57 +6148,68 @@ class QuickBiteDataService {
       }
 
       let token = null;
-      if (typeof sessionStorage !== 'undefined') {
-        if (targetRole === 'rider') {
-          token = sessionStorage.getItem('quickbite_rider_token');
-        } else if (targetRole === 'corner') {
-          token = sessionStorage.getItem('quickbite_corner_token');
-        } else if (targetRole === 'owner') {
-          token = sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token');
-        } else if (targetRole === 'admin') {
-          token = sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token');
-        } else {
-          token = sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_rider_token') || sessionStorage.getItem('quickbite_corner_token');
+      if (action === 'track_orders') {
+        if (!customerJwt && this.portalType === 'customer') {
+          const session = await this._getAuthenticatedSupabaseSession();
+          customerJwt = session?.access_token || '';
         }
-      }
-
-      if (!token && typeof localStorage !== 'undefined') {
-        if (targetRole === 'rider') {
-          token = localStorage.getItem('quickbite_rider_token');
-          if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_rider_token', token);
-        } else if (targetRole === 'corner') {
-          token = localStorage.getItem('quickbite_corner_token');
-          if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_corner_token', token);
-        } else if (targetRole === 'owner') {
-          token = localStorage.getItem('quickbite_owner_token') || localStorage.getItem('quickbite_admin_token');
-          if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_owner_token', token);
-        } else if (targetRole === 'admin') {
-          token = localStorage.getItem('quickbite_admin_token') || localStorage.getItem('quickbite_owner_token');
-          if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_admin_token', token);
-        } else {
-          token = localStorage.getItem('quickbite_admin_token') || localStorage.getItem('quickbite_owner_token') || localStorage.getItem('quickbite_rider_token') || localStorage.getItem('quickbite_corner_token');
+        token = customerJwt || null;
+      } else {
+        if (typeof sessionStorage !== 'undefined') {
+          if (targetRole === 'rider') {
+            token = sessionStorage.getItem('quickbite_rider_token');
+          } else if (targetRole === 'corner') {
+            token = sessionStorage.getItem('quickbite_corner_token');
+          } else if (targetRole === 'owner') {
+            token = sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token');
+          } else if (targetRole === 'admin') {
+            token = sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token');
+          } else {
+            token = sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_rider_token') || sessionStorage.getItem('quickbite_corner_token');
+          }
         }
-      }
 
-      if (typeof ensureAdminToken === 'function') {
-        const roleForRefresh = targetRole || (token ? (sessionStorage?.getItem('quickbite_rider_token') === token ? 'rider' : (sessionStorage?.getItem('quickbite_corner_token') === token ? 'corner' : (sessionStorage?.getItem('quickbite_owner_token') === token ? 'owner' : 'admin'))) : null);
-        if (roleForRefresh) {
-          try {
-            const freshToken = await ensureAdminToken(roleForRefresh);
-            if (freshToken) token = freshToken;
-          } catch {}
+        if (!token && typeof localStorage !== 'undefined') {
+          if (targetRole === 'rider') {
+            token = localStorage.getItem('quickbite_rider_token');
+            if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_rider_token', token);
+          } else if (targetRole === 'corner') {
+            token = localStorage.getItem('quickbite_corner_token');
+            if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_corner_token', token);
+          } else if (targetRole === 'owner') {
+            token = localStorage.getItem('quickbite_owner_token') || localStorage.getItem('quickbite_admin_token');
+            if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_owner_token', token);
+          } else if (targetRole === 'admin') {
+            token = localStorage.getItem('quickbite_admin_token') || localStorage.getItem('quickbite_owner_token');
+            if (token && typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_admin_token', token);
+          } else {
+            token = localStorage.getItem('quickbite_admin_token') || localStorage.getItem('quickbite_owner_token') || localStorage.getItem('quickbite_rider_token') || localStorage.getItem('quickbite_corner_token');
+          }
         }
-      }
 
-      if (!token && typeof sessionStorage !== 'undefined') {
-        token = targetRole === 'corner'
-          ? sessionStorage.getItem('quickbite_corner_token')
-          : (sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_rider_token'));
-      }
-      if (!token && typeof localStorage !== 'undefined') {
-        token = targetRole === 'corner'
-          ? localStorage.getItem('quickbite_corner_token')
-          : (localStorage.getItem('quickbite_admin_token') || localStorage.getItem('quickbite_owner_token') || localStorage.getItem('quickbite_rider_token'));
+        if (typeof ensureAdminToken === 'function') {
+          const roleForRefresh = targetRole || (token ? (sessionStorage?.getItem('quickbite_rider_token') === token ? 'rider' : (sessionStorage?.getItem('quickbite_corner_token') === token ? 'corner' : (sessionStorage?.getItem('quickbite_owner_token') === token ? 'owner' : 'admin'))) : null);
+          if (roleForRefresh) {
+            try {
+              const freshToken = await ensureAdminToken(roleForRefresh);
+              if (freshToken) token = freshToken;
+            } catch {}
+          }
+        }
+
+        if (!token && typeof sessionStorage !== 'undefined') {
+          token = targetRole === 'corner'
+            ? sessionStorage.getItem('quickbite_corner_token')
+            : (sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_rider_token'));
+        }
+        if (!token && typeof localStorage !== 'undefined') {
+          token = targetRole === 'corner'
+            ? localStorage.getItem('quickbite_corner_token')
+            : (localStorage.getItem('quickbite_admin_token') || localStorage.getItem('quickbite_owner_token') || localStorage.getItem('quickbite_rider_token'));
+        }
+        if (!token && customerJwt) {
+          token = customerJwt;
+        }
       }
 
       const headers = { 'Content-Type': 'application/json' };
@@ -6244,7 +6218,7 @@ class QuickBiteDataService {
       const res = await fetch('/api/order-action', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ action, ...payload })
+        body: JSON.stringify({ action, ...requestPayload })
       });
       if (!res.ok) {
         if (res.status === 401 && typeof window !== 'undefined') {
@@ -9153,12 +9127,6 @@ class QuickBiteDataService {
           }
           order.pendingStatusSync = true;
           this.saveOrders(list);
-          if (supabase) {
-            const { error: fullErr } = await supabase.from('orders').update(fullPayload).eq('id', targetId).neq('status', 'cancelled');
-            if (fullErr) {
-              await supabase.from('orders').update(basePayload).eq('id', targetId).neq('status', 'cancelled');
-            }
-          }
           throw actionErr;
         }
       };
@@ -9411,16 +9379,11 @@ class QuickBiteDataService {
       this._orderAction('update_status', {
         orderId,
         ...updatePayload
-      }).catch(() => {
-        if (supabase) {
-          Promise.resolve(supabase.from('orders').update({
-            status: o.status,
-            step_index: o.stepIndex,
-            status_label: o.statusLabel,
-            eta: o.eta,
-            ...(o.cancellationReason ? { cancellation_reason: o.cancellationReason } : {}),
-            ...(o.deliveredAt ? { delivered_at: Number(o.deliveredAt) } : {})
-          }).eq('id', orderId)).catch(() => {});
+      }).catch((err) => {
+        const httpStatus = Number(err?.status || err?.data?.status || 0);
+        if (![400, 401, 403, 404, 409].includes(httpStatus)) {
+          o.pendingStatusSync = true;
+          this.saveOrders(list);
         }
       });
     } catch (e) {}
@@ -10232,10 +10195,14 @@ class QuickBiteDataService {
   async syncSingleAddressToSupabase(addr) {
     if (!addr || !addr.id || !supabase) return;
     try {
+      const session = await this._getAuthenticatedSupabaseSession();
+      if (!session?.user?.id) return;
+      const authUserId = String(session.user.id);
+      const authEmail = session.user.email ? String(session.user.email).toLowerCase() : null;
       const payload = {
         id: String(addr.id),
-        user_id: addr.userId ? String(addr.userId) : null,
-        user_email: addr.userEmail ? String(addr.userEmail).toLowerCase() : null,
+        user_id: authUserId,
+        user_email: addr.userEmail ? String(addr.userEmail).toLowerCase() : authEmail,
         name: addr.name || 'Customer',
         phone: addr.phone || '',
         tag: addr.tag || 'Home',
@@ -10392,13 +10359,16 @@ class QuickBiteDataService {
       console.warn('Could not update addresses in localStorage:', e);
     }
 
-    // Also remove from Supabase
+    // Also remove from Supabase (authenticated session only — never anon)
     try {
-      supabase.from('user_addresses').delete().eq('id', addressId).then(({ error }) => {
-        if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
-          console.warn('Supabase address delete:', error.message);
-        }
-      });
+      this._getAuthenticatedSupabaseSession().then((session) => {
+        if (!session?.user?.id || !supabase) return;
+        supabase.from('user_addresses').delete().eq('id', addressId).eq('user_id', String(session.user.id)).then(({ error }) => {
+          if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
+            console.warn('Supabase address delete:', error.message);
+          }
+        });
+      }).catch(() => {});
     } catch {}
 
     this.notifyChange('addresses', { action: 'deleted', addressId });
@@ -10425,40 +10395,45 @@ class QuickBiteDataService {
       console.warn('Could not update default address in localStorage:', e);
     }
 
-    // Sync default state to Supabase
+    // Sync default state to Supabase (authenticated session only — never anon)
     try {
-      const safeUserId = userId ? String(userId).replace(/[^a-zA-Z0-9_\-]/g, '') : '';
-      const safeEmail = cleanEmail ? String(cleanEmail).replace(/[^\w@.-]/g, '') : '';
-      const filters = [];
-      if (safeUserId) filters.push(`user_id.eq.${safeUserId}`);
-      if (safeEmail) filters.push(`user_email.eq.${safeEmail}`);
+      this._getAuthenticatedSupabaseSession().then((session) => {
+        if (!session?.user?.id || !supabase) return;
+        const safeUserId = String(session.user.id).replace(/[^a-zA-Z0-9_\-]/g, '');
+        const sessionEmail = session.user.email ? String(session.user.email).trim().toLowerCase() : cleanEmail;
+        const safeEmail = sessionEmail ? String(sessionEmail).replace(/[^\w@.-]/g, '') : '';
+        const filters = [];
+        if (safeUserId) filters.push(`user_id.eq.${safeUserId}`);
+        if (safeEmail) filters.push(`user_email.eq.${safeEmail}`);
 
-      const applyDefaultRow = () => {
-        supabase
-          .from('user_addresses')
-          .update({ is_default: true })
-          .eq('id', addressId)
-          .then(({ error }) => {
-            if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
-              console.warn('Supabase address set default:', error.message);
-            }
-          }, () => {});
-      };
+        const applyDefaultRow = () => {
+          supabase
+            .from('user_addresses')
+            .update({ is_default: true })
+            .eq('id', addressId)
+            .eq('user_id', String(session.user.id))
+            .then(({ error }) => {
+              if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
+                console.warn('Supabase address set default:', error.message);
+              }
+            }, () => {});
+        };
 
-      if (filters.length > 0) {
-        supabase
-          .from('user_addresses')
-          .update({ is_default: false })
-          .or(filters.join(','))
-          .then(({ error }) => {
-            if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
-              console.warn('Supabase address clear default:', error.message);
-            }
-            applyDefaultRow();
-          }, () => applyDefaultRow());
-      } else {
-        applyDefaultRow();
-      }
+        if (filters.length > 0) {
+          supabase
+            .from('user_addresses')
+            .update({ is_default: false })
+            .or(filters.join(','))
+            .then(({ error }) => {
+              if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
+                console.warn('Supabase address clear default:', error.message);
+              }
+              applyDefaultRow();
+            }, () => applyDefaultRow());
+        } else {
+          applyDefaultRow();
+        }
+      }).catch(() => {});
     } catch {}
 
     this.notifyChange('addresses', { action: 'set_default', addressId });
@@ -10485,11 +10460,16 @@ class QuickBiteDataService {
 
     this._isSyncingUserAddresses = (async () => {
       try {
+        const session = await this._getAuthenticatedSupabaseSession();
+        if (!supabase || !session?.user?.id) {
+          return this.getUserAddresses(safeUserId, cleanEmail);
+        }
+        const authUserId = String(session.user.id).trim();
         let query = supabase.from('user_addresses').select('*');
-        if (safeUserId && cleanEmail) {
-          query = query.or(`user_id.eq.${safeUserId},user_email.eq.${cleanEmail}`);
-        } else if (safeUserId) {
-          query = query.eq('user_id', safeUserId);
+        if (authUserId && cleanEmail) {
+          query = query.or(`user_id.eq.${authUserId},user_email.eq.${cleanEmail}`);
+        } else if (authUserId) {
+          query = query.eq('user_id', authUserId);
         } else if (cleanEmail) {
           query = query.eq('user_email', cleanEmail);
         }
@@ -11745,29 +11725,10 @@ class QuickBiteDataService {
           // Authoritative server rejection (e.g., race conflict or 3 km geofence): revert optimistic claim
           return await rollbackClaim(actionErr, true);
         }
-        try {
-          if (typeof supabase !== 'undefined' && supabase) {
-            const { error } = await supabase.from('orders')
-              .update(fullPayload)
-              .eq('id', targetId)
-              .eq('status', 'ready_for_pickup');
-            if (error) {
-              const { error: baseErr } = await supabase.from('orders')
-                .update(basePayload)
-                .eq('id', targetId)
-                .eq('status', 'ready_for_pickup');
-              if (baseErr) {
-                return await rollbackClaim(baseErr, false);
-              }
-            }
-          }
-          order.pendingStatusSync = true;
-          this.saveOrders(orders);
-          emitConfirmedBroadcast();
-          return { success: true, order, offlineQueued: true };
-        } catch (updateErr) {
-          return await rollbackClaim(updateErr || actionErr, false);
-        }
+        order.pendingStatusSync = true;
+        this.saveOrders(orders);
+        emitConfirmedBroadcast();
+        return { success: true, order, offlineQueued: true };
       }
     };
 
