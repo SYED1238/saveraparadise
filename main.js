@@ -10,10 +10,12 @@ import {
   playNotificationSound,
   sendSystemNotification,
   flashTabTitle,
-  requestSystemNotificationPermission,
   getSystemNotificationPermission,
   updateAppBadge,
-  showSamsungToast
+  showSamsungToast,
+  subscribeOrderWebPush,
+  syncActivePushSubscriptionForOrder,
+  isIphoneSafariNonStandalone
 } from './notificationService.js';
 import { setupAppDownloadButton } from './pwaInstallService.js';
 import { createBackNavigationManager } from './navigationBackService.js';
@@ -269,8 +271,42 @@ function initStorefrontApp() {
           }, 400);
         }
       }, 500);
+    } else if (urlParams.has('trackOrder')) {
+      const requestedTrackOrderId = String(urlParams.get('trackOrder') || '').trim().replace(/^#+/, '');
+      try {
+        urlParams.delete('trackOrder');
+        const nextQs = urlParams.toString();
+        const cleanUrl = `${window.location.pathname}${nextQs ? '?' + nextQs : ''}${window.location.hash || ''}`;
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {}
+      if (requestedTrackOrderId) {
+        setTimeout(() => {
+          if (typeof window.openOrderModal === 'function') {
+            window.openOrderModal(requestedTrackOrderId, false);
+          }
+          if (typeof dataService.syncOrders === 'function') {
+            dataService.syncOrders().then(() => {
+              const backdrop = document.getElementById('order-modal-backdrop');
+              if (backdrop?.classList.contains('open') && typeof window.openOrderModal === 'function') {
+                window.openOrderModal(requestedTrackOrderId, false, true);
+              }
+            }).catch(() => {});
+          }
+        }, 250);
+      }
     }
   } catch (e) {}
+
+  try {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data?.type === 'OPEN_ORDER_TRACKER' && typeof window.openOrderModal === 'function') {
+          const clickedOrderId = String(event.data.orderId || '').trim().replace(/^#+/, '');
+          window.openOrderModal(clickedOrderId || null, false);
+        }
+      });
+    }
+  } catch {}
 
   // ==========================================
   // STATE MANAGEMENT
@@ -8491,9 +8527,20 @@ function initStorefrontApp() {
 
     // Live Notification permission prompt in tracker modal
     const notifBanner = document.getElementById('order-notif-optin-banner');
+    const iosHelperEl = document.getElementById('order-notif-ios-helper');
+    const enableNotifsBtn = document.getElementById('btn-enable-order-notifs');
     if (notifBanner) {
-      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      const hasNotifApi = typeof Notification !== 'undefined';
+      const perm = hasNotifApi ? Notification.permission : 'unsupported';
+      const showIosHelper = isIphoneSafariNonStandalone();
+      if (iosHelperEl) {
+        iosHelperEl.style.display = showIosHelper ? 'block' : 'none';
+      }
+      if (perm === 'default' || (showIosHelper && perm !== 'granted' && perm !== 'denied')) {
         notifBanner.style.display = 'flex';
+        if (enableNotifsBtn) {
+          enableNotifsBtn.style.display = hasNotifApi ? 'inline-flex' : 'none';
+        }
       } else {
         notifBanner.style.display = 'none';
       }
@@ -8551,14 +8598,26 @@ function initStorefrontApp() {
   const btnEnableOrderNotifs = document.getElementById('btn-enable-order-notifs');
   if (btnEnableOrderNotifs) {
     btnEnableOrderNotifs.addEventListener('click', async () => {
-      const perm = await requestSystemNotificationPermission();
+      const orderIdText = activeOrderId || document.getElementById('order-id-num')?.textContent || '';
+      const customerPhone = getCurrentUserPhone() || '';
+      const subResult = await subscribeOrderWebPush({
+        orderId: orderIdText,
+        customerPhone,
+        requestPermission: true
+      });
+      const perm = getSystemNotificationPermission();
       const notifBanner = document.getElementById('order-notif-optin-banner');
       if (perm === 'granted') {
         if (notifBanner) notifBanner.style.display = 'none';
-        showToast('🔔 Live order alerts enabled! You will receive real-time updates.', 'success');
+        showToast(
+          subResult?.subscribed
+            ? '🔔 Live lock-screen order alerts enabled!'
+            : '🔔 Live order alerts enabled! You will receive real-time updates.',
+          'success'
+        );
         sendSystemNotification({
           title: '🍗 Live Alerts Activated!',
-          body: 'We will notify you the moment your food is cooking and out for delivery!',
+          body: 'We will notify you on your lock screen as your food is prepared and delivered!',
           tag: 'notif-optin-success'
         });
       } else if (perm === 'denied') {
@@ -9877,6 +9936,22 @@ function initStorefrontApp() {
       });
     } catch {}
 
+    // Silently re-link active Web Push subscription to each newly placed orderId (zero extra prompts)
+    try {
+      const placedOrderObj = (dataService.getOrders() || []).find(
+        (o) => o && String(o.id || '').replace(/^#/, '') === String(finalOrderId || '').replace(/^#/, '')
+      );
+      const linkedPhone =
+        placedOrderObj?.customerPhone ||
+        placedOrderObj?.customer_phone ||
+        getCurrentUserPhone() ||
+        '';
+      syncActivePushSubscriptionForOrder({
+        orderId: finalOrderId,
+        customerPhone: linkedPhone
+      }).catch(() => {});
+    } catch {}
+
     orders = dataService.getOrders();
     activeOrderId = finalOrderId;
 
@@ -10662,13 +10737,6 @@ function initStorefrontApp() {
           }),
           total: totalAmount
         };
-
-        // Request notification permission during the order placement user gesture if default (non-blocking)
-        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-          try {
-            requestSystemNotificationPermission().catch(() => {});
-          } catch {}
-        }
 
         // Retrieve Cloudflare Turnstile bot verification token only when 2+ orders are placed within 60s
         let turnstileToken = activeTurnstileToken || '';
@@ -14128,14 +14196,22 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         return;
       }
       if (Notification.permission === 'granted') {
+        syncActivePushSubscriptionForOrder({
+          orderId: activeOrderId || '',
+          customerPhone: getCurrentUserPhone() || ''
+        }).catch(() => {});
         showToast('🔔 Live order & delivery alerts are active!', 'success');
         updateProfileStats();
       } else if (Notification.permission === 'denied') {
         showToast('⚠️ Notifications are blocked in browser settings. Please allow notifications in site settings.', 'warning');
       } else {
         try {
-          const perm = await Notification.requestPermission();
-          if (perm === 'granted') {
+          await subscribeOrderWebPush({
+            orderId: activeOrderId || '',
+            customerPhone: getCurrentUserPhone() || '',
+            requestPermission: true
+          });
+          if (getSystemNotificationPermission() === 'granted') {
             showToast('🔔 Notifications enabled! You will receive live order alerts.', 'success');
           } else {
             showToast('Notifications not enabled.', 'info');

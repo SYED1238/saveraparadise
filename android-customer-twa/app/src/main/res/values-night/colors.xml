@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Live Lock-Screen Order Notification Colors (Dark Lock Screen) -->
+    <color name="savera_notif_brand">#FF6B3D</color>
+    <color name="savera_notif_title">#F9FAFB</color>
+    <color name="savera_notif_subtitle">#D1D5DB</color>
+    <color name="savera_notif_endpoint_tint">#9CA3AF</color>
+    <color name="savera_notif_progress_bg">#374151</color>
+    <color name="savera_notif_progress_fill">#FF6B3D</color>
+    <color name="savera_notif_delivered">#34D399</color>
+    <color name="savera_notif_cancelled">#F87171</color>
+    <color name="savera_notif_badge_bg">#3B2118</color>
+</resources>

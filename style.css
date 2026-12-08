@@ -1815,12 +1815,28 @@ body.pwa-customer-installed .header-pwa-dock {
   text-align: left;
 }
 
+.notif-banner-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
 .notif-banner-info {
   display: flex;
   align-items: center;
   gap: 10px;
   font-size: 0.84rem;
   color: var(--text-heading, #1F2937);
+  line-height: 1.35;
+}
+
+.notif-banner-ios-helper {
+  margin: 2px 0 0 30px;
+  font-size: 0.76rem;
+  color: #B45309;
+  font-weight: 600;
   line-height: 1.35;
 }
 
@@ -1834,17 +1850,29 @@ body.pwa-customer-installed .header-pwa-dock {
   color: #FFFFFF;
   border: none;
   border-radius: 999px;
-  padding: 7px 14px;
-  font-size: 0.8rem;
+  padding: 8px 14px;
+  font-size: 0.78rem;
   font-weight: 700;
-  white-space: nowrap;
+  white-space: normal;
+  text-align: center;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(255, 90, 38, 0.35);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
   flex-shrink: 0;
+}
+
+@media (max-width: 540px) {
+  .order-notif-optin-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .btn-enable-order-notifs {
+    width: 100%;
+  }
 }
 
 .btn-enable-order-notifs:hover {

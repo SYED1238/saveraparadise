@@ -5,6 +5,7 @@
 import { signPayload } from './_auth.js';
 import { verifyTurnstileToken, getClientIp, checkOrderVelocity, recordOrderVelocity } from './_turnstile.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
+import { isWebPushConfigured } from './_webPush.js';
 import {
   resolveEffectiveDishInStock,
   normalizeCornerRecord,
@@ -843,7 +844,8 @@ export async function onRequest(context) {
       codDistanceReason,
       items: verifiedItems,
       signature: checkoutToken,
-      checkoutToken
+      checkoutToken,
+      pushEnabled: isWebPushConfigured(env)
     }, 200, Object.fromEntries(corsHeaders.entries()));
   } catch (err) {
     return jsonResponse({ error: 'Server error processing checkout verification: ' + err.message }, 500, Object.fromEntries(corsHeaders.entries()));

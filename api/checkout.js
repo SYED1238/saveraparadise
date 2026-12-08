@@ -6,6 +6,7 @@
  */
 import { signPayload } from './_auth.js';
 import { verifyTurnstileToken, getClientIp, checkOrderVelocity, recordOrderVelocity } from './_turnstile.js';
+import { isWebPushConfigured } from './_webPush.js';
 import {
   resolveEffectiveDishInStock,
   normalizeCornerRecord,
@@ -837,6 +838,7 @@ export default async function handler(req, res) {
     codDistanceReason,
     signature: checkoutToken,
     checkoutToken,
+    pushEnabled: isWebPushConfigured(req?.__testEnv || process.env),
     items: verifiedItems
   });
 }

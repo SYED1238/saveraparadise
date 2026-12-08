@@ -10,6 +10,10 @@ import {
   sendCashfreeReceiptEmail,
   dispatchEmailTask
 } from './_resend.js';
+import {
+  notifyOrderStatusPush,
+  dispatchWebPushTask
+} from './_webPush.js';
 
 export function getCashfreeConfig(env = null) {
   const readEnv = (key) => (env && env[key]) || (typeof process !== 'undefined' && process.env && process.env[key]) || '';
@@ -476,6 +480,15 @@ export async function recordVerifiedCashfreePayment({
 
   const finalOrder = savedOrder || { ...existingOrder, ...updateFields };
   try {
+    if (updateFields.status === 'accepted') {
+      dispatchWebPushTask(context, notifyOrderStatusPush({
+        order: finalOrder,
+        status: 'accepted',
+        prevStatus: existingOrder.status || 'pending_payment',
+        env,
+        sb
+      }));
+    }
     if (finalOrder && finalOrder.customer_email) {
       const emailPromise = (isMidDeliveryOrder || wasAlreadyActive)
         ? ((isDoorstepOrder && finalOrder.status === 'delivered')

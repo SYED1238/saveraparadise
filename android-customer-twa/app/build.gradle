@@ -10,20 +10,22 @@ android {
         applicationId "com.saveraparadise.app"
         minSdk 24
         targetSdk 36
-        versionCode 5
-        versionName "1.0.4"
+        versionCode 6
+        versionName "1.0.5"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         release {
-            if (file("release.jks").exists()) {
+            def ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: (project.findProperty("ANDROID_KEYSTORE_PASSWORD") as String)
+            def ksAlias = System.getenv("ANDROID_KEY_ALIAS") ?: (project.findProperty("ANDROID_KEY_ALIAS") as String) ?: "saveraparadise"
+            def kPass = System.getenv("ANDROID_KEY_PASSWORD") ?: (project.findProperty("ANDROID_KEY_PASSWORD") as String) ?: ksPass
+            if (file("release.jks").exists() && ksPass) {
                 storeFile file("release.jks")
-                // Read release signing credentials from environment variables (CI/Secrets) with local-dev fallback
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "SaveraParadise2026!"
-                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "saveraparadise"
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: "SaveraParadise2026!"
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword kPass
             }
         }
     }
@@ -31,7 +33,8 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig file("release.jks").exists() ? signingConfigs.release : signingConfigs.debug
+            def hasReleaseSigning = file("release.jks").exists() && (System.getenv("ANDROID_KEYSTORE_PASSWORD") || project.findProperty("ANDROID_KEYSTORE_PASSWORD"))
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
@@ -48,4 +51,5 @@ android {
 dependencies {
     implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
     implementation 'androidx.browser:browser:1.8.0'
+    implementation 'androidx.core:core:1.15.0'
 }

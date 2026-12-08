@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@color/savera_notif_brand"
+        android:pathData="M21,16V8C21,7.29 20.62,6.63 20,6.27L13,2.27C12.38,1.91 11.62,1.91 11,2.27L4,6.27C3.38,6.63 3,7.29 3,8V16C3,16.71 3.38,17.37 4,17.73L11,21.73C11.62,22.09 12.38,22.09 13,21.73L20,17.73C20.62,17.37 21,16.71 21,16ZM12,4.15L18.04,7.63L15.81,8.92L9.77,5.44L12,4.15ZM12,11.11L5.96,7.63L8.02,6.44L14.06,9.92L12,11.11ZM5,9.38L11,12.84V19.42L5,15.96V9.38ZM13,19.42V12.84L19,9.38V15.96L13,19.42Z" />
+</vector>

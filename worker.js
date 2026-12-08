@@ -20,6 +20,7 @@ import { onRequest as adminStoreHandler } from './functions/api/admin-store.js';
 import { onRequest as orderActionHandler } from './functions/api/order-action.js';
 import { onRequest as customerEmailHandler } from './functions/api/customer-email.js';
 import { onRequest as deleteAccountHandler } from './functions/api/delete-account.js';
+import { onRequest as pushSubscribeHandler } from './functions/api/push-subscribe.js';
 
 const ROUTES = {
   '/api/admin-auth': adminAuthHandler,
@@ -33,6 +34,7 @@ const ROUTES = {
   '/api/delete-account': deleteAccountHandler,
   '/api/ola-maps': olaMapsHandler,
   '/api/order-action': orderActionHandler,
+  '/api/push-subscribe': pushSubscribeHandler,
   '/api/r2-upload': r2UploadHandler,
   '/api/r2-image': r2ImageHandler,
   '/api/r2-list': r2ListHandler,

@@ -894,7 +894,8 @@ function r2DevMiddlewarePlugin() {
           '/api/admin-store': './api/admin-store.js',
           '/api/order-action': './api/order-action.js',
           '/api/customer-email': './api/customer-email.js',
-          '/api/delete-account': './api/delete-account.js'
+          '/api/delete-account': './api/delete-account.js',
+          '/api/push-subscribe': './api/push-subscribe.js'
         };
 
         if (devServerlessRoutes[url]) {

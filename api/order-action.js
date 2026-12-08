@@ -28,6 +28,10 @@ import {
   sendOrderDeliveredInvoiceEmail,
   dispatchEmailTask
 } from './_resend.js';
+import {
+  notifyOrderStatusPush,
+  dispatchWebPushTask
+} from './_webPush.js';
 
 const ALLOWED_ORIGINS = [
   'http://localhost:5173',
@@ -1987,6 +1991,9 @@ export default async function handler(req, res) {
       const { createClient } = await import('@supabase/supabase-js');
       sb = createClient(supabaseUrl, serviceKey);
     }
+    const pushContext = typeof req?.onBackgroundTask === 'function' ? { onBackgroundTask: req.onBackgroundTask } : null;
+    const pushEnv = req?.__testEnv || process.env;
+    const pushFetchFn = req?.__testFetchFn || null;
     switch (action) {
       // 0. Lightweight Edge-Cached Kitchen Monitor Poll (Absorbs Android APK Background Loop)
       case 'kitchen_poll': {
@@ -2841,6 +2848,31 @@ export default async function handler(req, res) {
 
         const updated = updatedList && updatedList.length > 0 ? updatedList[0] : null;
         invalidateKitchenPollCache();
+        if (updated) {
+          const prevStatus = String(existing.status || '').trim().toLowerCase();
+          const nextStatus = String(updated.status || status || '').trim().toLowerCase();
+          const isWaitingPing = Boolean(
+            waitingStartedAt ||
+            (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]')) ||
+            (hasCancellationReason && cancellationReason === null)
+          );
+          const etaChanged = eta !== undefined && String(eta) !== String(existing.eta ?? '');
+          const isStatusChanged = Boolean(nextStatus && nextStatus !== prevStatus);
+          const isEtaRefreshOnly = Boolean(!isStatusChanged && !isWaitingPing && etaChanged);
+          if (isStatusChanged || isEtaRefreshOnly) {
+            dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+              order: updated,
+              status: updated.status,
+              prevStatus: existing.status,
+              isEtaRefresh: isEtaRefreshOnly,
+              riderName: updated.assigned_rider_name,
+              etaMins: updated.eta,
+              env: pushEnv,
+              sb,
+              fetchFn: pushFetchFn
+            }));
+          }
+        }
         if (status === 'delivered') {
           await purgeCornerDeliveredOrdersEdgeCache();
           if (updated && updated.customer_email) {
@@ -3064,6 +3096,18 @@ export default async function handler(req, res) {
         } catch {}
 
         invalidateKitchenPollCache();
+        if (updatedList[0] && updatedList[0].status !== existing.status) {
+          dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+            order: updatedList[0],
+            status: updatedList[0].status,
+            prevStatus: existing.status,
+            riderName: updatedList[0].assigned_rider_name,
+            etaMins: updatedList[0].eta,
+            env: pushEnv,
+            sb,
+            fetchFn: pushFetchFn
+          }));
+        }
         return res.status(200).json({
           success: true,
           order: projectOrderForCorner(updatedList[0], actorCornerId, pricingMap),
@@ -3402,6 +3446,18 @@ export default async function handler(req, res) {
                         .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
                     } catch {}
                   }
+                  if (rpcRes.order) {
+                    dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+                      order: rpcRes.order,
+                      status: rpcRes.order.status || 'on_the_way',
+                      prevStatus: rpcRes.previousStatus || 'ready_for_pickup',
+                      riderName: rpcRes.order.assigned_rider_name || riderName,
+                      etaMins: rpcRes.order.eta,
+                      env: pushEnv,
+                      sb,
+                      fetchFn: pushFetchFn
+                    }));
+                  }
                   return res.status(200).json({ success: true, order: rpcRes.order });
                 }
                 return res.status(Number(rpcRes.http_status) || 409).json({
@@ -3484,6 +3540,18 @@ export default async function handler(req, res) {
           }
 
           invalidateKitchenPollCache();
+          if (updatedList[0]) {
+            dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+              order: updatedList[0],
+              status: updatedList[0].status || 'on_the_way',
+              prevStatus: existing.status,
+              riderName: updatedList[0].assigned_rider_name || riderName,
+              etaMins: updatedList[0].eta,
+              env: pushEnv,
+              sb,
+              fetchFn: pushFetchFn
+            }));
+          }
           return res.status(200).json({ success: true, order: updatedList[0] });
         });
       }
@@ -3807,6 +3875,16 @@ export default async function handler(req, res) {
         }
 
         invalidateKitchenPollCache();
+        if (claimedOrder) {
+          dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+            order: claimedOrder,
+            status: 'cancelled',
+            prevStatus: order?.status || '',
+            env: pushEnv,
+            sb,
+            fetchFn: pushFetchFn
+          }));
+        }
         return res.status(200).json({ success: true, order: claimedOrder });
       }
 
@@ -4264,6 +4342,16 @@ export default async function handler(req, res) {
                 sb
               }));
             }
+            if (resolvedOrderPayload.status === 'accepted') {
+              dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+                order: resolvedOrderPayload,
+                status: 'accepted',
+                prevStatus: 'pending_payment',
+                env: pushEnv,
+                sb,
+                fetchFn: pushFetchFn
+              }));
+            }
 
             return res.status(200).json({
               success: true,
@@ -4293,6 +4381,16 @@ export default async function handler(req, res) {
               : createdOrderPayload,
             isCashfreePaidReceipt: Boolean(isPaidOnline && createdOrderPayload.cf_payment_id),
             sb
+          }));
+        }
+        if (createdOrderPayload.status === 'accepted') {
+          dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+            order: createdOrderPayload,
+            status: 'accepted',
+            prevStatus: 'pending_payment',
+            env: pushEnv,
+            sb,
+            fetchFn: pushFetchFn
           }));
         }
 

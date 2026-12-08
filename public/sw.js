@@ -7,7 +7,7 @@
  * 4. Background Supabase Order Polling & Sync Channel
  */
 
-const CACHE_NAME = 'crispy-pwa-v32';
+const CACHE_NAME = 'crispy-pwa-v33';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -186,7 +186,7 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Push Event - Receives Web Push when app is closed
+// Push Event - Receives Web Push when app is closed (Android TWA/Chrome, Desktop, iOS 16.4+ PWA)
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -195,20 +195,34 @@ self.addEventListener('push', (event) => {
     data = { title: 'Savera Paradise Alert', body: event.data ? event.data.text() : 'New order update!' };
   }
 
+  const cleanOrderId = String(data.orderId || data.data?.orderId || '').replace(/^#+/, '').trim();
+  const resolvedUrl =
+    data.url ||
+    data.data?.url ||
+    (cleanOrderId ? `/?trackOrder=${encodeURIComponent(cleanOrderId)}` : '/');
   const title = data.title || '🔔 Savera Paradise Order Update';
+  const silent = Boolean(data.silent);
+  const tag = data.tag || (cleanOrderId ? `savera-order-${cleanOrderId}` : 'savera-order-update');
+  const renotify = silent
+    ? false
+    : (typeof data.renotify === 'boolean' ? data.renotify : true);
+
   const options = {
     body: data.body || 'Your order status has updated!',
-    icon: '/icon-192.svg',
-    badge: '/icon-192.svg',
-    tag: data.tag || 'quickbite-order',
+    icon: data.icon || '/icon-192.png',
+    badge: data.badge || '/icon-192.png',
+    ...(data.image ? { image: data.image } : {}),
+    tag,
+    renotify,
+    silent,
     data: {
-      url: data.url || '/',
-      orderId: data.orderId || ''
+      url: resolvedUrl,
+      orderId: cleanOrderId
     },
-    vibrate: [200, 100, 200],
-    requireInteraction: true,
+    ...(silent ? {} : { vibrate: [200, 100, 200] }),
+    requireInteraction: typeof data.requireInteraction === 'boolean' ? data.requireInteraction : false,
     actions: [
-      { action: 'open_order', title: '👀 View Details' },
+      { action: 'open_order', title: '👀 Track Order' },
       { action: 'dismiss', title: '✕ Dismiss' }
     ]
   };
@@ -216,31 +230,36 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
-// Notification Click Event - Focus or Open App Window
+// Notification Click Event - Focus or Open /?trackOrder=<orderId>
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   if (event.action === 'dismiss') return;
 
-  const targetUrl = event.notification.data?.url || '/';
+  const notifData = event.notification.data || {};
+  const cleanOrderId = String(notifData.orderId || '').replace(/^#+/, '').trim();
+  const targetUrl = notifData.url || (cleanOrderId ? `/?trackOrder=${encodeURIComponent(cleanOrderId)}` : '/');
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      // Find matching client that has the targetUrl path
       const normalize = (p) => { const c = (p || '/').replace(/\.html$/, '').replace(/\/$/, '') || '/'; return c === '/index' ? '/' : c; };
-      const targetPath = new URL(targetUrl, self.location.origin).pathname;
-      const normalizedTarget = normalize(targetPath);
+      const parsedTarget = new URL(targetUrl, self.location.origin);
+      const normalizedTarget = normalize(parsedTarget.pathname);
       for (const client of windowClients) {
         if ('focus' in client) {
           const clientPath = new URL(client.url).pathname;
           if (normalize(clientPath) === normalizedTarget) {
+            try {
+              if (cleanOrderId) {
+                client.postMessage({ type: 'OPEN_ORDER_TRACKER', orderId: cleanOrderId, url: targetUrl });
+              }
+            } catch {}
             return client.focus();
           }
         }
       }
-      // If not already open, open a fresh window to the target portal
       if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
+        return clients.openWindow(parsedTarget.href);
       }
     })
   );
@@ -261,7 +280,7 @@ self.addEventListener('message', (event) => {
 
   if (event.data.type === 'SHOW_NOTIFICATION') {
     const { title, options } = event.data;
-    const defaultIcon = options?.icon || '/icon-192.svg';
+    const defaultIcon = options?.icon || '/icon-192.png';
     self.registration.showNotification(title, {
       icon: defaultIcon,
       badge: defaultIcon,
