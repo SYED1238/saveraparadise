@@ -379,6 +379,35 @@ function initStorefrontApp() {
     return getCurrentUserPhone() || String(document.getElementById('cust-phone')?.value || '').trim();
   }
 
+  function resolveTrackingTokenForOrder(orderId = '') {
+    const cleanId = String(orderId || '').trim().replace(/^#+/, '');
+    if (!cleanId) return '';
+    try {
+      if (typeof dataService?.getOrders === 'function') {
+        const ord = (dataService.getOrders() || []).find(
+          (o) => o && String(o.id || '').replace(/^#/, '') === cleanId
+        );
+        const directToken = String(ord?.trackingToken || ord?.tracking_token || '').trim();
+        if (directToken) return directToken;
+      }
+      if (typeof localStorage !== 'undefined') {
+        const tokens = JSON.parse(localStorage.getItem('quickbite_tracking_tokens') || '{}');
+        return String(tokens[cleanId] || tokens[`#${cleanId}`] || tokens[orderId] || '').trim();
+      }
+    } catch {}
+    return '';
+  }
+
+  async function getCustomerAccessTokenSafe() {
+    try {
+      if (supabase?.auth && typeof supabase.auth.getSession === 'function') {
+        const { data } = await supabase.auth.getSession();
+        return String(data?.session?.access_token || '').trim();
+      }
+    } catch {}
+    return '';
+  }
+
   function syncActiveUserContextToStorage() {
     try {
       if (currentUser) {
@@ -2370,20 +2399,6 @@ function initStorefrontApp() {
         discTag: '10% OFF',
         freeDelivery: false,
         meetsMinOrder
-      };
-    }
-
-    // 4. FIRSTORDER and WELCOME50 (flat ₹50 off)
-    if (cleanCode === 'FIRSTORDER' || cleanCode === 'WELCOME50') {
-      const discount = Math.min(subtotal, 50);
-      return {
-        code: cleanCode,
-        valid: true,
-        minOrder: 0,
-        discount,
-        discTag: '₹50 OFF',
-        freeDelivery: false,
-        meetsMinOrder: true
       };
     }
 
@@ -8630,9 +8645,13 @@ function initStorefrontApp() {
     btnEnableOrderNotifs.addEventListener('click', async () => {
       const orderIdText = activeOrderId || document.getElementById('order-id-num')?.textContent || '';
       const customerPhone = resolveCustomerPhoneForOrder(orderIdText);
+      const trackingToken = resolveTrackingTokenForOrder(orderIdText);
+      const accessToken = await getCustomerAccessTokenSafe();
       const subResult = await subscribeOrderWebPush({
         orderId: orderIdText,
         customerPhone,
+        trackingToken,
+        accessToken,
         requestPermission: true
       });
       const perm = getSystemNotificationPermission();
@@ -9968,10 +9987,16 @@ function initStorefrontApp() {
 
     // Silently re-link active Web Push subscription to each newly placed orderId (zero extra prompts)
     try {
-      syncActivePushSubscriptionForOrder({
-        orderId: finalOrderId,
-        customerPhone: resolveCustomerPhoneForOrder(finalOrderId)
-      }).catch(() => {});
+      const orderCustomerPhone = resolveCustomerPhoneForOrder(finalOrderId);
+      const orderTrackingToken = trackingToken || resolveTrackingTokenForOrder(finalOrderId);
+      getCustomerAccessTokenSafe().then((accessToken) =>
+        syncActivePushSubscriptionForOrder({
+          orderId: finalOrderId,
+          customerPhone: orderCustomerPhone,
+          trackingToken: orderTrackingToken,
+          accessToken
+        })
+      ).catch(() => {});
     } catch {}
 
     orders = dataService.getOrders();
@@ -14218,19 +14243,36 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
         return;
       }
       if (Notification.permission === 'granted') {
-        syncActivePushSubscriptionForOrder({
-          orderId: activeOrderId || '',
-          customerPhone: resolveCustomerPhoneForOrder(activeOrderId || '')
-        }).catch(() => {});
+        const scopedOrderId = activeOrderId || '';
+        const scopedPhone = scopedOrderId
+          ? resolveCustomerPhoneForOrder(scopedOrderId)
+          : String(currentUser?.phone || '').trim();
+        const scopedTrackingToken = scopedOrderId ? resolveTrackingTokenForOrder(scopedOrderId) : '';
+        getCustomerAccessTokenSafe().then((accessToken) =>
+          syncActivePushSubscriptionForOrder({
+            orderId: scopedOrderId,
+            customerPhone: scopedPhone,
+            trackingToken: scopedTrackingToken,
+            accessToken
+          })
+        ).catch(() => {});
         showToast('🔔 Live order & delivery alerts are active!', 'success');
         updateProfileStats();
       } else if (Notification.permission === 'denied') {
         showToast('⚠️ Notifications are blocked in browser settings. Please allow notifications in site settings.', 'warning');
       } else {
         try {
+          const scopedOrderId = activeOrderId || '';
+          const scopedPhone = scopedOrderId
+            ? resolveCustomerPhoneForOrder(scopedOrderId)
+            : String(currentUser?.phone || '').trim();
+          const scopedTrackingToken = scopedOrderId ? resolveTrackingTokenForOrder(scopedOrderId) : '';
+          const accessToken = await getCustomerAccessTokenSafe();
           await subscribeOrderWebPush({
-            orderId: activeOrderId || '',
-            customerPhone: resolveCustomerPhoneForOrder(activeOrderId || ''),
+            orderId: scopedOrderId,
+            customerPhone: scopedPhone,
+            trackingToken: scopedTrackingToken,
+            accessToken,
             requestPermission: true
           });
           if (getSystemNotificationPermission() === 'granted') {

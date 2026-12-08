@@ -5800,11 +5800,11 @@ const initDeliveryApp = () => {
       return;
     }
 
-    const currentRider = dataService.getActiveRider() || { pin: '2233', name: 'Zaid Khan', vehicle: '🏍️ Bike' };
+    const currentRider = dataService.getActiveRider() || { pin: '', name: 'Rider', vehicle: '🏍️ Bike' };
 
     // Prevent confusing rider login PIN with parcel order number
     const allRosterPins = (dataService.getRiders() || []).map(r => r && r.pin).filter(Boolean);
-    const knownRiderPins = Array.from(new Set([...allRosterPins, currentRider.pin, '2233', '4422', '4455', '8811']));
+    const knownRiderPins = Array.from(new Set([...allRosterPins, currentRider.pin].filter(Boolean)));
     const existingOrderWithCode = dataService.findOrderByBagCode(code);
     if (!existingOrderWithCode && knownRiderPins.includes(code)) {
       showToast(`⚠️ PIN ${code} is a Rider Login PIN! Enter the 4-digit food bag number (e.g. #1001 or #4941) to claim a parcel.`, 'warning');

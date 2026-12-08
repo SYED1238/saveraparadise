@@ -76,7 +76,7 @@ export async function onRequest(context) {
 
         const { data: existingOrder, error: orderLookupErr } = await sbClient
           .from('orders')
-          .select('id, total, customer_name, payment_status, cf_order_id, doorstep_upi, address_details')
+          .select('id, total, customer_name, payment_status, cf_order_id, doorstep_upi, address_details, status, is_paid_online, cf_payment_status, assigned_rider_pin')
           .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
           .maybeSingle();
 
@@ -90,25 +90,25 @@ export async function onRequest(context) {
         }
 
         if (existingOrder) {
+          if (auth.payload?.role === 'rider') {
+            const callerPin = String(auth.payload?.riderPin || '').trim();
+            const assignedPin = String(existingOrder.assigned_rider_pin || '').trim();
+            if (!callerPin || !assignedPin || callerPin !== assignedPin) {
+              return jsonResponse({
+                error: 'Forbidden',
+                message: 'Order is not assigned to this rider'
+              }, 403, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
           targetOrderId = existingOrder.id;
-          let orderPayMeta = null;
-          try {
-            const { data: metaRow } = await sbClient
-              .from('orders')
-              .select('status, is_paid_online, cf_payment_status')
-              .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
-              .maybeSingle();
-            orderPayMeta = metaRow || null;
-          } catch {}
-          const resolvedStatus = String(existingOrder.status || orderPayMeta?.status || '').toLowerCase();
+          const resolvedStatus = String(existingOrder.status || '').toLowerCase();
           if (['delivered', 'undelivered', 'cancelled'].includes(resolvedStatus)) {
             return jsonResponse({ error: 'Order Completed', message: `Order is already ${resolvedStatus}` }, 400, Object.fromEntries(corsHeaders.entries()));
           }
           const isAlreadyPaid = Boolean(
             existingOrder.payment_status === 'Paid' ||
             existingOrder.is_paid_online === true ||
-            orderPayMeta?.is_paid_online === true ||
-            String(existingOrder.cf_payment_status || orderPayMeta?.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+            String(existingOrder.cf_payment_status || '').toUpperCase() === 'SUCCESS'
           );
           if (isAlreadyPaid) {
             return jsonResponse({

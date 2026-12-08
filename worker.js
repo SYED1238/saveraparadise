@@ -53,6 +53,28 @@ const CUSTOM_REWRITES = {
   '/corner/': '/corner.html'
 };
 
+const API_SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Robots-Tag': 'noindex, nofollow',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin'
+};
+
+function withApiSecurityHeaders(response) {
+  if (!(response instanceof Response)) return response;
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(API_SECURITY_HEADERS)) {
+    headers.set(key, value);
+  }
+  const body = (response.status === 204 || response.status === 304) ? null : response.body;
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -68,13 +90,14 @@ export default {
         waitUntil: ctx?.waitUntil ? ctx.waitUntil.bind(ctx) : () => {},
         next: () => env.ASSETS ? env.ASSETS.fetch(request) : new Response('Not Found', { status: 404 })
       };
-      return handler(context);
+      const response = await handler(context);
+      return withApiSecurityHeaders(response);
     }
     if (pathname.startsWith('/api/')) {
-      return new Response(JSON.stringify({ error: 'API route not found' }), {
+      return withApiSecurityHeaders(new Response(JSON.stringify({ error: 'API route not found' }), {
         status: 404,
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
-      });
+      }));
     }
 
     // 2. Custom Clean URL Aliases (e.g. /poster -> /qr-standee.html)

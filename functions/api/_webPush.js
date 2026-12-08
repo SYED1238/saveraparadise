@@ -9,6 +9,18 @@ const textEncoder = new TextEncoder();
 export const DEFAULT_VAPID_SUBJECT = 'mailto:support@saveraparadise.foodbliz.in';
 export const DEFAULT_PUSH_ICON = '/icon-192.png';
 export const DEFAULT_PUSH_BADGE = '/icon-192.png';
+export const MAX_PUSH_SUBSCRIBE_BODY_BYTES = 4096;
+export const PUSH_SUBSCRIBE_RATE_LIMIT_MAX = 15;
+export const PUSH_SUBSCRIBE_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+
+export const ALLOWED_PUSH_HOSTNAMES = new Set([
+  'fcm.googleapis.com',
+  'fcm.google.com',
+  'updates.push.services.mozilla.com',
+  'web.push.apple.com'
+]);
+
+const pushSubscribeRateLimits = new Map();
 
 const PUSH_MAJOR_STAGES = new Set([
   'accepted',
@@ -120,6 +132,22 @@ export function getPushSupabaseCreds(env = null) {
   };
 }
 
+export function isAllowedPushEndpointHostname(hostname) {
+  if (typeof hostname !== 'string') return false;
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  if (!host || host.length > 255) return false;
+  if (ALLOWED_PUSH_HOSTNAMES.has(host)) return true;
+  if (host.endsWith('.push.apple.com') && host.length > '.push.apple.com'.length) {
+    const sub = host.slice(0, -'.push.apple.com'.length);
+    return /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(sub);
+  }
+  if (host.endsWith('.notify.windows.com') && host.length > '.notify.windows.com'.length) {
+    const sub = host.slice(0, -'.notify.windows.com'.length);
+    return /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(sub);
+  }
+  return false;
+}
+
 export function sanitizeHttpsEndpoint(endpoint) {
   if (typeof endpoint !== 'string') return '';
   const trimmed = endpoint.trim();
@@ -127,6 +155,8 @@ export function sanitizeHttpsEndpoint(endpoint) {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' || !parsed.hostname) return '';
+    if (parsed.username || parsed.password || parsed.port) return '';
+    if (!isAllowedPushEndpointHostname(parsed.hostname)) return '';
     return parsed.href;
   } catch {
     return '';
@@ -137,7 +167,7 @@ export function normalizePushSubscription(input) {
   const raw = input && typeof input === 'object' ? input : {};
   const endpoint = sanitizeHttpsEndpoint(raw.endpoint);
   if (!endpoint) {
-    return { valid: false, error: 'Subscription endpoint must be a valid HTTPS URL' };
+    return { valid: false, error: 'Subscription endpoint must be a valid HTTPS URL from an allowed Web Push provider' };
   }
 
   const keysObj = raw.keys && typeof raw.keys === 'object' ? raw.keys : raw;
@@ -963,4 +993,311 @@ export function dispatchWebPushTask(context, taskPromise) {
     }
   }
   return safePromise;
+}
+
+export function resetPushSubscribeRateLimit() {
+  pushSubscribeRateLimits.clear();
+}
+
+export function checkPushSubscribeRateLimit(clientIp = 'unknown', nowMs = Date.now()) {
+  const key = String(clientIp || 'unknown').trim() || 'unknown';
+  const entry = pushSubscribeRateLimits.get(key);
+  if (!entry || (nowMs - entry.windowStart) >= PUSH_SUBSCRIBE_RATE_LIMIT_WINDOW_MS) {
+    return { allowed: true, remaining: PUSH_SUBSCRIBE_RATE_LIMIT_MAX };
+  }
+  if (entry.count >= PUSH_SUBSCRIBE_RATE_LIMIT_MAX) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((entry.windowStart + PUSH_SUBSCRIBE_RATE_LIMIT_WINDOW_MS - nowMs) / 1000)
+    );
+    return { allowed: false, remaining: 0, retryAfterSeconds };
+  }
+  return { allowed: true, remaining: PUSH_SUBSCRIBE_RATE_LIMIT_MAX - entry.count };
+}
+
+export function recordPushSubscribeRateLimit(clientIp = 'unknown', nowMs = Date.now()) {
+  const key = String(clientIp || 'unknown').trim() || 'unknown';
+  if (pushSubscribeRateLimits.size > 5000) {
+    for (const [k, v] of pushSubscribeRateLimits.entries()) {
+      if ((nowMs - v.windowStart) >= PUSH_SUBSCRIBE_RATE_LIMIT_WINDOW_MS) {
+        pushSubscribeRateLimits.delete(k);
+      }
+    }
+    if (pushSubscribeRateLimits.size > 5000) {
+      pushSubscribeRateLimits.clear();
+    }
+  }
+  const entry = pushSubscribeRateLimits.get(key);
+  if (!entry || (nowMs - entry.windowStart) >= PUSH_SUBSCRIBE_RATE_LIMIT_WINDOW_MS) {
+    pushSubscribeRateLimits.set(key, { windowStart: nowMs, count: 1 });
+  } else {
+    entry.count += 1;
+    pushSubscribeRateLimits.set(key, entry);
+  }
+}
+
+function timingSafeStringEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bytesA = textEncoder.encode(a);
+  const bytesB = textEncoder.encode(b);
+  if (bytesA.length !== bytesB.length || bytesA.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+export async function verifyPushCustomerSession(accessToken, env = null, fetchFn = null) {
+  const token = String(accessToken || '').trim();
+  if (!token || token.length < 16 || token.split('.').length !== 3) {
+    return { valid: false, error: 'Missing or invalid customer Bearer token' };
+  }
+  if (env && env.__testSupabaseUser && typeof env.__testSupabaseUser === 'object') {
+    return { valid: true, user: env.__testSupabaseUser };
+  }
+
+  const { supabaseUrl, serviceKey } = getPushSupabaseCreds(env);
+  const apiKey =
+    readEnvValue(env, 'SUPABASE_ANON_KEY') ||
+    readEnvValue(env, 'VITE_SUPABASE_ANON_KEY') ||
+    serviceKey;
+  if (!supabaseUrl || !apiKey) {
+    return { valid: false, error: 'Supabase Auth verification not configured' };
+  }
+
+  const doFetch = fetchFn || globalThis.fetch;
+  if (typeof doFetch !== 'function') {
+    return { valid: false, error: 'Fetch unavailable' };
+  }
+  try {
+    const res = await doFetch(`${supabaseUrl}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${token}`
+      }
+    });
+    if (!res.ok) {
+      return { valid: false, error: 'Invalid or expired customer session' };
+    }
+    const user = await res.json().catch(() => null);
+    if (!user || !user.id) {
+      return { valid: false, error: 'Invalid customer session payload' };
+    }
+    return { valid: true, user };
+  } catch {
+    return { valid: false, error: 'Unable to verify customer session' };
+  }
+}
+
+async function findOrderForPushAuth(cleanOrderId, { env = null, sb = null, fetchFn = null } = {}) {
+  const safeId = String(cleanOrderId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return { ok: false, notFound: true };
+  if (sb && typeof sb.from === 'function') {
+    try {
+      const { data, error } = await sb
+        .from('orders')
+        .select('id,tracking_token,customer_phone,customer_email,address_details')
+        .or(`id.eq.${safeId},id.eq.#${safeId}`)
+        .maybeSingle();
+      if (error) return { ok: false, error: error.message || 'Database error' };
+      return data ? { ok: true, order: data } : { ok: false, notFound: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Order lookup failed' };
+    }
+  }
+  const rest = await supabaseRestRequest({
+    env,
+    fetchFn,
+    path: `orders?select=id,tracking_token,customer_phone,customer_email,address_details&or=(id.eq.${encodeURIComponent(safeId)},id.eq.${encodeURIComponent('#' + safeId)})&limit=1`,
+    method: 'GET'
+  });
+  if (rest.skipped) {
+    return { ok: false, unavailable: true, error: 'Order ownership verification unavailable' };
+  }
+  if (!rest.ok) {
+    return { ok: false, error: rest.data?.message || 'Order lookup failed' };
+  }
+  const order = Array.isArray(rest.data) ? rest.data[0] || null : rest.data || null;
+  return order ? { ok: true, order } : { ok: false, notFound: true };
+}
+
+async function findOrdersByPhoneForPushAuth(phoneVariants, { env = null, sb = null, fetchFn = null } = {}) {
+  if (!Array.isArray(phoneVariants) || phoneVariants.length === 0) {
+    return { ok: true, orders: [] };
+  }
+  if (sb && typeof sb.from === 'function') {
+    try {
+      const base = sb
+        .from('orders')
+        .select('id,customer_phone,customer_email,address_details');
+      const query = typeof base.in === 'function'
+        ? base.in('customer_phone', phoneVariants)
+        : base.eq('customer_phone', phoneVariants[0]);
+      const { data, error } = await (typeof query.limit === 'function' ? query.limit(20) : query);
+      if (error) return { ok: false, error: error.message || 'Database error' };
+      return { ok: true, orders: Array.isArray(data) ? data : [] };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Order lookup failed' };
+    }
+  }
+  const encodedVals = phoneVariants.map((p) => encodeURIComponent(p)).join(',');
+  const rest = await supabaseRestRequest({
+    env,
+    fetchFn,
+    path: `orders?select=id,customer_phone,customer_email,address_details&customer_phone=in.(${encodedVals})&limit=20`,
+    method: 'GET'
+  });
+  if (rest.skipped) {
+    return { ok: false, unavailable: true, error: 'Phone ownership verification unavailable' };
+  }
+  if (!rest.ok) {
+    return { ok: false, error: rest.data?.message || 'Order lookup failed' };
+  }
+  return { ok: true, orders: Array.isArray(rest.data) ? rest.data : [] };
+}
+
+function doesJwtOwnOrder(user, order) {
+  if (!user || !order) return false;
+  const uid = String(user.id || '').trim();
+  const emailConfirmed = user.email_confirmed_at !== null;
+  const userEmail = emailConfirmed ? String(user.email || '').trim().toLowerCase() : '';
+  const verifiedPhone10 = normalizeCustomerPhone(user.phone || '');
+  const orderUserId = String(order.address_details?.userId || '').trim();
+  const orderEmail = String(order.customer_email || '').trim().toLowerCase();
+  const orderPhone10 = normalizeCustomerPhone(order.customer_phone || '');
+
+  if (uid && orderUserId && timingSafeStringEqual(uid, orderUserId)) return true;
+  if (verifiedPhone10 && orderPhone10 && timingSafeStringEqual(verifiedPhone10, orderPhone10)) return true;
+  if (userEmail && orderEmail && userEmail === orderEmail) return true;
+  return false;
+}
+
+/**
+ * Authorizes binding a Web Push subscription to an orderId and/or customerPhone.
+ * Requires valid trackingToken, verified customer Supabase JWT, or staff HMAC session.
+ */
+export async function authorizePushSubscriptionBinding({
+  orderId = '',
+  customerPhone = '',
+  trackingToken = '',
+  accessToken = '',
+  isStaffAuthorized = false,
+  env = null,
+  sb = null,
+  fetchFn = null
+} = {}) {
+  const cleanOrderId = normalizeCleanOrderId(orderId);
+  const cleanPhone = normalizeCustomerPhone(customerPhone);
+  const cleanTrackingToken = String(trackingToken || '').trim();
+
+  if (!cleanOrderId && !cleanPhone) {
+    return { authorized: true, orderId: '', customerPhone: '' };
+  }
+
+  if (isStaffAuthorized) {
+    return { authorized: true, orderId: cleanOrderId, customerPhone: cleanPhone };
+  }
+
+  const hasTrackingProof = Boolean(cleanOrderId && cleanTrackingToken);
+  const hasJwtProof = Boolean(String(accessToken || '').trim());
+  if (!hasTrackingProof && !hasJwtProof) {
+    return {
+      authorized: false,
+      status: 401,
+      error: 'Unauthorized: Valid trackingToken, customer session, or staff token required to bind order or phone'
+    };
+  }
+
+  let jwtUser = null;
+  if (hasJwtProof) {
+    const sessionRes = await verifyPushCustomerSession(accessToken, env, fetchFn);
+    if (sessionRes.valid && sessionRes.user) {
+      jwtUser = sessionRes.user;
+    } else if (!hasTrackingProof) {
+      return {
+        authorized: false,
+        status: 401,
+        error: sessionRes.error || 'Unauthorized customer session'
+      };
+    }
+  }
+
+  if (cleanOrderId) {
+    const lookup = await findOrderForPushAuth(cleanOrderId, { env, sb, fetchFn });
+    if (lookup.unavailable) {
+      return { authorized: false, status: 503, error: lookup.error || 'Order verification service unavailable' };
+    }
+    if (!lookup.ok || !lookup.order) {
+      return {
+        authorized: false,
+        status: 403,
+        error: 'Forbidden: Order not found or unauthorized for push subscription'
+      };
+    }
+    const order = lookup.order;
+    const expectedToken = String(order.tracking_token || '').trim();
+    const tokenMatches = Boolean(
+      cleanTrackingToken && expectedToken && timingSafeStringEqual(cleanTrackingToken, expectedToken)
+    );
+    const jwtMatchesOrder = doesJwtOwnOrder(jwtUser, order);
+    if (!tokenMatches && !jwtMatchesOrder) {
+      return {
+        authorized: false,
+        status: 403,
+        error: 'Forbidden: Invalid trackingToken or unauthorized customer session for this order'
+      };
+    }
+
+    if (cleanPhone) {
+      const orderPhone10 = normalizeCustomerPhone(order.customer_phone || '');
+      const jwtVerifiedPhone10 = jwtUser ? normalizeCustomerPhone(jwtUser.phone || '') : '';
+      const matchesOrderPhone = Boolean(orderPhone10 && cleanPhone === orderPhone10);
+      const matchesJwtPhone = Boolean(jwtVerifiedPhone10 && cleanPhone === jwtVerifiedPhone10);
+      if (!matchesOrderPhone && !matchesJwtPhone) {
+        return {
+          authorized: false,
+          status: 403,
+          error: 'Forbidden: customerPhone does not match authorized order or customer session'
+        };
+      }
+    }
+
+    return {
+      authorized: true,
+      orderId: normalizeCleanOrderId(order.id) || cleanOrderId,
+      customerPhone: cleanPhone
+    };
+  }
+
+  if (!jwtUser) {
+    return {
+      authorized: false,
+      status: 401,
+      error: 'Unauthorized: Valid customer session required to subscribe by phone'
+    };
+  }
+  const jwtVerifiedPhone10 = normalizeCustomerPhone(jwtUser.phone || '');
+  if (jwtVerifiedPhone10 && cleanPhone === jwtVerifiedPhone10) {
+    return { authorized: true, orderId: '', customerPhone: cleanPhone };
+  }
+
+  const phoneVariants = buildPhoneMatchVariants(cleanPhone);
+  const ordersLookup = await findOrdersByPhoneForPushAuth(phoneVariants, { env, sb, fetchFn });
+  if (ordersLookup.unavailable) {
+    return { authorized: false, status: 503, error: ordersLookup.error || 'Phone verification service unavailable' };
+  }
+  if (ordersLookup.ok && Array.isArray(ordersLookup.orders)) {
+    const ownsMatchingPhoneOrder = ordersLookup.orders.some((ord) => doesJwtOwnOrder(jwtUser, ord));
+    if (ownsMatchingPhoneOrder) {
+      return { authorized: true, orderId: '', customerPhone: cleanPhone };
+    }
+  }
+
+  return {
+    authorized: false,
+    status: 403,
+    error: 'Forbidden: Customer session does not match supplied customerPhone'
+  };
 }

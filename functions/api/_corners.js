@@ -1043,8 +1043,6 @@ export function evaluateCornerAwareCheckout({
         storeMatchedRule = { code: 'SAVERA20', minOrder, isFlat: false, pct: 20, flatAmt: 0, freeDelivery: false };
       } else if (cleanCode === 'SAVE10') {
         storeMatchedRule = { code: 'SAVE10', minOrder: 149, isFlat: false, pct: 10, flatAmt: 0, freeDelivery: false };
-      } else if (cleanCode === 'FIRSTORDER' || cleanCode === 'WELCOME50') {
-        storeMatchedRule = { code: cleanCode, minOrder: 0, isFlat: true, pct: 0, flatAmt: 50, freeDelivery: false };
       }
     }
 

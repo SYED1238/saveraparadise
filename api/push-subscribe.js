@@ -4,12 +4,31 @@
  * POST   /api/push-subscribe -> Validates & upserts subscription into public.push_subscriptions
  * DELETE /api/push-subscribe -> Removes subscription by endpoint
  */
+import { verifyAdminToken } from './_auth.js';
 import {
+  MAX_PUSH_SUBSCRIBE_BODY_BYTES,
   getVapidConfig,
   isWebPushConfigured,
   upsertPushSubscription,
-  deletePushSubscriptionByEndpoint
+  deletePushSubscriptionByEndpoint,
+  checkPushSubscribeRateLimit,
+  recordPushSubscribeRateLimit,
+  authorizePushSubscriptionBinding
 } from './_webPush.js';
+
+function getClientIp(req) {
+  if (!req || !req.headers) return 'unknown';
+  const forwarded = typeof req.headers['x-forwarded-for'] === 'string'
+    ? req.headers['x-forwarded-for'].split(',')[0].trim()
+    : '';
+  return (
+    req.headers['cf-connecting-ip'] ||
+    req.headers['x-real-ip'] ||
+    forwarded ||
+    req.socket?.remoteAddress ||
+    'unknown'
+  );
+}
 
 const ALLOWED_ORIGINS = [
   'https://foodbliz.in',
@@ -45,7 +64,7 @@ export default async function handler(req, res) {
   if (origin && isOriginAllowed(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
 
@@ -66,12 +85,49 @@ export default async function handler(req, res) {
       });
     }
 
+    if (req.method === 'POST' || req.method === 'DELETE') {
+      const clientIp = getClientIp(req);
+      const rl = checkPushSubscribeRateLimit(clientIp);
+      if (!rl.allowed) {
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        return res.status(429).json({
+          ok: false,
+          error: 'Too many push subscription requests. Please try again shortly.'
+        });
+      }
+      recordPushSubscribeRateLimit(clientIp);
+
+      const contentLength = Number(req.headers?.['content-length']);
+      if (Number.isFinite(contentLength) && contentLength > MAX_PUSH_SUBSCRIBE_BODY_BYTES) {
+        return res.status(413).json({
+          ok: false,
+          error: `Payload too large (max ${MAX_PUSH_SUBSCRIBE_BODY_BYTES} bytes)`
+        });
+      }
+    }
+
     let body = req.body;
     if (typeof body === 'string') {
+      if (Buffer.byteLength(body, 'utf8') > MAX_PUSH_SUBSCRIBE_BODY_BYTES) {
+        return res.status(413).json({
+          ok: false,
+          error: `Payload too large (max ${MAX_PUSH_SUBSCRIBE_BODY_BYTES} bytes)`
+        });
+      }
       try {
         body = body.trim() ? JSON.parse(body) : {};
       } catch {
         return res.status(400).json({ error: 'Malformed JSON payload' });
+      }
+    } else if (body && typeof body === 'object') {
+      const approxLen = Buffer.isBuffer(body)
+        ? body.byteLength
+        : Buffer.byteLength(JSON.stringify(body), 'utf8');
+      if (approxLen > MAX_PUSH_SUBSCRIBE_BODY_BYTES) {
+        return res.status(413).json({
+          ok: false,
+          error: `Payload too large (max ${MAX_PUSH_SUBSCRIBE_BODY_BYTES} bytes)`
+        });
       }
     }
     body = body && typeof body === 'object' ? body : {};
@@ -82,10 +138,38 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Valid push subscription object is required' });
       }
 
-      const result = await upsertPushSubscription({
-        subscription,
+      const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+      const isStaffAuthorized = Boolean(staffAuth && staffAuth.valid);
+      let accessToken = '';
+      if (!isStaffAuthorized) {
+        const rawAuth = req.headers?.authorization || req.headers?.Authorization || '';
+        const bearerMatch = String(rawAuth).match(/^Bearer\s+(.+)$/i);
+        if (bearerMatch) {
+          accessToken = bearerMatch[1].trim();
+        }
+      }
+
+      const authz = await authorizePushSubscriptionBinding({
         orderId: body.orderId ?? body.order_id ?? '',
         customerPhone: body.customerPhone ?? body.customer_phone ?? '',
+        trackingToken: body.trackingToken ?? body.tracking_token ?? '',
+        accessToken,
+        isStaffAuthorized,
+        env,
+        sb,
+        fetchFn
+      });
+      if (!authz.authorized) {
+        return res.status(authz.status || 403).json({
+          ok: false,
+          error: authz.error || 'Unauthorized push subscription binding'
+        });
+      }
+
+      const result = await upsertPushSubscription({
+        subscription,
+        orderId: authz.orderId,
+        customerPhone: authz.customerPhone,
         userAgent: req.headers?.['user-agent'] || body.userAgent || '',
         env,
         sb,

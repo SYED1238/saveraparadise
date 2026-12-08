@@ -126,22 +126,41 @@ describe('Checkout API handler', () => {
     assert.equal(res.data.discount, Math.round(300 * 0.1)); // 30
   });
 
-  // 6. FIRSTORDER promo code: flat ₹50 off
-  it('applies FIRSTORDER promo code (flat ₹50 off)', async () => {
-    const body = validBody({ promoCode: 'FIRSTORDER' }); // subtotal=300
-    const { req, res } = postCheckout(body);
-    await checkoutHandler(req, res);
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.data.discount, 50);
+  // 6. Unconditional FIRSTORDER / WELCOME50 fallbacks removed (must return 0 unless configured)
+  it('rejects unconfigured FIRSTORDER and WELCOME50 fallback promo codes', async () => {
+    for (const code of ['FIRSTORDER', 'WELCOME50']) {
+      const body = validBody({ promoCode: code }); // subtotal=300
+      const { req, res } = postCheckout(body);
+      await checkoutHandler(req, res);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.data.discount, 0, `${code} must not grant unconditional discount`);
+    }
   });
 
-  // 7. WELCOME50 promo code: flat ₹50 off
-  it('applies WELCOME50 promo code (flat ₹50 off)', async () => {
-    const body = validBody({ promoCode: 'WELCOME50' }); // subtotal=300
-    const { req, res } = postCheckout(body);
-    await checkoutHandler(req, res);
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.data.discount, 50);
+  // 7. Explicitly configured flat DB promo code with minOrder rule
+  it('applies explicitly configured flat promo code only when minOrder is met', async () => {
+    const storeSettings = {
+      offerActive: true,
+      offerCode: 'DBFLAT50',
+      offerDiscountType: 'flat',
+      offerDiscountAmount: 50,
+      offerMinOrder: 199,
+      offerFreeDelivery: false
+    };
+    const met = postCheckout(validBody({ promoCode: 'DBFLAT50', storeSettings })); // subtotal=300
+    await checkoutHandler(met.req, met.res);
+    assert.equal(met.res.statusCode, 200);
+    assert.equal(met.res.data.discount, 50);
+
+    const belowMin = postCheckout({
+      items: [{ id: '1', name: 'Small Fries', price: 100, quantity: 1 }],
+      catalogDishes: [{ id: '1', name: 'Small Fries', price: 100 }],
+      promoCode: 'DBFLAT50',
+      storeSettings
+    });
+    await checkoutHandler(belowMin.req, belowMin.res);
+    assert.equal(belowMin.res.statusCode, 200);
+    assert.equal(belowMin.res.data.discount, 0);
   });
 
   // 8. Invalid promo code: no discount
@@ -353,11 +372,18 @@ describe('Checkout API handler', () => {
 
   // 22. Discount cannot exceed subtotal
   it('caps discount at subtotal (discount cannot exceed subtotal)', async () => {
-    // FIRSTORDER gives flat ₹50, but subtotal=30 → discount should be 30
+    // Configured flat ₹50 coupon on ₹30 subtotal → discount capped at 30
     const body = {
       items: [{ id: '1', name: 'Small Snack', price: 30, quantity: 1 }],
       catalogDishes: [{ id: '1', name: 'Small Snack', price: 30 }],
-      promoCode: 'FIRSTORDER'
+      promoCode: 'MINI50',
+      storeSettings: {
+        offerActive: true,
+        offerCode: 'MINI50',
+        offerDiscountType: 'flat',
+        offerDiscountAmount: 50,
+        offerMinOrder: 10
+      }
     };
     const { req, res } = postCheckout(body);
     await checkoutHandler(req, res);
@@ -383,12 +409,12 @@ describe('Checkout API handler', () => {
     assert.equal(res.data.discount, 30);
   });
 
-  it('accepts lowercase firstorder promo code', async () => {
+  it('rejects lowercase firstorder fallback promo code when unconfigured', async () => {
     const body = validBody({ promoCode: 'firstorder' });
     const { req, res } = postCheckout(body);
     await checkoutHandler(req, res);
     assert.equal(res.statusCode, 200);
-    assert.equal(res.data.discount, 50);
+    assert.equal(res.data.discount, 0);
   });
 
   // 24. Multiple items with varying quantities

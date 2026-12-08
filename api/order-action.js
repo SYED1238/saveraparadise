@@ -6,7 +6,7 @@
  * rider claims, customer order cancellations, and authorized order sync.
  * Completely eliminates the need for anonymous direct database mutations on public.orders.
  */
-import { verifyAdminToken, verifySignedPayload } from './_auth.js';
+import { verifyAdminToken, verifySignedPayload, safeEqual } from './_auth.js';
 import crypto from 'crypto';
 import { verifyPgOrderPayment, initiatePgOrderRefund, reconcilePendingCashfreeOrders } from './_cashfree.js';
 import { invalidateRidersListCache, purgeCornerDeliveredOrdersEdgeCache } from './admin-store.js';
@@ -733,7 +733,11 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Action parameter is required' });
   }
 
-  const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+  const isExplicitProd = Boolean(
+    (req?.__testEnv && (req.__testEnv.NODE_ENV === 'production' || req.__testEnv.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'))
+  );
+  const isTestEnv = !isExplicitProd && Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 
   // 1. Role Gate: Enforce authentication for staff-restricted actions
   if (action === 'sync_orders') {
@@ -768,24 +772,24 @@ export default async function handler(req, res) {
     }
   }
 
-  // 2b. Kitchen Poll Gate: Require staff session or dedicated key when KITCHEN_POLL_SECRET is configured
+  // 2b. Kitchen Poll Gate: Fail closed in production; require staff/rider session or KITCHEN_POLL_SECRET
   if (action === 'kitchen_poll') {
-    const kitchenSecret = process.env?.KITCHEN_POLL_SECRET;
+    const kitchenSecret = req?.__testEnv?.KITCHEN_POLL_SECRET || process.env?.KITCHEN_POLL_SECRET;
     const providedKey = req.headers['x-kitchen-poll-key'] || req.query?.key;
     const auth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
-    const isStaff = auth && auth.valid;
-    const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
-    if (kitchenSecret && !isStaff && !isKeyValid && !isTestEnv) {
+    const isStaff = Boolean(auth && auth.valid);
+    const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
+    if (!isStaff && !isKeyValid && !isTestEnv) {
       return res.status(401).json({ error: 'Unauthorized: Staff session or valid kitchen poll key required' });
     }
   }
 
   if (action === 'corner_poll') {
-    const kitchenSecret = process.env?.KITCHEN_POLL_SECRET;
+    const kitchenSecret = req?.__testEnv?.KITCHEN_POLL_SECRET || process.env?.KITCHEN_POLL_SECRET;
     const providedKey = req.headers['x-kitchen-poll-key'] || req.query?.key;
     const auth = verifyAdminToken(req, ['corner', 'admin', 'owner']);
-    const isStaff = auth && auth.valid;
-    const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+    const isStaff = Boolean(auth && auth.valid);
+    const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
     if (!isStaff && !isKeyValid && !isTestEnv) {
       return res.status(401).json({ error: 'Unauthorized: Corner session or poll key required' });
     }
@@ -2000,9 +2004,9 @@ export default async function handler(req, res) {
         const auth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
         const isStaff = auth && auth.valid;
         const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
-        const kitchenSecret = process.env?.KITCHEN_POLL_SECRET;
+        const kitchenSecret = req?.__testEnv?.KITCHEN_POLL_SECRET || process.env?.KITCHEN_POLL_SECRET;
         const providedKey = req.headers['x-kitchen-poll-key'] || req.query?.key;
-        const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+        const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
         const hasAuth = isStaff || isKeyValid || isTestEnv;
 
         const projectPollRows = (rows) => (rows || []).map(row => ({

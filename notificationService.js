@@ -1605,12 +1605,28 @@ export async function fetchWebPushPublicKey(fetchFn = null) {
   }
 }
 
+function resolveLocalTrackingToken(orderId = '') {
+  const cleanId = String(orderId || '').replace(/^#+/, '').trim();
+  if (!cleanId || typeof localStorage === 'undefined') return '';
+  try {
+    const raw = localStorage.getItem('quickbite_tracking_tokens');
+    if (!raw) return '';
+    const tokens = JSON.parse(raw);
+    if (!tokens || typeof tokens !== 'object') return '';
+    return String(tokens[cleanId] || tokens[`#${cleanId}`] || tokens[orderId] || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Registers or re-links the device's Web Push subscription for live lock-screen order tracking.
  */
 export async function subscribeOrderWebPush({
   orderId = '',
   customerPhone = '',
+  trackingToken = '',
+  accessToken = '',
   requestPermission = false
 } = {}) {
   try {
@@ -1671,13 +1687,20 @@ export async function subscribeOrderWebPush({
 
     const subJson = typeof subscription.toJSON === 'function' ? subscription.toJSON() : subscription;
     const cleanOrderId = String(orderId || '').replace(/^#+/, '').trim();
+    const resolvedTrackingToken = String(trackingToken || '').trim() || resolveLocalTrackingToken(cleanOrderId);
+    const headers = { 'Content-Type': 'application/json' };
+    const cleanAccessToken = String(accessToken || '').trim();
+    if (cleanAccessToken) {
+      headers['Authorization'] = `Bearer ${cleanAccessToken}`;
+    }
     const res = await fetch('/api/push-subscribe', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         subscription: subJson,
         orderId: cleanOrderId || undefined,
-        customerPhone: customerPhone ? String(customerPhone).trim() : undefined
+        customerPhone: customerPhone ? String(customerPhone).trim() : undefined,
+        trackingToken: resolvedTrackingToken || undefined
       })
     });
 
@@ -1696,7 +1719,12 @@ export async function subscribeOrderWebPush({
 /**
  * Silently binds an already-granted browser/PWA push subscription to a newly placed orderId.
  */
-export async function syncActivePushSubscriptionForOrder({ orderId = '', customerPhone = '' } = {}) {
+export async function syncActivePushSubscriptionForOrder({
+  orderId = '',
+  customerPhone = '',
+  trackingToken = '',
+  accessToken = ''
+} = {}) {
   try {
     if (getSystemNotificationPermission() !== 'granted') {
       return { ok: false, skipped: true };
@@ -1704,6 +1732,8 @@ export async function syncActivePushSubscriptionForOrder({ orderId = '', custome
     return await subscribeOrderWebPush({
       orderId,
       customerPhone,
+      trackingToken,
+      accessToken,
       requestPermission: false
     });
   } catch {

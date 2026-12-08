@@ -23,9 +23,9 @@ test('SAVERA PARADISE PAYMENT & CUSTOMER PORTAL 10-BUG FIX VERIFICATION SUITE', 
     assert.doesNotMatch(apiQrJs, /select\([^)]*numeric_total/, 'api/cashfree-generate-qr.js must not select numeric_total from orders table');
     assert.doesNotMatch(funcQrJs, /select\([^)]*numeric_total/, 'functions/api/cashfree-generate-qr.js must not select numeric_total from orders table');
 
-    // Both must select address_details and safe columns
-    assert.match(apiQrJs, /select\('id,\s*total,\s*customer_name,\s*payment_status,\s*cf_order_id,\s*doorstep_upi,\s*address_details'\)/);
-    assert.match(funcQrJs, /select\('id,\s*total,\s*customer_name,\s*payment_status,\s*cf_order_id,\s*doorstep_upi,\s*address_details'\)/);
+    // Both must select address_details, paid/status meta, assigned_rider_pin and safe columns in one query
+    assert.match(apiQrJs, /select\('id,\s*total,\s*customer_name,\s*payment_status,\s*cf_order_id,\s*doorstep_upi,\s*address_details,\s*status,\s*is_paid_online,\s*cf_payment_status,\s*assigned_rider_pin'\)/);
+    assert.match(funcQrJs, /select\('id,\s*total,\s*customer_name,\s*payment_status,\s*cf_order_id,\s*doorstep_upi,\s*address_details,\s*status,\s*is_paid_online,\s*cf_payment_status,\s*assigned_rider_pin'\)/);
 
     // Both must safely extract rawNumericTotal from numeric_total mock, address_details.numericTotal, or total string
     assert.match(apiQrJs, /existingOrder\.address_details\?\.numericTotal/);

@@ -6,12 +6,17 @@
  *
  * Dual-API parity implementation of api/push-subscribe.js.
  */
-import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
+import { hydrateEnv, isOriginAllowed, jsonResponse, getClientIp } from './_adapter.js';
+import { verifyAdminToken } from './_auth.js';
 import {
+  MAX_PUSH_SUBSCRIBE_BODY_BYTES,
   getVapidConfig,
   isWebPushConfigured,
   upsertPushSubscription,
-  deletePushSubscriptionByEndpoint
+  deletePushSubscriptionByEndpoint,
+  checkPushSubscribeRateLimit,
+  recordPushSubscribeRateLimit,
+  authorizePushSubscriptionBinding
 } from './_webPush.js';
 
 export async function onRequest(context) {
@@ -24,7 +29,7 @@ export async function onRequest(context) {
   if (origin && isOriginAllowed(origin)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
     corsHeaders.set('Access-Control-Allow-Credentials', 'true');
   }
 
@@ -48,11 +53,44 @@ export async function onRequest(context) {
       );
     }
 
+    if (request.method === 'POST' || request.method === 'DELETE') {
+      const clientIp = getClientIp(request) || 'unknown';
+      const rl = checkPushSubscribeRateLimit(clientIp);
+      if (!rl.allowed) {
+        corsHeaders.set('Retry-After', String(rl.retryAfterSeconds));
+        return jsonResponse(
+          { ok: false, error: 'Too many push subscription requests. Please try again shortly.' },
+          429,
+          Object.fromEntries(corsHeaders.entries())
+        );
+      }
+      recordPushSubscribeRateLimit(clientIp);
+
+      const contentLength = Number(request.headers.get('content-length'));
+      if (Number.isFinite(contentLength) && contentLength > MAX_PUSH_SUBSCRIBE_BODY_BYTES) {
+        return jsonResponse(
+          { ok: false, error: `Payload too large (max ${MAX_PUSH_SUBSCRIBE_BODY_BYTES} bytes)` },
+          413,
+          Object.fromEntries(corsHeaders.entries())
+        );
+      }
+    }
+
     let body = {};
     try {
       const rawText = await request.text();
-      if (rawText && rawText.trim()) {
-        body = JSON.parse(rawText);
+      if (rawText) {
+        const byteLen = new TextEncoder().encode(rawText).byteLength;
+        if (byteLen > MAX_PUSH_SUBSCRIBE_BODY_BYTES) {
+          return jsonResponse(
+            { ok: false, error: `Payload too large (max ${MAX_PUSH_SUBSCRIBE_BODY_BYTES} bytes)` },
+            413,
+            Object.fromEntries(corsHeaders.entries())
+          );
+        }
+        if (rawText.trim()) {
+          body = JSON.parse(rawText);
+        }
       }
     } catch {
       return jsonResponse({ error: 'Malformed JSON payload' }, 400, Object.fromEntries(corsHeaders.entries()));
@@ -69,10 +107,39 @@ export async function onRequest(context) {
         );
       }
 
-      const result = await upsertPushSubscription({
-        subscription,
+      const staffAuth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+      const isStaffAuthorized = Boolean(staffAuth && staffAuth.valid);
+      let accessToken = '';
+      if (!isStaffAuthorized) {
+        const rawAuth = request.headers.get('authorization') || request.headers.get('Authorization') || '';
+        const bearerMatch = rawAuth.match(/^Bearer\s+(.+)$/i);
+        if (bearerMatch) {
+          accessToken = bearerMatch[1].trim();
+        }
+      }
+
+      const authz = await authorizePushSubscriptionBinding({
         orderId: body.orderId ?? body.order_id ?? '',
         customerPhone: body.customerPhone ?? body.customer_phone ?? '',
+        trackingToken: body.trackingToken ?? body.tracking_token ?? '',
+        accessToken,
+        isStaffAuthorized,
+        env,
+        sb,
+        fetchFn
+      });
+      if (!authz.authorized) {
+        return jsonResponse(
+          { ok: false, error: authz.error || 'Unauthorized push subscription binding' },
+          authz.status || 403,
+          Object.fromEntries(corsHeaders.entries())
+        );
+      }
+
+      const result = await upsertPushSubscription({
+        subscription,
+        orderId: authz.orderId,
+        customerPhone: authz.customerPhone,
         userAgent: request.headers.get('user-agent') || body.userAgent || '',
         env,
         sb,

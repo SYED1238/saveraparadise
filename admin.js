@@ -447,7 +447,7 @@ const initAdminApp = () => {
     btnClearAllOrders.addEventListener('click', async () => {
       const ownerToken = (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('quickbite_owner_token') : null;
       if (!ownerToken) {
-        showToast('⚠️ Clearing all orders requires Executive Owner authentication (PIN: 9900).', 'error');
+        showToast('⚠️ Clearing all orders requires Executive Owner authentication.', 'error');
         return;
       }
       const confirmed = confirm('⚠️ Are you sure you want to permanently clear all test orders?');
@@ -12302,7 +12302,7 @@ const initAdminApp = () => {
             : `<span class="corner-chip" style="opacity:0.8;">🛵 Kitchen Zone/COD</span>`)
         : '';
       const couponChip = !isPersonal && c.promoAllowed
-        ? `<span class="corner-chip">🎟️ ${c.promoCode || 'Store Coupons'} (${c.couponBearerMode === 'split_50_50' ? '50/50 Split' : (c.couponBearerMode === 'corner' ? 'Corner Pays' : 'Savera Pays')})</span>`
+        ? `<span class="corner-chip">🎟️ ${c.promoCode ? escapeHtml(c.promoCode) : 'Store Coupons'} (${c.couponBearerMode === 'split_50_50' ? '50/50 Split' : (c.couponBearerMode === 'corner' ? 'Corner Pays' : 'Savera Pays')})</span>`
         : '';
       const cornerImg = typeof dataService.sanitizeCornerImageUrl === 'function'
         ? dataService.sanitizeCornerImageUrl(c.image || '', '/savera-logo.png')

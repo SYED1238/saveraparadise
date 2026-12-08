@@ -117,7 +117,7 @@ export default async function handler(req, res) {
     const action = String(body.action || 'send_welcome').trim();
 
     if (action === 'send_test') {
-      const ownerAuth = verifyAdminToken(req, process.env, ['owner']);
+      const ownerAuth = verifyAdminToken(req, ['owner']);
       if (!ownerAuth || !ownerAuth.valid) {
         const isForbidden = Boolean(
           ownerAuth?.error?.includes('Insufficient permissions') ||

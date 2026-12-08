@@ -5,7 +5,7 @@
  * Secure server-side gateway for order state transitions,
  * rider claims, customer order cancellations, and authorized order sync.
  */
-import { verifyAdminToken, verifySignedPayload } from './_auth.js';
+import { verifyAdminToken, verifySignedPayload, safeEqual } from './_auth.js';
 import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
 import crypto from 'crypto';
 import { verifyPgOrderPayment, initiatePgOrderRefund, reconcilePendingCashfreeOrders } from './_cashfree.js';
@@ -1007,7 +1007,11 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'Action parameter is required' }, 400, Object.fromEntries(corsHeaders.entries()));
   }
 
-  const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+  const isExplicitProd = Boolean(
+    (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'))
+  );
+  const isTestEnv = !isExplicitProd && Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 
   // 1. Role Gate: Enforce authentication for staff-restricted actions
   if (action === 'sync_orders') {
@@ -1042,14 +1046,14 @@ export async function onRequest(context) {
     }
   }
 
-  // 2b. Kitchen Poll Gate: Require staff session or dedicated key when KITCHEN_POLL_SECRET is configured
+  // 2b. Kitchen Poll Gate: Fail closed in production; require staff/rider session or KITCHEN_POLL_SECRET
   if (action === 'kitchen_poll') {
     const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
     const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
     const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
-    const isStaff = auth && auth.valid;
-    const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
-    if (kitchenSecret && !isStaff && !isKeyValid && !isTestEnv) {
+    const isStaff = Boolean(auth && auth.valid);
+    const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
+    if (!isStaff && !isKeyValid && !isTestEnv) {
       return jsonResponse({ error: 'Unauthorized: Staff session or valid kitchen poll key required' }, 401, Object.fromEntries(corsHeaders.entries()));
     }
   }
@@ -1058,8 +1062,8 @@ export async function onRequest(context) {
     const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
     const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
     const auth = verifyAdminToken(request, env, ['corner', 'admin', 'owner']);
-    const isStaff = auth && auth.valid;
-    const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+    const isStaff = Boolean(auth && auth.valid);
+    const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
     if (!isStaff && !isKeyValid && !isTestEnv) {
       return jsonResponse({ error: 'Unauthorized: Corner session or poll key required' }, 401, Object.fromEntries(corsHeaders.entries()));
     }
@@ -2285,7 +2289,7 @@ export async function onRequest(context) {
         const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
         const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
         const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
-        const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+        const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
         const hasAuth = isStaff || isKeyValid || isTestEnv;
 
         const projectPollRows = (rows) => (rows || []).map(row => ({

@@ -22,7 +22,11 @@ import nodeOrderActionHandler from '../api/order-action.js';
 import { onRequest as cfOrderActionHandler } from '../functions/api/order-action.js';
 import { createAdminToken } from '../api/_auth.js';
 import { createAdminToken as createCfAdminToken } from '../functions/api/_auth.js';
-import { isIphoneSafariNonStandalone } from '../notificationService.js';
+import {
+  isIphoneSafariNonStandalone,
+  subscribeOrderWebPush,
+  syncActivePushSubscriptionForOrder
+} from '../notificationService.js';
 
 function createPushSubscriptionsMockSb(initialRows = []) {
   const rows = initialRows.map((r, idx) => ({
@@ -68,6 +72,24 @@ function createPushSubscriptionsMockSb(initialRows = []) {
         cf_payment_id: 'cf_pay_8802',
         total: '₹590',
         address_details: { orderScope: 'main_only' }
+      }
+    ],
+    [
+      'QB-9910',
+      {
+        id: '#QB-9910',
+        status: 'accepted',
+        step_index: 0,
+        status_label: 'Accepted',
+        customer_name: 'Push Subscriber',
+        customer_phone: '9876543210',
+        customer_email: 'subscriber@example.com',
+        tracking_token: 'tok-push-9910',
+        payment_method: 'COD',
+        payment_status: 'Unpaid',
+        is_paid_online: false,
+        total: '₹340',
+        address_details: { orderScope: 'main_only', userId: 'cust-user-9910' }
       }
     ]
   ]);
@@ -564,11 +586,12 @@ test('WEB PUSH LIVE LOCK-SCREEN ORDER TRACKING SUITE', async (t) => {
       assert.equal(cfRes.status, 400);
     }
 
-    // POST valid upsert + DELETE cleanup (Node + CF)
+    // POST valid upsert (with matching trackingToken) + DELETE cleanup (Node + CF)
     const validPost = {
       subscription: subBundle.subscription,
       orderId: '#QB-9910',
-      customerPhone: '+91 98765 43210'
+      customerPhone: '+91 98765 43210',
+      trackingToken: 'tok-push-9910'
     };
     {
       const { res, state } = createNodeMockRes();
@@ -1096,5 +1119,354 @@ test('WEB PUSH LIVE LOCK-SCREEN ORDER TRACKING SUITE', async (t) => {
     assert.ok(mainCode.includes('dataService.syncCustomerActiveOrders(true)'));
     assert.equal(mainCode.includes('dataService.syncOrders'), false, 'Non-existent dataService.syncOrders must never be referenced');
     assert.ok(mainCode.includes('function resolveCustomerPhoneForOrder'));
+    assert.ok(mainCode.includes('function resolveTrackingTokenForOrder'));
+  });
+
+  await t.test('9. Push subscription endpoint allowlist, 4096B cap, per-IP rate limit, binding authorization & client token forwarding', async () => {
+    apiWebPush.resetPushSubscribeRateLimit();
+    cfWebPush.resetPushSubscribeRateLimit();
+
+    const keys = generateVapidKeyPair();
+    const validEnv = { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey };
+    const subBundle = generateSubscriberSubscription('https://fcm.googleapis.com/fcm/send/sec-test-1');
+
+    // 9a. Endpoint hostname allowlist
+    for (const allowedHostUrl of [
+      'https://fcm.googleapis.com/fcm/send/a',
+      'https://fcm.google.com/fcm/send/b',
+      'https://updates.push.services.mozilla.com/wpush/v2/c',
+      'https://web.push.apple.com/QBd',
+      'https://sg2p.push.apple.com/QBe',
+      'https://wns2-bl2p.notify.windows.com/w/?token=123'
+    ]) {
+      assert.ok(apiWebPush.sanitizeHttpsEndpoint(allowedHostUrl), `Allowed push host should pass: ${allowedHostUrl}`);
+      assert.ok(cfWebPush.sanitizeHttpsEndpoint(allowedHostUrl), `CF allowed push host should pass: ${allowedHostUrl}`);
+    }
+    for (const disallowedHostUrl of [
+      'https://evil-ssrf.example.com/push',
+      'https://127.0.0.1/internal',
+      'https://169.254.169.254/latest/meta-data',
+      'https://fcm.googleapis.com:8443/fcm/send/port-trick',
+      'https://user@fcm.googleapis.com/fcm/send/userinfo-trick',
+      'https://notpush.apple.com/evil',
+      'https://evilnotify.windows.com/evil'
+    ]) {
+      assert.equal(apiWebPush.sanitizeHttpsEndpoint(disallowedHostUrl), '', `Disallowed host must fail: ${disallowedHostUrl}`);
+      assert.equal(cfWebPush.sanitizeHttpsEndpoint(disallowedHostUrl), '', `CF disallowed host must fail: ${disallowedHostUrl}`);
+    }
+
+    // Reject disallowed HTTPS endpoint at HTTP handler (Node + CF)
+    const sbNode = createPushSubscriptionsMockSb();
+    const sbCf = createPushSubscriptionsMockSb();
+    const badHostPayload = {
+      subscription: { endpoint: 'https://evil-webhook.attacker.io/leak', keys: subBundle.subscription.keys }
+    };
+    {
+      const { res, state } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.10' }, body: badHostPayload, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        res
+      );
+      assert.equal(state.statusCode, 400);
+
+      const cfRes = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.11' },
+          body: JSON.stringify(badHostPayload)
+        }),
+        env: { ...validEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfRes.status, 400);
+    }
+
+    // 9b. Enforce max request body size (4096 bytes -> 413)
+    const oversizedPayload = JSON.stringify({
+      subscription: subBundle.subscription,
+      padding: 'x'.repeat(4200)
+    });
+    {
+      const { res, state } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.12' }, body: oversizedPayload, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        res
+      );
+      assert.equal(state.statusCode, 413);
+
+      const cfRes = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.13' },
+          body: oversizedPayload
+        }),
+        env: { ...validEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfRes.status, 413);
+    }
+
+    // 9c. Order/phone binding authorization (unauthenticated -> 401; bad token / phone hijack / corner -> 401/403; trackingToken / JWT / staff -> 200)
+    {
+      const unauthOrderPost = { subscription: subBundle.subscription, orderId: '#QB-9910', customerPhone: '9876543210' };
+      const { res, state } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.14' }, body: unauthOrderPost, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        res
+      );
+      assert.equal(state.statusCode, 401, 'Node must reject order binding lacking trackingToken/JWT/staff');
+
+      const cfUnauth = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.15' },
+          body: JSON.stringify(unauthOrderPost)
+        }),
+        env: { ...validEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfUnauth.status, 401, 'CF must reject order binding lacking trackingToken/JWT/staff');
+    }
+
+    {
+      // Wrong trackingToken -> 403
+      const wrongTokPost = { subscription: subBundle.subscription, orderId: '#QB-9910', trackingToken: 'wrong-token' };
+      const { res, state } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.16' }, body: wrongTokPost, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        res
+      );
+      assert.equal(state.statusCode, 403);
+
+      const cfWrongTok = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.17' },
+          body: JSON.stringify(wrongTokPost)
+        }),
+        env: { ...validEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfWrongTok.status, 403);
+    }
+
+    {
+      // Lateral phone-hijack attempt using own order trackingToken + someone else's customerPhone -> 403
+      const phoneHijackPost = {
+        subscription: subBundle.subscription,
+        orderId: '#QB-9910',
+        trackingToken: 'tok-push-9910',
+        customerPhone: '9999988888'
+      };
+      const { res, state } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.18' }, body: phoneHijackPost, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        res
+      );
+      assert.equal(state.statusCode, 403);
+
+      const cfPhoneHijack = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.19' },
+          body: JSON.stringify(phoneHijackPost)
+        }),
+        env: { ...validEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfPhoneHijack.status, 403);
+    }
+
+    {
+      // Verified Supabase JWT matching order customer_phone/userId succeeds (200)
+      const jwtEnv = {
+        ...validEnv,
+        __testSupabaseUser: { id: 'cust-user-9910', email: 'subscriber@example.com', phone: '9876543210' }
+      };
+      const jwtPost = { subscription: subBundle.subscription, orderId: '#QB-9910', customerPhone: '9876543210' };
+      const { res, state } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '203.0.113.20', authorization: 'Bearer header.payload.signature' },
+          body: jwtPost,
+          __testEnv: jwtEnv,
+          __testSupabaseClient: sbNode
+        },
+        res
+      );
+      assert.equal(state.statusCode, 200);
+
+      const cfJwt = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'cf-connecting-ip': '203.0.113.21',
+            Authorization: 'Bearer header.payload.signature'
+          },
+          body: JSON.stringify(jwtPost)
+        }),
+        env: { ...jwtEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfJwt.status, 200);
+    }
+
+    {
+      // Bare device subscription without orderId/customerPhone succeeds (200)
+      const barePost = { subscription: subBundle.subscription };
+      const { res, state } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.22' }, body: barePost, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        res
+      );
+      assert.equal(state.statusCode, 200);
+    }
+
+    {
+      // Staff token allows order binding (corner token rejected)
+      const riderTok = createAdminToken(3600000, 'rider', { riderPin: '2233' });
+      const cornerTok = createCfAdminToken(3600000, 'corner', validEnv, { cornerId: 'c1' });
+      const staffPost = { subscription: subBundle.subscription, orderId: '#QB-9910' };
+
+      const { res: rRes, state: rState } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.23', authorization: `Bearer ${riderTok}` }, body: staffPost, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        rRes
+      );
+      assert.equal(rState.statusCode, 200);
+
+      const cfCorner = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'cf-connecting-ip': '203.0.113.24',
+            Authorization: `Bearer ${cornerTok}`
+          },
+          body: JSON.stringify(staffPost)
+        }),
+        env: { ...validEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfCorner.status, 401);
+    }
+
+    // 9d. Per-IP rate limiting returns 429 + Retry-After after 15 POSTs
+    {
+      apiWebPush.resetPushSubscribeRateLimit();
+      cfWebPush.resetPushSubscribeRateLimit();
+      const barePost = { subscription: subBundle.subscription };
+      for (let i = 0; i < 15; i += 1) {
+        const { res, state } = createNodeMockRes();
+        await nodePushSubscribeHandler(
+          { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.55' }, body: barePost, __testEnv: validEnv, __testSupabaseClient: sbNode },
+          res
+        );
+        assert.equal(state.statusCode, 200, `Request #${i + 1} should succeed`);
+      }
+      const { res: limitedRes, state: limitedState, headers: limitedHeaders } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.55' }, body: barePost, __testEnv: validEnv, __testSupabaseClient: sbNode },
+        limitedRes
+      );
+      assert.equal(limitedState.statusCode, 429);
+      assert.ok(Number(limitedHeaders['retry-after']) >= 1);
+
+      for (let i = 0; i < 15; i += 1) {
+        const cfRes = await cfPushSubscribeHandler({
+          request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.56' },
+            body: JSON.stringify(barePost)
+          }),
+          env: { ...validEnv, __testSupabaseClient: sbCf }
+        });
+        assert.equal(cfRes.status, 200);
+      }
+      const cfLimited = await cfPushSubscribeHandler({
+        request: new Request('https://saveraparadise.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.56' },
+          body: JSON.stringify(barePost)
+        }),
+        env: { ...validEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfLimited.status, 429);
+      assert.ok(Number(cfLimited.headers.get('Retry-After')) >= 1);
+      apiWebPush.resetPushSubscribeRateLimit();
+      cfWebPush.resetPushSubscribeRateLimit();
+    }
+
+    // 9e. Client notificationService.js forwards trackingToken from localStorage + Authorization Bearer header
+    {
+      const savedDesc = {
+        window: Object.getOwnPropertyDescriptor(globalThis, 'window'),
+        navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+        Notification: Object.getOwnPropertyDescriptor(globalThis, 'Notification'),
+        localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage'),
+        fetch: Object.getOwnPropertyDescriptor(globalThis, 'fetch'),
+        PushManager: Object.getOwnPropertyDescriptor(globalThis, 'PushManager')
+      };
+      const calls = [];
+      try {
+        const mockPushManager = function PushManager() {};
+        Object.defineProperty(globalThis, 'PushManager', { value: mockPushManager, configurable: true, writable: true });
+        Object.defineProperty(globalThis, 'Notification', { value: { permission: 'granted' }, configurable: true, writable: true });
+        Object.defineProperty(globalThis, 'localStorage', {
+          value: {
+            getItem(k) {
+              if (k === 'quickbite_tracking_tokens') {
+                return JSON.stringify({ 'QB-9910': 'tok-push-9910' });
+              }
+              return null;
+            }
+          },
+          configurable: true,
+          writable: true
+        });
+        Object.defineProperty(globalThis, 'window', {
+          value: { PushManager: mockPushManager, Notification: globalThis.Notification },
+          configurable: true,
+          writable: true
+        });
+        Object.defineProperty(globalThis, 'navigator', {
+          value: {
+            serviceWorker: {
+              ready: Promise.resolve({
+                pushManager: {
+                  getSubscription: () => Promise.resolve({ toJSON: () => subBundle.subscription })
+                }
+              })
+            }
+          },
+          configurable: true
+        });
+        Object.defineProperty(globalThis, 'fetch', {
+          value: async (url, init) => {
+            calls.push({ url: String(url), init });
+            if (String(url).includes('/api/push-subscribe') && (!init || init.method !== 'POST')) {
+              return { ok: true, json: async () => ({ enabled: true, publicKey: keys.publicKey }) };
+            }
+            return { ok: true, json: async () => ({ ok: true, orderId: 'QB-9910' }) };
+          },
+          configurable: true,
+          writable: true
+        });
+
+        const syncRes = await syncActivePushSubscriptionForOrder({
+          orderId: '#QB-9910',
+          customerPhone: '9876543210',
+          accessToken: 'jwt.cust.token'
+        });
+        assert.equal(syncRes.ok, true);
+        const postCall = calls.find((c) => c.init?.method === 'POST');
+        assert.ok(postCall, 'Expected POST /api/push-subscribe from client sync');
+        assert.equal(postCall.init.headers['Authorization'], 'Bearer jwt.cust.token');
+        const parsedPostBody = JSON.parse(postCall.init.body);
+        assert.equal(parsedPostBody.trackingToken, 'tok-push-9910');
+        assert.equal(parsedPostBody.orderId, 'QB-9910');
+        assert.equal(parsedPostBody.customerPhone, '9876543210');
+      } finally {
+        for (const [k, desc] of Object.entries(savedDesc)) {
+          if (!desc) delete globalThis[k];
+          else Object.defineProperty(globalThis, k, desc);
+        }
+      }
+    }
   });
 });

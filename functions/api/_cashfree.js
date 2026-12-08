@@ -764,15 +764,7 @@ function safeCompare(a, b) {
 
 export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp, env = null) {
   const cfg = getCashfreeConfig(env);
-
-  // Replay Protection: Reject webhooks older than 5 minutes
-  const tsNum = Number(timestamp);
-  if (Number.isFinite(tsNum) && tsNum > 1000000000) {
-    const tsMs = tsNum < 10000000000 ? tsNum * 1000 : tsNum;
-    if (Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
-      return false;
-    }
-  }
+  const isProd = (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'production') || cfg.isProd;
 
   const candidateSecrets = Array.from(new Set([
     cfg.webhookSecret,
@@ -782,10 +774,24 @@ export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp, en
   ].filter(Boolean)));
 
   if (candidateSecrets.length === 0 || !signature || !timestamp || !rawBody) {
-    if ((typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'production') || cfg.isProd) {
+    if (isProd || candidateSecrets.length > 0 || cfg.isConfigured || cfg.isPayoutConfigured) {
       return false;
     }
-    return !cfg.isConfigured && !cfg.isPayoutConfigured;
+    return true;
+  }
+
+  // Replay Protection: Require valid numeric Unix epoch (> 1000000000) and reject webhooks outside 5-minute window
+  const tsStr = String(timestamp).trim();
+  if (!/^\d+$/.test(tsStr)) {
+    return false;
+  }
+  const tsNum = Number(tsStr);
+  if (!Number.isFinite(tsNum) || tsNum <= 1000000000) {
+    return false;
+  }
+  const tsMs = tsNum < 10000000000 ? tsNum * 1000 : tsNum;
+  if (Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+    return false;
   }
 
   try {
