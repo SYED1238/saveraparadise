@@ -39,17 +39,35 @@ jobs:
       - name: Decode or Generate Production Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android-customer-twa/app
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "Decoding production release keystore from secrets..."
+            if [ -z "$SECRET_KS_PASS" ] || [ -z "$SECRET_KEY_PASS" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_PASSWORD secrets must be configured when ANDROID_KEYSTORE_BASE64 is set."
+              exit 1
+            fi
             python3 -c "import os, base64; raw = base64.b64decode(os.environ.get('KEYSTORE_BASE64', '').strip()); open('release.jks', 'wb').write(raw); print(f'Successfully decoded release.jks ({len(raw)} bytes).')" || {
               echo "Python decode fallback: using coreutils base64..."
-              printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.jks
+              printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode --ignore-garbage > release.jks
             }
           else
-            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret is unset. Generating fallback release keystore with default credentials."
-            keytool -genkey -v -keystore release.jks -alias saveraparadise -keyalg RSA -keysize 2048 -validity 10000 -storepass "SaveraParadise2026!" -keypass "SaveraParadise2026!" -dname "CN=Savera Paradise, OU=Mobile, O=Savera Paradise, L=Bengaluru, ST=Karnataka, C=IN"
+            if [ "${GITHUB_REF:-}" = "refs/heads/main" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is required on main/release Play Store builds. Refusing to fall back to an ephemeral keystore."
+              exit 1
+            fi
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret is unset on non-release ref (${GITHUB_REF:-unknown}). Generating ephemeral release keystore for CI verification."
+            EPHEMERAL_PASS="$(openssl rand -hex 24)"
+            ALIAS_NAME="${SECRET_KEY_ALIAS:-saveraparadise}"
+            keytool -genkey -v -keystore release.jks -alias "$ALIAS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -storepass "$EPHEMERAL_PASS" -keypass "$EPHEMERAL_PASS" -dname "CN=Savera Paradise, OU=Mobile, O=Savera Paradise, L=Bengaluru, ST=Karnataka, C=IN"
+            {
+              echo "ANDROID_KEYSTORE_PASSWORD=$EPHEMERAL_PASS"
+              echo "ANDROID_KEY_ALIAS=$ALIAS_NAME"
+              echo "ANDROID_KEY_PASSWORD=$EPHEMERAL_PASS"
+            } >> "$GITHUB_ENV"
           fi
           if [ ! -s release.jks ]; then
             echo "ERROR: release.jks was not generated or is empty!"
@@ -58,9 +76,9 @@ jobs:
 
       - name: Build Savera Paradise Customer Play Store AAB Bundle
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'SaveraParadise2026!' }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'saveraparadise' }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'SaveraParadise2026!' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ env.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ env.ANDROID_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || 'saveraparadise' }}
+          ANDROID_KEY_PASSWORD: ${{ env.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android-customer-twa
           if [ ! -f "./gradlew" ]; then
@@ -71,9 +89,9 @@ jobs:
 
       - name: Build Savera Paradise Customer Release APK
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'SaveraParadise2026!' }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'saveraparadise' }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'SaveraParadise2026!' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ env.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ env.ANDROID_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || 'saveraparadise' }}
+          ANDROID_KEY_PASSWORD: ${{ env.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android-customer-twa
           ./gradlew assembleRelease --no-daemon --stacktrace

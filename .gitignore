@@ -50,3 +50,10 @@ mobile_*.png
 519d9bfc733ee589a0dc4826a228ebbb.jpg
 67514d8b588b60f281d479f0391a6706.jpg
 71f8dd52a02a233c46f1ab4d88d22f7a.jpg
+
+# Android Gradle local build caches, outputs & signing keystores
+android/.gradle/
+android/app/build/
+android-customer-twa/.gradle/
+android-customer-twa/app/build/
+*.jks

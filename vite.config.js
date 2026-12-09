@@ -987,7 +987,9 @@ export default defineConfig({
   plugins: [r2DevMiddlewarePlugin(), appVersionManifestPlugin()],
   envPrefix: ['VITE_'],
   build: {
-    rollupOptions: {
+    sourcemap: false,
+    minify: 'oxc',
+    rolldownOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
         admin: resolve(__dirname, 'admin.html'),
@@ -1001,6 +1003,18 @@ export default defineConfig({
         refund: resolve(__dirname, 'refund.html'),
         shipping: resolve(__dirname, 'shipping.html'),
         about: resolve(__dirname, 'about.html')
+      },
+      output: {
+        minify: {
+          compress: {
+            dropDebugger: true,
+            treeshake: {
+              manualPureFunctions: ['console.log', 'console.debug']
+            }
+          },
+          mangle: true
+        },
+        comments: false
       }
     }
   }

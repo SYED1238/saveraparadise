@@ -24,15 +24,19 @@ class PerformanceGovernor {
     // Setup live frame rate monitor
     this.startFpsWatchdog();
 
-    // Check for debug HUD triggers (?perf_debug=1, ?perf_test=1, or triple-click logo)
-    this.setupDebugTriggers();
+    // Check for debug HUD triggers (?perf_debug=1, ?perf_test=1, or triple-click logo) outside production builds
+    if (!import.meta.env?.PROD) {
+      this.setupDebugTriggers();
+    }
 
-    // Expose global controller
+    // Expose tier flag; restrict diagnostic globals to non-production builds
     if (typeof window !== 'undefined') {
-      window.__perfGovernor = this;
-      window.__setPerfTier = (tier) => this.setTier(tier, true);
-      window.__getPerfStatus = () => this.getStatus();
       window.__perfTier = this.currentTier;
+      if (!import.meta.env?.PROD) {
+        window.__perfGovernor = this;
+        window.__setPerfTier = (tier) => this.setTier(tier, true);
+        window.__getPerfStatus = () => this.getStatus();
+      }
     }
   }
 
@@ -177,7 +181,7 @@ class PerformanceGovernor {
    * Setup testing triggers for the user's flagship phones
    */
   setupDebugTriggers() {
-    if (typeof window === 'undefined') return;
+    if (import.meta.env?.PROD || typeof window === 'undefined') return;
 
     const checkTriggers = () => {
       const params = new URLSearchParams(window.location.search);
@@ -223,7 +227,7 @@ class PerformanceGovernor {
    * Floating On-Screen Performance HUD for easy testing on high-end phones
    */
   renderTestingHud() {
-    if (this.hudElement || typeof document === 'undefined') return;
+    if (import.meta.env?.PROD || this.hudElement || typeof document === 'undefined') return;
 
     const hud = document.createElement('div');
     hud.id = 'perf-testing-hud';

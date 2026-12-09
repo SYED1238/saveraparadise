@@ -17,12 +17,14 @@ android {
 
     signingConfigs {
         release {
-            if (file("release.jks").exists()) {
+            def ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: (project.findProperty("ANDROID_KEYSTORE_PASSWORD") as String)
+            def ksAlias = System.getenv("ANDROID_KEY_ALIAS") ?: (project.findProperty("ANDROID_KEY_ALIAS") as String) ?: "saveraparadise"
+            def kPass = System.getenv("ANDROID_KEY_PASSWORD") ?: (project.findProperty("ANDROID_KEY_PASSWORD") as String) ?: ksPass
+            if (file("release.jks").exists() && ksPass) {
                 storeFile file("release.jks")
-                // Read release signing credentials from environment variables (CI/Secrets) with local-dev fallback
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "SaveraParadise2026!"
-                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "saveraparadise"
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: "SaveraParadise2026!"
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword kPass
             }
         }
     }
@@ -30,7 +32,8 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig file("release.jks").exists() ? signingConfigs.release : signingConfigs.debug
+            def hasReleaseSigning = file("release.jks").exists() && (System.getenv("ANDROID_KEYSTORE_PASSWORD") || project.findProperty("ANDROID_KEYSTORE_PASSWORD"))
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {

@@ -7,11 +7,5 @@ Allow: /index.html
 Allow: /manifest.json
 Allow: /icon-*.svg
 
-# Disallow internal restaurant operations, financials & staff portals
-Disallow: /admin
-Disallow: /admin.html
-Disallow: /delivery
-Disallow: /delivery.html
-Disallow: /owner
-Disallow: /owner.html
+# Block API crawling; internal portals enforce noindex via meta tags and X-Robots-Tag headers
 Disallow: /api/
