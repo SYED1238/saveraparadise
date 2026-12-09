@@ -125,6 +125,14 @@ let lastFleetTabSyncAt = 0;
 let ownerHistoryLoaded = false;
 let ownerHistoryLoadPromise = null;
 let activeModalOrder = null;
+let activeOwnerReturnOrderId = null;
+let selectedOwnerReturnReason = 'Rider called: Customer did not answer calls';
+let isSubmittingOwnerReturn = false;
+let activeOwnerCodBlockTarget = null;
+let selectedOwnerCodBlockReason = 'Customer refused COD order at doorstep';
+let isSubmittingOwnerCodBlock = false;
+let isOwnerCodControlsWired = false;
+let ownerCornerLedgerCache = null;
 
 const OWNER_HISTORICAL_PERIODS = new Set(['week', 'month', 'all', 'custom']);
 
@@ -344,6 +352,42 @@ function wireCollapsibleRiderCards(container, expandedSet) {
         toggle(e);
       }
     });
+  });
+}
+
+/**
+ * Wires a Cards/Table view toggle button group and keeps its active pill synced across viewport breakpoints.
+ */
+function wireResponsiveViewToggle(toggleEl, cardsId, tableId) {
+  if (!toggleEl) return;
+  const syncActiveBtn = () => {
+    if (toggleEl.dataset.userToggled === '1') return;
+    const isDesktop = typeof window !== 'undefined' && window.innerWidth > 768;
+    toggleEl.querySelectorAll('.btn-view-toggle').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-view') === (isDesktop ? 'table' : 'cards'));
+    });
+  };
+  syncActiveBtn();
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    window.matchMedia('(min-width: 769px)').addEventListener?.('change', syncActiveBtn);
+  }
+  toggleEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-view-toggle');
+    if (!btn) return;
+    toggleEl.dataset.userToggled = '1';
+    const view = btn.getAttribute('data-view');
+    toggleEl.querySelectorAll('.btn-view-toggle').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    const cards = document.getElementById(cardsId);
+    const table = document.getElementById(tableId);
+    if (view === 'table') {
+      if (cards) cards.style.display = 'none';
+      if (table) table.style.display = 'block';
+    } else {
+      if (cards) cards.style.display = 'grid';
+      if (table) table.style.display = 'none';
+    }
   });
 }
 
@@ -1526,7 +1570,7 @@ function renderRiderFleetTable(orders) {
                 </span>
               </div>
               ${st.phone ? `<a href="tel:${sanitizePhone(st.phone)}" class="rider-phone-link"><i class="fa-solid fa-phone"></i> ${escapeHtml(st.phone)}</a>` : '<span style="font-size:0.74rem;color:#64748b;">No phone</span>'}
-              ${st.upiVpa ? `<span style="font-size:0.72rem; color:#2563EB; font-weight:600;"><i class="fa-solid fa-bolt"></i> ${escapeHtml(st.upiVpa)}</span>` : ''}
+              ${st.upiVpa ? `<span class="rider-upi-vpa"><i class="fa-solid fa-bolt"></i> ${escapeHtml(st.upiVpa)}</span>` : ''}
             </div>
           </div>
         </td>
@@ -1541,18 +1585,18 @@ function renderRiderFleetTable(orders) {
           ${deliveryCount}
         </td>
         <td class="text-center" style="font-weight: 700; color: var(--owner-purple);">
-          <i class="fa-solid fa-route" style="font-size: 0.75rem;"></i> ${kms} km
+          <span class="owner-km-chip"><i class="fa-solid fa-route" style="font-size: 0.75rem;"></i> ${kms} km</span>
         </td>
-        <td class="text-center" style="color: var(--owner-text-muted);">
+        <td class="text-center owner-km-chip" style="color: var(--owner-text-muted);">
           ${avgKmPerOrder} km
         </td>
-        <td class="text-right num-amber" style="font-weight: 700; font-size: 0.92rem;">
+        <td class="text-right num-amber owner-money-cell" style="font-weight: 700; font-size: 0.92rem;">
           ₹${formatInr(cash)}
         </td>
-        <td class="text-right" style="color: var(--owner-teal); font-weight: 600;">
+        <td class="text-right owner-money-cell" style="color: var(--owner-teal); font-weight: 600;">
           ${online} orders
         </td>
-        <td class="text-right num-purple" style="font-weight: 700;">
+        <td class="text-right num-purple owner-money-cell" style="font-weight: 700;">
           ₹${formatInr(riderPayout)}
         </td>
         <td class="text-right">
@@ -1776,32 +1820,7 @@ function initOrdersFilterControls() {
   }
 
   // Orders View Toggle (Cards vs Table)
-  const ordersViewToggle = document.getElementById('orders-view-toggle');
-  if (ordersViewToggle) {
-    if (typeof window !== 'undefined' && window.innerWidth > 768) {
-      ordersViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => {
-        b.classList.toggle('active', b.getAttribute('data-view') === 'table');
-      });
-    }
-
-    ordersViewToggle.addEventListener('click', (e) => {
-      const btn = e.target.closest('.btn-view-toggle');
-      if (!btn) return;
-      const view = btn.getAttribute('data-view');
-      ordersViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-
-      const cards = document.getElementById('orders-cards-container');
-      const table = document.getElementById('orders-table-wrapper');
-      if (view === 'table') {
-        if (cards) cards.style.display = 'none';
-        if (table) table.style.display = 'block';
-      } else {
-        if (cards) cards.style.display = 'grid';
-        if (table) table.style.display = 'none';
-      }
-    });
-  }
+  wireResponsiveViewToggle(document.getElementById('orders-view-toggle'), 'orders-cards-container', 'orders-table-wrapper');
 }
 
 function renderOrdersTable(orders) {
@@ -2386,14 +2405,7 @@ function closeInvoiceModal() {
 // ==============================================================
 // COD BLOCKING & RETURN TO KITCHEN CONTROLLERS (OWNER PORTAL)
 // ==============================================================
-let activeOwnerReturnOrderId = null;
-let selectedOwnerReturnReason = 'Rider called: Customer did not answer calls';
-let isSubmittingOwnerReturn = false;
-
-let activeOwnerCodBlockTarget = null;
-let selectedOwnerCodBlockReason = 'Customer refused COD order at doorstep';
-let isSubmittingOwnerCodBlock = false;
-let isOwnerCodControlsWired = false;
+// (State variables hoisted to top-level STATE MANAGEMENT block to prevent TDZ ReferenceError)
 
 function resolveOwnerCodBlockTarget(order, preExtractedPhone = '') {
   const rawPhone = preExtractedPhone || extractPhoneFromOrder(order) || order?.customerPhone || order?.phone || '';
@@ -3000,31 +3012,7 @@ function initActions() {
   }
 
   // Delivery Boys View Toggle (Cards vs Table)
-  const riderViewToggle = document.getElementById('rider-view-toggle');
-  if (riderViewToggle) {
-    if (typeof window !== 'undefined' && window.innerWidth > 768) {
-      riderViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => {
-        b.classList.toggle('active', b.getAttribute('data-view') === 'table');
-      });
-    }
-    riderViewToggle.addEventListener('click', (e) => {
-      const btn = e.target.closest('.btn-view-toggle');
-      if (!btn) return;
-      const view = btn.getAttribute('data-view');
-      riderViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-
-      const cards = document.getElementById('rider-cards-container');
-      const table = document.getElementById('rider-table-wrapper');
-      if (view === 'table') {
-        if (cards) cards.style.display = 'none';
-        if (table) table.style.display = 'block';
-      } else {
-        if (cards) cards.style.display = 'grid';
-        if (table) table.style.display = 'none';
-      }
-    });
-  }
+  wireResponsiveViewToggle(document.getElementById('rider-view-toggle'), 'rider-cards-container', 'rider-table-wrapper');
 
   // Delivery Fleet Onboarding & PIN Modal Controls
   const btnAddRider = document.getElementById('btn-owner-add-rider');
@@ -3781,58 +3769,10 @@ function initNavigation() {
   });
 
   // Toggles for Cash View
-  const cashViewToggle = document.getElementById('cash-view-toggle');
-  if (cashViewToggle) {
-    if (typeof window !== 'undefined' && window.innerWidth > 768) {
-      cashViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => {
-        b.classList.toggle('active', b.getAttribute('data-view') === 'table');
-      });
-    }
-    cashViewToggle.addEventListener('click', (e) => {
-      const btn = e.target.closest('.btn-view-toggle');
-      if (!btn) return;
-      const view = btn.getAttribute('data-view');
-      cashViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-
-      const cards = document.getElementById('cash-cards-container');
-      const table = document.getElementById('cash-table-wrapper');
-      if (view === 'table') {
-        if (cards) cards.style.display = 'none';
-        if (table) table.style.display = 'block';
-      } else {
-        if (cards) cards.style.display = 'grid';
-        if (table) table.style.display = 'none';
-      }
-    });
-  }
+  wireResponsiveViewToggle(document.getElementById('cash-view-toggle'), 'cash-cards-container', 'cash-table-wrapper');
 
   // Toggles for Payout View
-  const payoutViewToggle = document.getElementById('payout-view-toggle');
-  if (payoutViewToggle) {
-    if (typeof window !== 'undefined' && window.innerWidth > 768) {
-      payoutViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => {
-        b.classList.toggle('active', b.getAttribute('data-view') === 'table');
-      });
-    }
-    payoutViewToggle.addEventListener('click', (e) => {
-      const btn = e.target.closest('.btn-view-toggle');
-      if (!btn) return;
-      const view = btn.getAttribute('data-view');
-      payoutViewToggle.querySelectorAll('.btn-view-toggle').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-
-      const cards = document.getElementById('payout-cards-container');
-      const table = document.getElementById('payout-table-wrapper');
-      if (view === 'table') {
-        if (cards) cards.style.display = 'none';
-        if (table) table.style.display = 'block';
-      } else {
-        if (cards) cards.style.display = 'grid';
-        if (table) table.style.display = 'none';
-      }
-    });
-  }
+  wireResponsiveViewToggle(document.getElementById('payout-view-toggle'), 'payout-cards-container', 'payout-table-wrapper');
 
   // Collapsible Payout Compensation Settings Accordion Toggle
   const btnTogglePayoutAccordion = document.getElementById('btn-toggle-payout-settings-accordion');
@@ -4249,13 +4189,13 @@ function renderCashSettlementsView(orders) {
                 <div class="rider-name-box">
                   <span class="rider-name">${escapeHtml(st.name)}</span>
                   ${st.phone ? `<a href="tel:${sanitizePhone(st.phone)}" class="rider-phone-link"><i class="fa-solid fa-phone"></i> ${escapeHtml(st.phone)}</a>` : ''}
-                  ${st.upiVpa ? `<span style="font-size:0.72rem; color:#2563EB; font-weight:600;"><i class="fa-solid fa-bolt"></i> ${escapeHtml(st.upiVpa)}</span>` : ''}
+                  ${st.upiVpa ? `<span class="rider-upi-vpa"><i class="fa-solid fa-bolt"></i> ${escapeHtml(st.upiVpa)}</span>` : ''}
                 </div>
               </div>
             </td>
             <td><span style="font-size:0.8rem; color:var(--owner-text-muted);">${escapeHtml(st.vehicle)}</span></td>
             <td class="text-center font-bold">${st.codOrdersCount}</td>
-            <td class="text-right num-amber" style="font-size: 0.95rem; font-weight: 800;">₹${formatInr(st.cashInHand)}</td>
+            <td class="text-right num-amber owner-money-cell" style="font-size: 0.95rem; font-weight: 800;">₹${formatInr(st.cashInHand)}</td>
             <td><span style="font-size: 0.78rem; color: var(--owner-text-muted);">${st.lastTakenTime}</span></td>
             <td class="text-center">${actionBtn}</td>
           </tr>
@@ -4988,7 +4928,7 @@ export function renderKmPayoutsView(orders) {
             : `<button type="button" class="btn-mark-payout-paid" disabled style="opacity:0.6; cursor:default;"><i class="fa-solid fa-lock"></i> Switch to Today to Settle</button>`;
         } else if (st.hasUnpaidBalance) {
           actionBtn = `
-            <div style="display:flex; gap:6px; justify-content:center;">
+            <div class="payout-actions-cell">
               <button type="button" class="btn-mark-payout-paid" data-pin="${escapeHtml(st.pin)}" data-amount="${st.currentPayable}" title="Mark Paid in Cash from Drawer">
                 <i class="fa-solid fa-money-bill-wave"></i> Cash (₹${formatInr(st.currentPayable)})
               </button>
@@ -5011,16 +4951,16 @@ export function renderKmPayoutsView(orders) {
                 <div class="rider-name-box">
                   <span class="rider-name">${escapeHtml(st.name)}</span>
                   ${st.phone ? `<a href="tel:${sanitizePhone(st.phone)}" class="rider-phone-link"><i class="fa-solid fa-phone"></i> ${escapeHtml(st.phone)}</a>` : ''}
-                  ${st.upiVpa ? `<span style="font-size:0.72rem; color:#2563EB; font-weight:600;"><i class="fa-solid fa-bolt"></i> ${escapeHtml(st.upiVpa)}</span>` : ''}
+                  ${st.upiVpa ? `<span class="rider-upi-vpa"><i class="fa-solid fa-bolt"></i> ${escapeHtml(st.upiVpa)}</span>` : ''}
                 </div>
               </div>
             </td>
             <td><span style="font-size:0.8rem; color:var(--owner-text-muted);">${escapeHtml(st.vehicle)}</span></td>
             <td class="text-center font-bold">${st.deliveredCount}${returnedSubLabel}</td>
-            <td class="text-center font-bold" style="color: var(--owner-purple);"><i class="fa-solid fa-route"></i> ${st.kms} km</td>
+            <td class="text-center font-bold" style="color: var(--owner-purple);"><span class="owner-km-chip"><i class="fa-solid fa-route"></i> ${st.kms} km</span></td>
             <td class="text-center">${st.modelBadge}</td>
-            <td class="text-right num-purple" style="font-weight: 800; font-size: 0.95rem;">₹${formatInr(st.calculatedPayout)}</td>
-            <td class="text-right num-amber" style="font-weight: 700;">₹${formatInr(st.cashInHand)}</td>
+            <td class="text-right num-purple owner-money-cell" style="font-weight: 800; font-size: 0.92rem;">₹${formatInr(st.calculatedPayout)}</td>
+            <td class="text-right num-amber owner-money-cell" style="font-weight: 700;">₹${formatInr(st.cashInHand)}</td>
             <td class="text-center">${statusBadge}</td>
             <td class="text-center">${actionBtn}</td>
           </tr>
@@ -6772,7 +6712,6 @@ function exportCalendarReportCSV() {
 // ==============================================================
 // 15. CORNERS SEPARATED LEDGER, ITEM CUTS & MANUAL PAYOUTS
 // ==============================================================
-let ownerCornerLedgerCache = null;
 
 export async function renderOwnerCornersView(forceFetch = true) {
   const mainSalesEl = document.getElementById('owner-corner-main-sales');
@@ -7002,6 +6941,7 @@ export async function renderOwnerCornersView(forceFetch = true) {
         return;
       }
       cutEditorEl.innerHTML = `
+        <div class="owner-table-wrapper">
         <table class="owner-cut-table">
           <thead>
             <tr>
@@ -7026,7 +6966,8 @@ export async function renderOwnerCornersView(forceFetch = true) {
                 </tr>`;
             }).join('')}
           </tbody>
-        </table>`;
+        </table>
+        </div>`;
 
       cutEditorEl.querySelectorAll('tr[data-dish-id]').forEach(row => {
         const baseEl = row.querySelector('.js-cut-base');
@@ -7051,6 +6992,7 @@ export async function renderOwnerCornersView(forceFetch = true) {
       historyEl.innerHTML = '<div style="padding:14px; color:#64748B; font-size:0.84rem;">No corner settlements recorded yet.</div>';
     } else {
       historyEl.innerHTML = `
+        <div class="owner-table-wrapper">
         <table class="owner-cut-table">
           <thead>
             <tr>
@@ -7079,7 +7021,8 @@ export async function renderOwnerCornersView(forceFetch = true) {
                 </tr>`;
             }).join('')}
           </tbody>
-        </table>`;
+        </table>
+        </div>`;
     }
   }
 }
