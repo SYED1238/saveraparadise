@@ -576,8 +576,9 @@ function initStorefrontApp() {
   const offersModalCodeBtn = document.getElementById('offers-modal-code-btn');
   const mobileNavOffers = document.getElementById('mobile-nav-offers');
 
-  // Storefront Corners Explorer Modal (Live Track Style Dialog)
+  // Storefront Corners Explorer Modal (Origin-Anchored Dark Sheet)
   const cornersModalBackdrop = document.getElementById('corners-modal-backdrop');
+  const cornersModalCard = document.getElementById('corners-modal-card');
   const cornersModalClose = document.getElementById('corners-modal-close');
   const cornersModalScrollBody = document.getElementById('corners-modal-scroll-body');
   const cornersModalDirectory = document.getElementById('corners-modal-directory');
@@ -589,6 +590,8 @@ function initStorefrontApp() {
   const btnCornersBrowseMain = document.getElementById('btn-corners-browse-main');
   let activeCornerModalId = null;
   let activeCornerModalCategory = 'all';
+  let cornersModalAnimTimer = null;
+  let cornersModalAnimGen = 0;
 
   // Dedicated Full-Screen Corner Storefront Page
   const cornerPageView = document.getElementById('corner-page-view');
@@ -4957,13 +4960,14 @@ function initStorefrontApp() {
 
       if (enabledCorners.length === 0) {
         cornersModalList.innerHTML = '';
+        delete cornersModalList.dataset.renderSig;
         if (cornersModalEmpty) cornersModalEmpty.style.display = 'block';
         syncCornersModalCartUI();
         return;
       }
 
       if (cornersModalEmpty) cornersModalEmpty.style.display = 'none';
-      cornersModalList.innerHTML = enabledCorners.map(corner => {
+      const cornerCardsData = enabledCorners.map(corner => {
         const cid = String(corner.id || '').trim().toLowerCase();
         const isPersonal = corner.cornerType === 'personal';
         const isOpen = isPersonal || ((corner.isOpenByCorner ?? corner.isOpen) !== false);
@@ -4981,40 +4985,67 @@ function initStorefrontApp() {
                   : ''))
           : '';
         const cornerDishCount = getCornerDishesForStorefront(cid, allDishes, allCats).length;
-        const promoHtml = (corner.promoAllowed && corner.promoCode)
-          ? `<span class="corner-showcase-promo">Promo: ${escapeHtml(corner.promoCode)}</span>`
+        const promoCode = (corner.promoAllowed && corner.promoCode) ? String(corner.promoCode) : '';
+        return {
+          cid,
+          isPersonal,
+          isOpen,
+          imgUrl,
+          cornerPrep,
+          prepChipText,
+          distLabel,
+          delivChip,
+          cornerDishCount,
+          promoCode,
+          name: corner.name || 'Food Corner'
+        };
+      });
+
+      const listRenderSig = cornerCardsData.map(c =>
+        `${c.cid}|${c.name}|${c.isPersonal ? 1 : 0}|${c.isOpen ? 1 : 0}|${c.imgUrl}|${c.prepChipText}|${c.distLabel}|${c.delivChip}|${c.cornerDishCount}|${c.promoCode}`
+      ).join(';;');
+
+      if (cornersModalList.dataset.renderSig === listRenderSig && cornersModalList.children.length === cornerCardsData.length) {
+        syncCornersModalCartUI();
+        return;
+      }
+      cornersModalList.dataset.renderSig = listRenderSig;
+
+      cornersModalList.innerHTML = cornerCardsData.map(c => {
+        const promoHtml = c.promoCode
+          ? `<span class="corner-showcase-promo">Promo: ${escapeHtml(c.promoCode)}</span>`
           : '';
-        const safeName = escapeHtml(corner.name || 'Food Corner');
+        const safeName = escapeHtml(c.name);
 
         return `
-          <button type="button" class="corner-showcase-card ${isOpen ? 'is-open' : 'is-closed'}" data-corner-open-id="${escapeHtml(cid)}" aria-label="Open ${safeName}">
+          <button type="button" class="corner-showcase-card ${c.isOpen ? 'is-open' : 'is-closed'}" data-corner-open-id="${escapeHtml(c.cid)}" aria-label="Open ${safeName}">
             <div class="corner-showcase-media">
-              <img src="${escapeHtml(imgUrl)}" alt="${safeName}" class="corner-showcase-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
+              <img src="${escapeHtml(c.imgUrl)}" alt="${safeName}" class="corner-showcase-img" loading="lazy" onerror="if(this.src.indexOf('/savera-logo.png')===-1){this.src='/savera-logo.png';}" />
               <div class="corner-showcase-scrim" aria-hidden="true"></div>
               <div class="corner-showcase-top-row">
-                <span class="corner-showcase-type-pill ${isPersonal ? 'is-personal' : ''}">
-                  <i class="fa-solid ${isPersonal ? 'fa-kitchen-set' : 'fa-location-dot'}"></i>
-                  ${escapeHtml(distLabel)}
+                <span class="corner-showcase-type-pill ${c.isPersonal ? 'is-personal' : ''}">
+                  <i class="fa-solid ${c.isPersonal ? 'fa-kitchen-set' : 'fa-location-dot'}"></i>
+                  ${escapeHtml(c.distLabel)}
                 </span>
-                <span class="corner-showcase-status-pill ${isOpen ? 'is-open' : 'is-closed'}">${isOpen ? 'Open Now' : 'Closed'}</span>
+                <span class="corner-showcase-status-pill ${c.isOpen ? 'is-open' : 'is-closed'}">${c.isOpen ? 'Open Now' : 'Closed'}</span>
               </div>
               <div class="corner-showcase-bottom-row">
-                <span class="corner-showcase-prep-pill">${escapeHtml(prepChipText)}</span>
-                ${delivChip ? `<span class="corner-showcase-deliv-pill">${escapeHtml(delivChip)}</span>` : ''}
+                <span class="corner-showcase-prep-pill">${escapeHtml(c.prepChipText)}</span>
+                ${c.delivChip ? `<span class="corner-showcase-deliv-pill">${escapeHtml(c.delivChip)}</span>` : ''}
               </div>
             </div>
             <div class="corner-showcase-body">
               <div class="corner-showcase-text">
                 <h4 class="corner-showcase-name">${safeName}</h4>
                 <div class="corner-showcase-meta">
-                  <span>🍽️ ${cornerDishCount} ${cornerDishCount === 1 ? 'Dish' : 'Dishes'}</span>
+                  <span>🍽️ ${c.cornerDishCount} ${c.cornerDishCount === 1 ? 'Dish' : 'Dishes'}</span>
                   <span class="corner-showcase-meta-dot">•</span>
-                  <span>${escapeHtml(cornerPrep ? `Prep ${cornerPrep.shortLabel}` : 'Freshly Made')}</span>
+                  <span>${escapeHtml(c.cornerPrep ? `Prep ${c.cornerPrep.shortLabel}` : 'Freshly Made')}</span>
                   ${promoHtml}
                 </div>
               </div>
               <span class="corner-showcase-open-pill">
-                ${isOpen ? 'Open' : 'View'} <i class="fa-solid fa-arrow-right"></i>
+                ${c.isOpen ? 'Open' : 'View'} <i class="fa-solid fa-arrow-right"></i>
               </span>
             </div>
           </button>
@@ -5253,6 +5284,52 @@ function initStorefrontApp() {
 
   let lastCornersModalLiveSyncAt = 0;
 
+  function finishCornersModalAnimation(resetInline = true) {
+    if (cornersModalAnimTimer) {
+      clearTimeout(cornersModalAnimTimer);
+      cornersModalAnimTimer = null;
+    }
+    if (cornersModalBackdrop) {
+      cornersModalBackdrop.classList.remove('is-animating');
+    }
+    if (cornersModalCard) {
+      cornersModalCard.classList.remove('is-dragging');
+      if (resetInline) {
+        cornersModalCard.style.transform = '';
+        cornersModalCard.style.opacity = '';
+      }
+    }
+  }
+
+  function beginCornersModalAnimation(resetInlineOnDone = true) {
+    if (!cornersModalBackdrop) return;
+    const gen = ++cornersModalAnimGen;
+    if (cornersModalAnimTimer) {
+      clearTimeout(cornersModalAnimTimer);
+      cornersModalAnimTimer = null;
+    }
+    const reducedMotion = typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion || !cornersModalCard) {
+      finishCornersModalAnimation(resetInlineOnDone);
+      return;
+    }
+    cornersModalBackdrop.classList.add('is-animating');
+    cornersModalAnimTimer = setTimeout(() => {
+      if (gen !== cornersModalAnimGen) return;
+      finishCornersModalAnimation(resetInlineOnDone);
+    }, 300);
+  }
+
+  if (cornersModalCard) {
+    cornersModalCard.addEventListener('transitionend', (ev) => {
+      if (ev.target !== cornersModalCard) return;
+      if (ev.propertyName !== 'transform' && ev.propertyName !== 'opacity') return;
+      finishCornersModalAnimation(!cornersModalBackdrop?.classList.contains('open'));
+    });
+  }
+
   function openCornersModal(cornerIdToOpen = null, skipPushStep = false) {
     if (cornerIdToOpen && cornerPageView && typeof openCornerPage === 'function') {
       openCornerPage(cornerIdToOpen, { fromDirectory: false, skipPushStep });
@@ -5288,10 +5365,12 @@ function initStorefrontApp() {
       }
     }
 
+    finishCornersModalAnimation(true);
     activeCornerModalId = cornerIdToOpen || null;
     activeCornerModalCategory = 'all';
     renderCornersModal();
 
+    beginCornersModalAnimation(false);
     cornersModalBackdrop.classList.add('open');
     document.body.classList.add('corners-modal-open');
     document.body.style.overflow = 'hidden';
@@ -5327,6 +5406,7 @@ function initStorefrontApp() {
 
   function closeCornersModalInternal() {
     if (!cornersModalBackdrop) return;
+    beginCornersModalAnimation(true);
     cornersModalBackdrop.classList.remove('open');
     document.body.classList.remove('corners-modal-open');
     activeCornerModalId = null;
@@ -5354,6 +5434,93 @@ function initStorefrontApp() {
     cornersModalBackdrop.addEventListener('click', (e) => {
       if (e.target === cornersModalBackdrop) closeCornersModal();
     });
+    cornersModalBackdrop.addEventListener('touchmove', (e) => {
+      if (e.target === cornersModalBackdrop && e.cancelable) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+  }
+  if (cornersModalCard) {
+    let swipeTracking = false;
+    let swipeDragging = false;
+    let swipeStartY = 0;
+    let swipeStartX = 0;
+    let swipeStartTime = 0;
+    let swipeDragY = 0;
+
+    cornersModalCard.addEventListener('touchstart', (e) => {
+      if (!cornersModalBackdrop || !cornersModalBackdrop.classList.contains('open')) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      if (cornersModalScrollBody && cornersModalScrollBody.scrollTop !== 0) return;
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (target.closest('button, a, input, [role="button"]')) return;
+      if (!target.closest('#corners-sheet-drag-bar, .corners-modal-header, .corners-detail-topbar, .corners-detail-hero')) return;
+
+      swipeTracking = true;
+      swipeDragging = false;
+      swipeStartY = e.touches[0].clientY;
+      swipeStartX = e.touches[0].clientX;
+      swipeStartTime = performance.now();
+      swipeDragY = 0;
+    }, { passive: true });
+
+    cornersModalCard.addEventListener('touchmove', (e) => {
+      if (!swipeTracking || !e.touches || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - swipeStartY;
+      const dx = e.touches[0].clientX - swipeStartX;
+
+      if (!swipeDragging) {
+        if (cornersModalScrollBody && cornersModalScrollBody.scrollTop !== 0) {
+          swipeTracking = false;
+          return;
+        }
+        if (dy < -6 || Math.abs(dx) > Math.abs(dy) + 6) {
+          swipeTracking = false;
+          return;
+        }
+        if (dy <= 6) return;
+        swipeDragging = true;
+        cornersModalCard.classList.add('is-dragging');
+      }
+
+      if (e.cancelable) e.preventDefault();
+      swipeDragY = Math.max(0, dy);
+      cornersModalCard.style.transform = `translate3d(0, ${swipeDragY}px, 0)`;
+    }, { passive: false });
+
+    const finishSwipeGesture = () => {
+      if (!swipeTracking) return;
+      swipeTracking = false;
+      if (!swipeDragging) return;
+      swipeDragging = false;
+
+      const elapsed = Math.max(16, performance.now() - swipeStartTime);
+      const velocity = swipeDragY / elapsed;
+      const shouldDismiss = swipeDragY > 88 || (swipeDragY > 36 && velocity > 0.45);
+      cornersModalCard.classList.remove('is-dragging');
+
+      if (shouldDismiss) {
+        const reducedMotion = typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (!reducedMotion) {
+          cornersModalCard.style.transform = `translate3d(0, ${Math.round(swipeDragY + 80)}px, 0)`;
+          cornersModalCard.style.opacity = '0';
+        } else {
+          cornersModalCard.style.transform = '';
+          cornersModalCard.style.opacity = '';
+        }
+        closeCornersModal();
+      } else {
+        beginCornersModalAnimation(true);
+        cornersModalCard.style.transform = '';
+      }
+      swipeDragY = 0;
+    };
+
+    cornersModalCard.addEventListener('touchend', finishSwipeGesture, { passive: true });
+    cornersModalCard.addEventListener('touchcancel', finishSwipeGesture, { passive: true });
   }
   if (btnCornersViewCart) {
     btnCornersViewCart.addEventListener('click', () => {

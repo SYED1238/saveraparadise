@@ -243,3 +243,38 @@ test('Corner Page back button clears corner-page backNav step and address modal 
     /if \(backNav\.isTopStep\('address-modal'\)\) \{\s*backNav\.stepBack\(\);\s*refreshCheckoutCodEligibility\(\);\s*\}/
   );
 });
+
+test('Corners modal uses zero-blur GPU-composited origin-anchored dark bottom sheet without header overlap', () => {
+  const indexHtml = readProjectFile('index.html');
+  const styleCss = readProjectFile('style.css');
+  const mainJs = readProjectFile('main.js');
+
+  // 1. Top drag handle pill inside #corners-modal-card
+  assert.match(indexHtml, /id="corners-modal-card"[\s\S]*?class="corners-sheet-drag-bar"\s+id="corners-sheet-drag-bar"[\s\S]*?class="corners-sheet-drag-pill"/);
+
+  // 2. Zero-blur backdrop scrim + opacity-only 180ms transition
+  assert.match(styleCss, /\.corners-modal-backdrop\s*\{[\s\S]*?background:\s*rgba\(8,\s*8,\s*10,\s*0\.78\)[\s\S]*?backdrop-filter:\s*none;[\s\S]*?transition:\s*opacity 180ms ease-out/);
+
+  // 3. Dark luxury surface, origin-anchored 34% 100% spring reveal, no permanent will-change
+  assert.match(styleCss, /\.corners-modal-card\s*\{[\s\S]*?background:\s*#161412;[\s\S]*?border:\s*1px solid rgba\(255,\s*198,\s*128,\s*0\.16\);[\s\S]*?transform-origin:\s*34%\s*100%;[\s\S]*?transform:\s*translate3d\(0,\s*44px,\s*0\)\s*scale\(0\.9\);[\s\S]*?transition:\s*transform 260ms cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\),\s*opacity 260ms cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\);[\s\S]*?will-change:\s*auto;/);
+  assert.match(styleCss, /\.corners-modal-backdrop\.open \.corners-modal-card\s*\{[\s\S]*?opacity:\s*1;[\s\S]*?transform:\s*translate3d\(0,\s*0,\s*0\)\s*scale\(1\);/);
+  assert.match(styleCss, /\.corners-modal-backdrop\.is-animating \.corners-modal-card\s*\{[\s\S]*?will-change:\s*transform,\s*opacity;/);
+
+  // 4. Mobile bottom sheet (max-width: 768px) + safe-area padding + header close-button clearance
+  assert.match(styleCss, /@media\s*\(max-width:\s*768px\)\s*\{[\s\S]*?\.corners-modal-backdrop\s*\{[\s\S]*?align-items:\s*flex-end;[\s\S]*?padding:\s*0;[\s\S]*?\.corners-modal-card\s*\{[\s\S]*?border-radius:\s*26px 26px 0 0;[\s\S]*?max-height:\s*88dvh;[\s\S]*?env\(safe-area-inset-bottom/);
+  assert.match(styleCss, /\.corners-modal-header\s*\{[\s\S]*?padding:\s*18px 46px 16px;/);
+  assert.match(styleCss, /@media\s*\(max-width:\s*768px\)[\s\S]*?\.corners-modal-header\s*\{[\s\S]*?padding:\s*24px 12px 14px;/);
+
+  // 5. Staggered card entrance (35ms step capped at 5 cards) & reduced motion support
+  assert.match(styleCss, /@keyframes cornersCardEnter[\s\S]*?translate3d\(0,\s*14px,\s*0\)/);
+  assert.match(styleCss, /\.corner-showcase-card:nth-child\(2\)\s*\{\s*animation-delay:\s*35ms;\s*\}/);
+  assert.match(styleCss, /\.corner-showcase-card:nth-child\(5\)\s*\{\s*animation-delay:\s*140ms;\s*\}/);
+  assert.match(styleCss, /\.corner-showcase-card:nth-child\(n\+6\)\s*\{\s*animation-delay:\s*140ms;\s*\}/);
+  assert.match(styleCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.corners-modal-card/);
+
+  // 6. JS swipe-down-to-close guarded by scrollTop === 0 and animation will-change cleanup
+  assert.match(mainJs, /function finishCornersModalAnimation\(/);
+  assert.match(mainJs, /function beginCornersModalAnimation\(/);
+  assert.match(mainJs, /cornersModalScrollBody\.scrollTop !== 0/);
+  assert.match(mainJs, /#corners-sheet-drag-bar,\s*\.corners-modal-header/);
+});
