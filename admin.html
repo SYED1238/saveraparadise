@@ -2083,19 +2083,25 @@
           </div>
         </div>
 
-        <div class="form-group cat-image-group">
-          <label for="cat-image-input">Category Food Image (Circular Icon on Storefront)</label>
+        <div class="form-group cat-image-group" id="cat-image-group">
+          <div class="image-section-header-row">
+            <label for="cat-image-input">Category Food Image (Circular Icon on Storefront)</label>
+            <span class="paste-shortcut-badge"><i class="fa-regular fa-clipboard"></i> Ctrl+V to paste photo</span>
+          </div>
           <div class="cat-image-preview-and-controls" style="display: flex; gap: 14px; align-items: center; margin-top: 6px;">
-            <div class="cat-img-preview-circle" style="width: 72px; height: 72px; min-width: 72px; border-radius: 50%; overflow: hidden; border: 2.5px solid #EA580C; background: #F3F4F6; display: flex; align-items: center; justify-content: center; position: relative; box-shadow: 0 4px 10px rgba(0,0,0,0.1);">
+            <div class="cat-img-preview-circle" id="cat-preview-dropzone" title="Paste (Ctrl+V) or drop a category photo here" style="width: 72px; height: 72px; min-width: 72px; border-radius: 50%; overflow: hidden; border: 2.5px solid #EA580C; background: #F3F4F6; display: flex; align-items: center; justify-content: center; position: relative; box-shadow: 0 4px 10px rgba(0,0,0,0.1);">
               <img id="cat-image-preview" src="" alt="Preview" style="width: 100%; height: 100%; object-fit: cover; display: none;">
               <span id="cat-image-fallback-emoji" style="font-size: 2rem;">🍗</span>
             </div>
             <div style="flex: 1; min-width: 0;">
-              <div style="display: flex; gap: 8px;">
-                <input type="text" id="cat-image-input" placeholder="Image URL, path, or upload a file" style="flex: 1; padding: 8px 12px; border: 1px solid #D1D5DB; border-radius: 8px; font-size: 0.9rem;">
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input type="text" id="cat-image-input" placeholder="Image URL, path, or upload a file" style="flex: 1; min-width: 150px; padding: 8px 12px; border: 1px solid #D1D5DB; border-radius: 8px; font-size: 0.9rem;">
                 <label for="cat-file-upload" class="btn btn-secondary" style="margin: 0; padding: 8px 14px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; white-space: nowrap; border-radius: 8px;">
                   <i class="fa-solid fa-cloud-arrow-up"></i> Upload
                 </label>
+                <button type="button" class="btn-paste-image btn-paste-image-compact" id="btn-paste-cat-image" title="Paste copied image from clipboard (or press Ctrl+V anywhere here)">
+                  <i class="fa-regular fa-paste"></i> Paste
+                </button>
                 <input type="file" id="cat-file-upload" accept="image/*" style="display: none;">
               </div>
               <div id="cat-upload-status" style="display: none; font-size: 0.75rem; color: #EA580C; margin-top: 4px; align-items: center; gap: 6px;">
@@ -2452,24 +2458,28 @@
         </div>
 
         <!-- FOOD IMAGE SELECTION SECTION -->
-        <div class="form-group image-selection-group">
+        <div class="form-group image-selection-group" id="dish-image-selection-group">
           <div class="image-section-header-row">
             <label>Food Dish Image *</label>
+            <span class="paste-shortcut-badge"><i class="fa-regular fa-clipboard"></i> Ctrl+V to paste photo</span>
           </div>
           
           <div class="image-preview-and-options">
             <!-- Current Image Preview -->
-            <div class="dish-img-preview-box">
+            <div class="dish-img-preview-box" id="dish-preview-dropzone" title="Paste (Ctrl+V) or drop a dish photo here">
               <img id="dish-preview-img" src="/images/crispy-chicken.jpg" alt="Preview">
               <span class="preview-overlay-tag">Active Image</span>
             </div>
 
             <div class="image-pick-controls">
-              <!-- Upload Custom File -->
+              <!-- Upload Custom File or Paste Copied Image -->
               <div class="upload-file-option">
                 <label for="dish-file-upload" class="btn-file-upload">
                   <i class="fa-solid fa-cloud-arrow-up"></i> Upload From Device
                 </label>
+                <button type="button" class="btn-paste-image" id="btn-paste-dish-image" title="Paste copied image from clipboard (or press Ctrl+V anywhere here)">
+                  <i class="fa-regular fa-paste"></i> Paste Image
+                </button>
                 <input type="file" id="dish-file-upload" accept="image/*" style="display: none;">
                 <span class="upload-spinner" id="dish-upload-spinner" style="display: none;">
                   <i class="fa-solid fa-circle-notch fa-spin"></i> Uploading photo...

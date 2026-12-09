@@ -2369,11 +2369,16 @@ const initAdminApp = () => {
     });
   }
 
-  // Upload category image from device / mobile
+  let processCategoryUploadFile = null;
+
+  // Upload category image from device / mobile (shared by file picker, Ctrl+V paste, Paste button, and drag-and-drop)
   if (catFileUpload) {
-    catFileUpload.addEventListener('change', async (e) => {
-      const file = e.target.files && e.target.files[0];
+    processCategoryUploadFile = async (file) => {
       if (!file) return;
+      if (isUploadingCatPhoto) {
+        showToast('A category photo upload is already in progress, please wait.', 'warning');
+        return;
+      }
 
       isUploadingCatPhoto = true;
       if (btnSaveCat) btnSaveCat.disabled = true;
@@ -2384,6 +2389,7 @@ const initAdminApp = () => {
       }
 
       try {
+        const safeOrigName = file.name || `pasted_category_${Date.now()}.png`;
         let dataUrl = await compressImageFile(file, 640, 0.72);
         if (!dataUrl) {
           dataUrl = await readFileAsDataUrl(file);
@@ -2406,7 +2412,7 @@ const initAdminApp = () => {
             if (catUploadStatus) {
               catUploadStatus.innerHTML = `<i class="fa-solid fa-cloud-arrow-up fa-bounce"></i> Uploading photo...`;
             }
-            const catFileName = `category_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+            const catFileName = `category_${safeOrigName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
             const r2Res = await cloudflareR2Service.uploadImage(dataUrl, catFileName, 'categories');
             if (!modalCategoryBackdrop?.classList.contains('open')) {
               if (r2Res?.key && typeof cloudflareR2Service.deleteImage === 'function') {
@@ -2449,6 +2455,10 @@ const initAdminApp = () => {
         if (btnSaveCat) btnSaveCat.disabled = false;
         if (catFileUpload) catFileUpload.value = '';
       }
+    };
+
+    catFileUpload.addEventListener('change', (e) => {
+      processCategoryUploadFile(e.target.files && e.target.files[0]);
     });
   }
 
@@ -4024,10 +4034,18 @@ const initAdminApp = () => {
     });
   }
 
-  // Image File Upload reader & Cloud Sync (Instant preview + Persistent Gallery Store + Non-blocking Google Drive sync)
-  dishFileUpload.addEventListener('change', async (e) => {
-    const files = Array.from(e.target.files || []);
+  // Image File Upload reader & Cloud Sync (Upload From Device, Paste Ctrl+V, Paste Button, Drag & Drop)
+  dishFileUpload.addEventListener('change', (e) => {
+    processDishUploadFiles(e.target.files);
+  });
+
+  async function processDishUploadFiles(rawFiles) {
+    const files = Array.from(rawFiles || []).filter(Boolean);
     if (!files.length) return;
+    if (isUploadingDishPhoto) {
+      showToast('A photo upload is already in progress, please wait.', 'warning');
+      return;
+    }
 
     isUploadingDishPhoto = true;
     if (btnSaveDish) btnSaveDish.disabled = true;
@@ -4044,6 +4062,7 @@ const initAdminApp = () => {
 
       for (const file of files) {
         try {
+          const safeFileName = file.name || `pasted_dish_${Date.now()}.png`;
           // 1. Immediately compress & render image preview locally (optimized 640px, 0.72 ~35KB)
           const compressedDataUrl = await compressImageFile(file, 640, 0.72);
           if (!compressedDataUrl) continue;
@@ -4056,7 +4075,7 @@ const initAdminApp = () => {
             firstUploadedUrl = compressedDataUrl;
             dishPreviewImg.src = compressedDataUrl;
             // DO NOT write Base64 into dishImageUrl.value! Keep input reserved for permanent R2 URL.
-            fileChosenText.textContent = `Uploading ${file.name}...`;
+            fileChosenText.textContent = `Uploading ${safeFileName}...`;
             fileChosenText.style.display = 'inline';
           }
 
@@ -4064,8 +4083,8 @@ const initAdminApp = () => {
           let uploadSucceeded = false;
           try {
             const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000));
-            const r2Res = await Promise.race([cloudflareR2Service.uploadImage(compressedDataUrl || file, file.name), timeoutPromise]);
-            if (files.length === 1 && !modalDishBackdrop?.classList.contains('open')) {
+            const r2Res = await Promise.race([cloudflareR2Service.uploadImage(compressedDataUrl || file, safeFileName), timeoutPromise]);
+            if (!modalDishBackdrop?.classList.contains('open')) {
               if (r2Res?.key && typeof cloudflareR2Service.deleteImage === 'function') {
                 cloudflareR2Service.deleteImage(r2Res.key).catch(() => {});
               }
@@ -4078,11 +4097,11 @@ const initAdminApp = () => {
               finalUrl = r2Res.url;
               finalFileId = r2Res.key || '';
               pendingDishUploadedR2Key = files.length === 1 ? finalFileId : '';
-              await dataService.saveUploadedImage(finalUrl, file.name);
+              await dataService.saveUploadedImage(finalUrl, safeFileName);
               dishPreviewImg.src = finalUrl;
               dishImageUrl.value = finalUrl;
               currentDishGdriveFileId = finalFileId;
-              fileChosenText.textContent = `✓ Saved photo: ${file.name}`;
+              fileChosenText.textContent = `✓ Saved photo: ${safeFileName}`;
               uploadSucceeded = true;
               successCount++;
             } else {
@@ -4098,16 +4117,16 @@ const initAdminApp = () => {
             showToast('⚠️ Cloud photo upload could not be completed. Please ensure admin session is active and retry.', 'warning');
           }
         } catch (err) {
-          console.error('Error processing upload file:', file.name, err);
+          console.error('Error processing upload file:', file?.name, err);
         }
       }
 
       if (firstUploadedUrl && successCount > 0) {
         await renderPresetGalleryStrip(dishImageUrl.value || firstUploadedUrl);
         showToast(
-          successCount > 1 
-            ? `✓ ${successCount} photos ready and saved to gallery! Click Save Food Dish to publish.` 
-            : '✓ Photo ready and saved to gallery! Click Save Food Dish to publish.', 
+          successCount > 1
+            ? `✓ ${successCount} photos ready and saved to gallery! Click Save Food Dish to publish.`
+            : '✓ Photo ready and saved to gallery! Click Save Food Dish to publish.',
           'success'
         );
       } else if (files.length > 0 && successCount === 0) {
@@ -4117,7 +4136,181 @@ const initAdminApp = () => {
       isUploadingDishPhoto = false;
       if (btnSaveDish) btnSaveDish.disabled = false;
       if (uploadSpinner) uploadSpinner.style.display = 'none';
-      dishFileUpload.value = '';
+      if (dishFileUpload) dishFileUpload.value = '';
+    }
+  }
+
+  function isAllowedRasterImageType(mime) {
+    const normalized = String(mime || '').split(';')[0].trim().toLowerCase();
+    return normalized.startsWith('image/') && normalized !== 'image/svg+xml';
+  }
+
+  function isAllowedRasterFile(file) {
+    if (!file) return false;
+    if (isAllowedRasterImageType(file.type)) return true;
+    return !file.type && /\.(png|jpe?g|webp|gif)$/i.test(String(file.name || ''));
+  }
+
+  function dataUrlToImageFile(dataUrl, prefix = 'pasted_dish') {
+    const raw = String(dataUrl || '').trim();
+    const match = raw.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif))(?:;[^,]*)?;base64,([a-z0-9+/=\s]+)$/i);
+    if (!match) return null;
+    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    try {
+      const binaryString = atob(match[2].replace(/\s+/g, ''));
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      const ext = (mimeType.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+      return new File([bytes], `${prefix}_${Date.now()}.${ext}`, { type: mimeType });
+    } catch {
+      return null;
+    }
+  }
+
+  // Clipboard Paste (Ctrl+V / Cmd+V anywhere inside the open Food Dish or Category modal)
+  function extractClipboardImageFiles(clipboardData, prefix = 'pasted_dish') {
+    if (!clipboardData) return [];
+    const extracted = [];
+    const items = Array.from(clipboardData.items || []);
+    for (const item of items) {
+      if (isAllowedRasterImageType(item.type)) {
+        const blob = item.getAsFile();
+        if (blob) {
+          const ext = (item.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+          extracted.push(
+            blob instanceof File && blob.name
+              ? blob
+              : new File([blob], `${prefix}_${Date.now()}.${ext}`, { type: item.type })
+          );
+        }
+      }
+    }
+    if (extracted.length === 0 && clipboardData.files?.length) {
+      for (const f of Array.from(clipboardData.files)) {
+        if (isAllowedRasterFile(f)) extracted.push(f);
+      }
+    }
+    return extracted;
+  }
+
+  async function readClipboardImageFilesWithPrompt(prefix, onFiles) {
+    if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+      showToast('Press Ctrl+V (or Cmd+V) anywhere here to paste your copied image.', 'info');
+      return;
+    }
+    try {
+      const items = await navigator.clipboard.read();
+      const foundFiles = [];
+      for (const item of items) {
+        const types = item.types || [];
+        const imgType = types.find((t) => isAllowedRasterImageType(t));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = (imgType.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+          foundFiles.push(new File([blob], `${prefix}_${Date.now()}.${ext}`, { type: imgType }));
+        } else if (types.includes('text/plain')) {
+          const txtBlob = await item.getType('text/plain');
+          const txt = (await txtBlob.text()).trim();
+          const dataFile = dataUrlToImageFile(txt, prefix);
+          if (dataFile) foundFiles.push(dataFile);
+        }
+      }
+      if (foundFiles.length > 0) {
+        await onFiles(foundFiles);
+      } else {
+        showToast('No image found in clipboard. Copy an image first or press Ctrl+V.', 'warning');
+      }
+    } catch {
+      showToast('Press Ctrl+V (or Cmd+V) to paste your copied image directly.', 'info');
+    }
+  }
+
+  function wireImageDropzone(dropEl, onDropFiles) {
+    if (!dropEl) return;
+    ['dragenter', 'dragover'].forEach((evt) => {
+      dropEl.addEventListener(evt, (e) => {
+        if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+          e.preventDefault();
+          dropEl.classList.add('paste-drop-active');
+        }
+      });
+    });
+    dropEl.addEventListener('dragleave', (e) => {
+      if (!e.relatedTarget || !dropEl.contains(e.relatedTarget)) {
+        dropEl.classList.remove('paste-drop-active');
+      }
+    });
+    dropEl.addEventListener('drop', async (e) => {
+      dropEl.classList.remove('paste-drop-active');
+      const allFiles = Array.from(e.dataTransfer?.files || []);
+      const files = allFiles.filter((f) => isAllowedRasterFile(f));
+      if (files.length > 0) {
+        e.preventDefault();
+        await onDropFiles(files);
+      } else if (allFiles.length > 0) {
+        e.preventDefault();
+        showToast('Please drop a JPG, PNG, WebP, or GIF image file.', 'warning');
+      }
+    });
+  }
+
+  document.addEventListener('paste', async (e) => {
+    const isDishOpen = Boolean(modalDishBackdrop && modalDishBackdrop.classList.contains('open'));
+    const isCatOpen = Boolean(modalCategoryBackdrop && modalCategoryBackdrop.classList.contains('open'));
+    if (!isDishOpen && !isCatOpen) return;
+
+    const prefix = isDishOpen ? 'pasted_dish' : 'pasted_category';
+    const files = extractClipboardImageFiles(e.clipboardData, prefix);
+    if (files.length > 0) {
+      e.preventDefault();
+      if (isDishOpen) {
+        await processDishUploadFiles(files);
+      } else if (typeof processCategoryUploadFile === 'function') {
+        await processCategoryUploadFile(files[0]);
+      }
+      return;
+    }
+
+    const textVal = (e.clipboardData?.getData('text/plain') || '').trim();
+    if (textVal.startsWith('data:image/')) {
+      e.preventDefault();
+      const file = dataUrlToImageFile(textVal, prefix);
+      if (!file) {
+        showToast('⚠️ Could not read pasted image data.', 'warning');
+        return;
+      }
+      if (isDishOpen) {
+        await processDishUploadFiles([file]);
+      } else if (typeof processCategoryUploadFile === 'function') {
+        await processCategoryUploadFile(file);
+      }
+    }
+  });
+
+  const btnPasteDishImage = document.getElementById('btn-paste-dish-image');
+  if (btnPasteDishImage) {
+    btnPasteDishImage.addEventListener('click', () => {
+      readClipboardImageFilesWithPrompt('pasted_dish', (files) => processDishUploadFiles(files));
+    });
+  }
+
+  const btnPasteCatImage = document.getElementById('btn-paste-cat-image');
+  if (btnPasteCatImage) {
+    btnPasteCatImage.addEventListener('click', () => {
+      readClipboardImageFilesWithPrompt('pasted_category', (files) => {
+        if (typeof processCategoryUploadFile === 'function' && files[0]) {
+          return processCategoryUploadFile(files[0]);
+        }
+      });
+    });
+  }
+
+  wireImageDropzone(document.getElementById('dish-image-selection-group'), (files) => processDishUploadFiles(files));
+  wireImageDropzone(document.getElementById('cat-image-group'), (files) => {
+    if (typeof processCategoryUploadFile === 'function' && files[0]) {
+      return processCategoryUploadFile(files[0]);
     }
   });
 

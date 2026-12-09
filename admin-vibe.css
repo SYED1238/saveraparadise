@@ -2956,6 +2956,32 @@ html[data-kitchen-theme="dim-black"] body.admin-body label.btn-file-upload {
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45), 0 0 18px rgba(217, 249, 59, 0.08);
 }
 
+html[data-kitchen-theme="dim-black"] body.admin-body .image-selection-group {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body .btn-paste-image,
+html[data-kitchen-theme="dim-black"] body.admin-body .paste-shortcut-badge {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #E2E8F0;
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body .btn-paste-image:hover {
+  background: rgba(255, 90, 38, 0.18);
+  border-color: rgba(251, 146, 60, 0.65);
+  color: #FDBA74;
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body .image-selection-group.paste-drop-active,
+html[data-kitchen-theme="dim-black"] body.admin-body .cat-image-group.paste-drop-active {
+  border-color: rgba(251, 146, 60, 0.75);
+  outline-color: rgba(251, 146, 60, 0.75);
+  background: rgba(255, 90, 38, 0.14);
+  box-shadow: 0 0 0 3px rgba(255, 90, 38, 0.22);
+}
+
 html[data-kitchen-theme="dim-black"] body.admin-body .is-drag-placeholder {
   background: rgba(255, 90, 38, 0.14) !important;
   border-color: rgba(251, 146, 60, 0.72) !important;

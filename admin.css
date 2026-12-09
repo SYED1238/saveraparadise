@@ -2476,6 +2476,63 @@ label.btn-file-upload i {
   color: var(--admin-text-muted);
 }
 
+.paste-shortcut-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #6B7280;
+  background: #FFFFFF;
+  border: 1px dashed #D1D5DB;
+  border-radius: var(--radius-full);
+  padding: 3px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-paste-image {
+  background: #FFFFFF;
+  color: #181512;
+  border: 1.5px solid #D1D5DB;
+  border-radius: var(--radius-full);
+  padding: 9px 16px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: all 0.2s var(--ease-spring);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+}
+
+.btn-paste-image.btn-paste-image-compact {
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.btn-paste-image:hover {
+  border-color: var(--admin-accent);
+  color: var(--admin-accent);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(255, 90, 38, 0.16);
+}
+
+.image-selection-group.paste-drop-active {
+  border-color: var(--admin-accent);
+  background: #FFF7ED;
+  box-shadow: 0 0 0 3px rgba(255, 90, 38, 0.16);
+}
+
+.cat-image-group.paste-drop-active {
+  border-radius: 14px;
+  outline: 2px dashed var(--admin-accent);
+  outline-offset: 6px;
+  background: #FFF7ED;
+}
+
 /* Google Drive Integration UI Styles */
 .image-section-header-row {
   display: flex;
