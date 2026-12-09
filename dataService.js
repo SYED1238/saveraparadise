@@ -42,6 +42,16 @@ import {
   restoreLegacyHalfFullPair
 } from './api/_portions.js';
 
+import {
+  parseCaloriesNumber,
+  formatCaloriesValue,
+  classifyDishProfile,
+  estimateDishCalories,
+  getDefaultDetailPresetForDish,
+  normalizeDetailOptions,
+  resolveDishDetailPresentation
+} from './api/_dishDetails.js';
+
 export {
   getOperationalDayKey,
   normalizeOperationalDayKey,
@@ -65,7 +75,14 @@ export {
   stripHalfFullFromDishName,
   detectHalfFullDishPairs,
   buildMergedHalfFullDish,
-  restoreLegacyHalfFullPair
+  restoreLegacyHalfFullPair,
+  parseCaloriesNumber,
+  formatCaloriesValue,
+  classifyDishProfile,
+  estimateDishCalories,
+  getDefaultDetailPresetForDish,
+  normalizeDetailOptions,
+  resolveDishDetailPresentation
 };
 
 const STORAGE_KEYS = {
@@ -3595,6 +3612,11 @@ class QuickBiteDataService {
               : (d.portionVariants !== undefined
                   ? normalizePortionVariants(d.portionVariants)
                   : normalizePortionVariants(localMatch?.portionVariants));
+            const detailOptions = d.detail_options !== undefined
+              ? normalizeDetailOptions(d.detail_options)
+              : (d.detailOptions !== undefined
+                  ? normalizeDetailOptions(d.detailOptions)
+                  : normalizeDetailOptions(localMatch?.detailOptions));
             const pRow = staffAuthorized ? pricingMap.get(String(d.id)) : null;
             const parsedPrice = parseFloat(d.price) || 0;
             const canKeepLocalTwoPrice = Boolean(
@@ -3638,6 +3660,7 @@ class QuickBiteDataService {
               desc: d.description || d.desc || (comboItems.length > 0 ? comboItems.join(' + ') : ''),
               comboItems,
               ...(portionVariants ? { portionVariants } : {}),
+              ...(detailOptions ? { detailOptions } : {}),
               rawInStock,
               stockOutDate,
               stockOutMode,
@@ -7082,6 +7105,7 @@ class QuickBiteDataService {
       const stockOutMode = (d.stockOutMode ?? d.stock_out_mode) || null;
       const cornerId = (d.cornerId ?? d.corner_id) ? String(d.cornerId ?? d.corner_id).trim().toLowerCase() : null;
       const portionVariants = normalizePortionVariants(d.portionVariants ?? d.portion_variants);
+      const detailOptions = normalizeDetailOptions(d.detailOptions ?? d.detail_options);
       const effectiveDishStock = resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate, stockOutMode }, currentSettings);
       return {
         ...d,
@@ -7093,6 +7117,7 @@ class QuickBiteDataService {
         isCombo: isComboDish(d),
         comboItems: normalizeComboItems(d.comboItems ?? d.combo_items),
         ...(portionVariants ? { portionVariants } : { portionVariants: null }),
+        ...(detailOptions ? { detailOptions } : { detailOptions: null }),
         sortOrder: normalizeSortOrder(d.sortOrder ?? d.sort_order),
         image: sanitizeDishImageUrl(d.image),
           availableDays: (Array.isArray(d.availableDays) && d.availableDays.length > 0) ? d.availableDays : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
@@ -7227,10 +7252,15 @@ class QuickBiteDataService {
     }
     const comboItems = normalizeComboItems(dishData.comboItems ?? dishData.combo_items);
     const portionVariants = normalizePortionVariants(dishData.portionVariants ?? dishData.portion_variants);
+    const detailOptions = normalizeDetailOptions(dishData.detailOptions ?? dishData.detail_options);
     const effectiveRawInStock = portionVariants
       ? (rawInStock && portionVariants.portions.some(p => p.inStock !== false))
       : rawInStock;
     const trimmedDesc = typeof dishData.desc === 'string' ? dishData.desc.trim() : '';
+    const rawCalInput = String(dishData.calories || '').trim();
+    const resolvedCalories = rawCalInput
+      ? (/\bkcal\b/i.test(rawCalInput) ? rawCalInput : formatCaloriesValue(rawCalInput))
+      : estimateDishCalories(dishData);
     const newDish = {
       id: 'item-' + dishIdTs,
       createdAt: new Date().toISOString(),
@@ -7251,11 +7281,12 @@ class QuickBiteDataService {
       badge: dishData.badge !== undefined ? dishData.badge : '',
       r2Key: dishData.r2Key || '',
       time: dishData.time || '10 - 15 mins',
-      calories: dishData.calories || '520 kcal',
+      calories: resolvedCalories,
       diet: dishData.diet || 'Fresh Daily',
       desc: trimmedDesc || (comboItems.length > 0 ? comboItems.join(' + ') : `${dishData.name} prepared fresh in our kitchen with premium ingredients.`),
       comboItems,
       ...(portionVariants ? { portionVariants } : { portionVariants: null }),
+      ...(detailOptions ? { detailOptions } : { detailOptions: null }),
       rawInStock: effectiveRawInStock,
       stockOutDate,
       stockOutMode,
@@ -7292,6 +7323,7 @@ class QuickBiteDataService {
       description: newDish.desc,
       combo_items: newDish.comboItems.length > 0 ? newDish.comboItems : null,
       portion_variants: newDish.portionVariants || null,
+      detail_options: newDish.detailOptions || null,
       in_stock: newDish.inStock,
       stock_out_date: newDish.stockOutDate,
       stock_out_mode: newDish.stockOutMode,
@@ -7348,6 +7380,15 @@ class QuickBiteDataService {
       if (updatedData.portionVariants !== undefined || updatedData.portion_variants !== undefined) {
         normalizedUpdated.portionVariants = normalizePortionVariants(updatedData.portionVariants ?? updatedData.portion_variants);
       }
+      if (updatedData.detailOptions !== undefined || updatedData.detail_options !== undefined) {
+        normalizedUpdated.detailOptions = normalizeDetailOptions(updatedData.detailOptions ?? updatedData.detail_options);
+      }
+      if (updatedData.calories !== undefined) {
+        const calRaw = String(updatedData.calories || '').trim();
+        normalizedUpdated.calories = calRaw
+          ? (/\bkcal\b/i.test(calRaw) ? calRaw : formatCaloriesValue(calRaw))
+          : '';
+      }
       if (updatedData.sortOrder !== undefined || updatedData.sort_order !== undefined) {
         normalizedUpdated.sortOrder = normalizeSortOrder(updatedData.sortOrder ?? updatedData.sort_order);
       }
@@ -7388,6 +7429,7 @@ class QuickBiteDataService {
       const d = list[idx];
       const dComboItems = normalizeComboItems(d.comboItems ?? d.combo_items);
       const dPortionVariants = normalizePortionVariants(d.portionVariants ?? d.portion_variants);
+      const dDetailOptions = normalizeDetailOptions(d.detailOptions ?? d.detail_options);
       const updatePayload = {
         name: d.name,
         category: d.category,
@@ -7404,6 +7446,7 @@ class QuickBiteDataService {
         description: d.desc,
         combo_items: dComboItems.length > 0 ? dComboItems : null,
         portion_variants: dPortionVariants || null,
+        detail_options: dDetailOptions || null,
         in_stock: d.rawInStock !== undefined ? d.rawInStock !== false : d.inStock,
         stock_out_date: normalizeOperationalDayKey(d.stockOutDate ?? d.stock_out_date) || null,
         stock_out_mode: d.stockOutMode || null,

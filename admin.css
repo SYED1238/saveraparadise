@@ -11177,4 +11177,186 @@ body.is-grid-reordering * {
   }
 }
 
+/* ========================================================
+   CALORIE PICKER & FOOD DETAIL OPTIONS EDITOR
+   ======================================================== */
+.kcal-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kcal-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kcal-quick-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.btn-kcal-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--admin-border);
+  background: #F9FAFB;
+  color: var(--admin-text-main);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.btn-kcal-chip:hover {
+  border-color: #EA580C;
+  background: rgba(234, 88, 12, 0.1);
+  color: #EA580C;
+}
+
+.btn-kcal-chip.is-add {
+  background: #FFF7ED;
+  border-color: #FDBA74;
+  color: #C2410C;
+}
+
+.btn-kcal-chip.is-add:hover {
+  background: #EA580C;
+  border-color: #EA580C;
+  color: #FFFFFF;
+}
+
+.btn-kcal-chip.btn-kcal-auto {
+  flex-shrink: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #EEF2FF;
+  border-color: #C7D2FE;
+  color: #3730A3;
+}
+
+.btn-kcal-chip.btn-kcal-auto:hover {
+  background: #4F46E5;
+  border-color: #4F46E5;
+  color: #FFFFFF;
+}
+
+.dish-detail-options-box {
+  background: #F8FAFC;
+  border: 1.5px solid #E2E8F0;
+  border-radius: 16px;
+  padding: 15px 16px;
+  margin-top: 10px;
+  margin-bottom: 14px;
+}
+
+.detail-options-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.detail-options-hint {
+  font-size: 0.77rem;
+  color: var(--admin-text-muted);
+  margin: 0 0 12px;
+  line-height: 1.4;
+}
+
+.detail-opt-row {
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+  border-radius: 12px;
+  padding: 11px 12px;
+  margin-bottom: 10px;
+}
+
+.detail-opt-row:last-child {
+  margin-bottom: 0;
+}
+
+.detail-opt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.detail-opt-title {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--admin-text-main);
+}
+
+.detail-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  background: #F1F5F9;
+  border-radius: 999px;
+  padding: 3px;
+  gap: 2px;
+}
+
+.detail-mode-pill {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 0.73rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.detail-mode-pill.active[data-detail-mode="auto"] {
+  background: #FFFFFF;
+  color: #1E293B;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.detail-mode-pill.active[data-detail-mode="show"] {
+  background: #10B981;
+  color: #FFFFFF;
+}
+
+.detail-mode-pill.active[data-detail-mode="hide"] {
+  background: #EF4444;
+  color: #FFFFFF;
+}
+
+.detail-opt-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 8px;
+}
+
+.detail-opt-inputs.is-single {
+  grid-template-columns: 1fr;
+}
+
+.detail-opt-inputs.is-hidden-mode {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.detail-opt-inputs input {
+  font-size: 0.8rem;
+  padding: 8px 10px;
+}
+
+@media (max-width: 640px) {
+  .detail-opt-inputs {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 

@@ -44,6 +44,7 @@ import {
   buildMergedHalfFullDish,
   restoreLegacyHalfFullPair
 } from './_portions.js';
+import { normalizeDetailOptions } from './_dishDetails.js';
 
 const PUBLIC_CORNERS_CACHE_TTL_MS = 60000;
 let publicCornersCache = null;
@@ -439,7 +440,7 @@ async function putAdminStoreSettingsEdgeCache(request, context, payload) {
 
 const ALLOWED_DISH_FIELDS = [
   'id', 'name', 'category', 'category_name', 'price', 'original_price', 'is_combo', 'sort_order',
-  'badge', 'time', 'calories', 'diet', 'description', 'combo_items', 'portion_variants', 'in_stock', 'stock_out_date',
+  'badge', 'time', 'calories', 'diet', 'description', 'combo_items', 'portion_variants', 'detail_options', 'in_stock', 'stock_out_date',
   'stock_out_mode', 'corner_id',
   'image', 'available_days', 'time_restricted', 'available_from', 'available_to', 'r2_key'
 ];
@@ -461,6 +462,8 @@ function sanitizeDishFields(input) {
         }
       } else if (key === 'portion_variants') {
         clean.portion_variants = input.portion_variants === null ? null : normalizePortionVariants(input.portion_variants);
+      } else if (key === 'detail_options') {
+        clean.detail_options = input.detail_options === null ? null : normalizeDetailOptions(input.detail_options);
       } else if (key === 'corner_id') {
         clean.corner_id = (input.corner_id === null || String(input.corner_id).trim() === '')
           ? null
@@ -475,6 +478,9 @@ function sanitizeDishFields(input) {
   }
   if (clean.portion_variants === undefined && input.portionVariants !== undefined) {
     clean.portion_variants = input.portionVariants === null ? null : normalizePortionVariants(input.portionVariants);
+  }
+  if (clean.detail_options === undefined && input.detailOptions !== undefined) {
+    clean.detail_options = input.detailOptions === null ? null : normalizeDetailOptions(input.detailOptions);
   }
   if (clean.corner_id === undefined && input.cornerId !== undefined) {
     clean.corner_id = (input.cornerId === null || String(input.cornerId).trim() === '')
@@ -551,6 +557,7 @@ function isMissingColumnError(error) {
     msg.includes('corner_id') ||
     msg.includes('combo_items') ||
     msg.includes('portion_variants') ||
+    msg.includes('detail_options') ||
     msg.includes('prep_min_mins') ||
     msg.includes('prep_max_mins') ||
     msg.includes('custom_delivery_rules_enabled') ||
@@ -580,6 +587,7 @@ function stripOptionalDishColumns(payload, error) {
   delete payload.corner_id;
   delete payload.combo_items;
   delete payload.portion_variants;
+  delete payload.detail_options;
 }
 
 function resolveCornerScopeId(body, auth, userRole) {
@@ -1436,7 +1444,13 @@ export async function onRequest(context) {
         const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
         let { data, error } = await sb.from('dishes').upsert([dish]).select();
         if (error && isMissingColumnError(error)) {
-          if (String(error.message || '').includes('portion_variants')) {
+          if (String(error.message || '').includes('detail_options')) {
+            delete dish.detail_options;
+            const retryDetail = await sb.from('dishes').upsert([dish]).select();
+            data = retryDetail.data;
+            error = retryDetail.error;
+          }
+          if (error && isMissingColumnError(error) && String(error.message || '').includes('portion_variants')) {
             delete dish.portion_variants;
             const retryPortion = await sb.from('dishes').upsert([dish]).select();
             data = retryPortion.data;
@@ -1473,7 +1487,13 @@ export async function onRequest(context) {
         const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
         let { data, error } = await sb.from('dishes').insert([dish]).select();
         if (error && isMissingColumnError(error)) {
-          if (String(error.message || '').includes('portion_variants')) {
+          if (String(error.message || '').includes('detail_options')) {
+            delete dish.detail_options;
+            const retryDetail = await sb.from('dishes').insert([dish]).select();
+            data = retryDetail.data;
+            error = retryDetail.error;
+          }
+          if (error && isMissingColumnError(error) && String(error.message || '').includes('portion_variants')) {
             delete dish.portion_variants;
             const retryPortion = await sb.from('dishes').insert([dish]).select();
             data = retryPortion.data;
@@ -1513,7 +1533,15 @@ export async function onRequest(context) {
         }
         let { data, error } = await sb.from('dishes').update(updates).eq('id', id).select();
         if (error && isMissingColumnError(error)) {
-          if (String(error.message || '').includes('portion_variants')) {
+          if (String(error.message || '').includes('detail_options')) {
+            delete updates.detail_options;
+            if (Object.keys(updates).length > 0) {
+              const retryDetail = await sb.from('dishes').update(updates).eq('id', id).select();
+              data = retryDetail.data;
+              error = retryDetail.error;
+            }
+          }
+          if (error && isMissingColumnError(error) && String(error.message || '').includes('portion_variants')) {
             delete updates.portion_variants;
             if (Object.keys(updates).length > 0) {
               const retryPortion = await sb.from('dishes').update(updates).eq('id', id).select();
@@ -1537,7 +1565,11 @@ export async function onRequest(context) {
           const upsertPayload = { id, ...updates };
           let upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
           if (upsertRes.error && isMissingColumnError(upsertRes.error)) {
-            if (String(upsertRes.error.message || '').includes('portion_variants')) {
+            if (String(upsertRes.error.message || '').includes('detail_options')) {
+              delete upsertPayload.detail_options;
+              upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
+            }
+            if (upsertRes.error && isMissingColumnError(upsertRes.error) && String(upsertRes.error.message || '').includes('portion_variants')) {
               delete upsertPayload.portion_variants;
               upsertRes = await sb.from('dishes').upsert([upsertPayload]).select();
             }

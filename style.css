@@ -6628,6 +6628,19 @@ body.pwa-customer-installed .header-pwa-dock {
   background: #FFFFFF;
 }
 
+.food-modal-sheet-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px 8px;
+  background: #FFFFFF;
+  border-bottom: 1px solid rgba(24, 21, 18, 0.06);
+  position: relative;
+  z-index: 15;
+}
+
 .sheet-drag-pill {
   width: 44px;
   height: 5px;
@@ -6649,18 +6662,18 @@ body.pwa-customer-installed .header-pwa-dock {
 
 .food-modal-circle-btn {
   pointer-events: auto;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.8);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  background: #F5F3EF;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(24, 21, 18, 0.08);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.1rem;
+  font-size: 1rem;
   font-weight: 700;
   color: #181512;
   cursor: pointer;
@@ -6669,8 +6682,8 @@ body.pwa-customer-installed .header-pwa-dock {
 }
 
 .food-modal-circle-btn:hover {
-  transform: scale(1.1);
-  background: #FFFFFF;
+  transform: scale(1.08);
+  background: #EAE5DC;
 }
 
 .food-modal-circle-btn:active {
@@ -6685,8 +6698,9 @@ body.pwa-customer-installed .header-pwa-dock {
 .food-modal-body {
   overflow-y: auto;
   flex: 1;
-  padding: 4px 20px 24px;
+  padding: 12px 20px 24px;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
 }
 
 .food-modal-hero {

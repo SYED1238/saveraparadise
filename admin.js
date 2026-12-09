@@ -6,7 +6,7 @@
 
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, moveIdInOrderedList, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta, normalizePortionVariants } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, moveIdInOrderedList, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta, normalizePortionVariants, parseCaloriesNumber, formatCaloriesValue, estimateDishCalories, getDefaultDetailPresetForDish, normalizeDetailOptions } from './dataService.js';
 import { computeRoadDistanceKm } from './api/_corners.js';
 import { cloudflareR2Service } from './cloudflareR2Service.js';
 import { inspectImagePixels, stripCircularBlackBorder, stripUniformOuterBackground, computeTrimmedSquareRect } from './imagePixelUtils.js';
@@ -1449,7 +1449,22 @@ const initAdminApp = () => {
   const dishCornerPrepNote = document.getElementById('dish-corner-prep-note');
   const dishTimeInput = document.getElementById('dish-time-input');
   const dishCaloriesInput = document.getElementById('dish-calories-input');
+  const btnDishKcalAuto = document.getElementById('btn-dish-kcal-auto');
   const dishDietInput = document.getElementById('dish-diet-input');
+  const dishSpiceModeInput = document.getElementById('dish-spice-mode');
+  const dishSpiceLabelInput = document.getElementById('dish-spice-label-input');
+  const dishSpiceOptionsInput = document.getElementById('dish-spice-options-input');
+  const dishSpiceInputsWrap = document.getElementById('dish-spice-inputs-wrap');
+  const dishSauceModeInput = document.getElementById('dish-sauce-mode');
+  const dishSauceLabelInput = document.getElementById('dish-sauce-label-input');
+  const dishSauceOptionsInput = document.getElementById('dish-sauce-options-input');
+  const dishSauceInputsWrap = document.getElementById('dish-sauce-inputs-wrap');
+  const dishIngredientsModeInput = document.getElementById('dish-ingredients-mode');
+  const dishIngredientsInput = document.getElementById('dish-ingredients-input');
+  const dishIngredientsInputsWrap = document.getElementById('dish-ingredients-inputs-wrap');
+  const adminDishOptionsSummary = document.getElementById('admin-dish-options-summary');
+  const btnDishOptionsReset = document.getElementById('btn-dish-options-reset');
+  let dishCaloriesManuallyEdited = false;
   const dishDescGroup = document.getElementById('dish-desc-group');
   const dishDescInput = document.getElementById('dish-desc-input');
   const dishComboItemsGroup = document.getElementById('dish-combo-items-group');
@@ -3359,6 +3374,197 @@ const initAdminApp = () => {
     });
   }
 
+  function buildCurrentDishFormPreview() {
+    const catSlug = dishCategorySelect ? dishCategorySelect.value : '';
+    const cats = typeof dataService.getCategories === 'function' ? dataService.getCategories() : [];
+    const catObj = cats.find(c => c.slug === catSlug || c.id === catSlug);
+    const isComboChecked = dishIsComboInput ? Boolean(dishIsComboInput.checked) : isComboCategory(catSlug);
+    return {
+      name: dishNameInput ? dishNameInput.value.trim() : '',
+      category: catSlug,
+      categoryName: catObj ? catObj.name : catSlug,
+      diet: dishDietInput ? dishDietInput.value.trim() : '',
+      isCombo: isComboChecked,
+      comboItems: normalizeComboItems(currentComboItems)
+    };
+  }
+
+  function setDetailOptionMode(target, mode) {
+    const cleanMode = (mode === 'show' || mode === 'hide') ? mode : 'auto';
+    const hiddenMap = {
+      spice: dishSpiceModeInput,
+      sauce: dishSauceModeInput,
+      ingredients: dishIngredientsModeInput
+    };
+    const wrapMap = {
+      spice: dishSpiceInputsWrap,
+      sauce: dishSauceInputsWrap,
+      ingredients: dishIngredientsInputsWrap
+    };
+    if (hiddenMap[target]) hiddenMap[target].value = cleanMode;
+    if (wrapMap[target]) wrapMap[target].classList.toggle('is-hidden-mode', cleanMode === 'hide');
+    document.querySelectorAll(`.detail-mode-pill[data-detail-target="${target}"]`).forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-detail-mode') === cleanMode);
+    });
+  }
+
+  function refreshDishDetailOptionsPreview() {
+    const previewDish = buildCurrentDishFormPreview();
+    const preset = getDefaultDetailPresetForDish(previewDish);
+
+    if (dishSpiceOptionsInput) {
+      dishSpiceOptionsInput.placeholder = preset.spices.length > 0
+        ? `Auto: ${preset.spices.join(', ')}`
+        : 'Auto-hidden for this item (or enter custom pills)';
+    }
+    if (dishSauceOptionsInput) {
+      dishSauceOptionsInput.placeholder = preset.sauces.length > 0
+        ? `Auto: ${preset.sauces.join(', ')}`
+        : 'Auto-hidden for this item (or enter custom pills)';
+    }
+    if (dishIngredientsInput) {
+      dishIngredientsInput.placeholder = `Auto: ${preset.ingredients.join(', ')}`;
+    }
+    if (dishCaloriesInput && !dishCaloriesManuallyEdited) {
+      const guessed = estimateDishCalories(previewDish);
+      dishCaloriesInput.placeholder = `Auto: ${guessed}`;
+    }
+
+    const spiceMode = dishSpiceModeInput?.value || 'auto';
+    const sauceMode = dishSauceModeInput?.value || 'auto';
+    const ingMode = dishIngredientsModeInput?.value || 'auto';
+    const effSpice = spiceMode === 'show' ? true : (spiceMode === 'hide' ? false : preset.showSpice);
+    const effSauce = sauceMode === 'show' ? true : (sauceMode === 'hide' ? false : preset.showSauce);
+    const effIng = ingMode !== 'hide';
+
+    if (adminDishOptionsSummary) {
+      adminDishOptionsSummary.textContent =
+        `Spice ${effSpice ? 'ON' : 'OFF'} · Dip ${effSauce ? 'ON' : 'OFF'} · Tags ${effIng ? 'ON' : 'OFF'}`;
+    }
+  }
+
+  function populateDishDetailOptionsEditor(rawDetailOptions, previewDish) {
+    const opts = normalizeDetailOptions(rawDetailOptions);
+    const spiceMode = opts && typeof opts.showSpice === 'boolean' ? (opts.showSpice ? 'show' : 'hide') : 'auto';
+    const sauceMode = opts && typeof opts.showSauce === 'boolean' ? (opts.showSauce ? 'show' : 'hide') : 'auto';
+    const ingMode = opts && typeof opts.showIngredients === 'boolean' ? (opts.showIngredients ? 'show' : 'hide') : 'auto';
+
+    setDetailOptionMode('spice', spiceMode);
+    setDetailOptionMode('sauce', sauceMode);
+    setDetailOptionMode('ingredients', ingMode);
+
+    if (dishSpiceLabelInput) dishSpiceLabelInput.value = opts?.spiceLabel || '';
+    if (dishSpiceOptionsInput) dishSpiceOptionsInput.value = Array.isArray(opts?.spiceOptions) ? opts.spiceOptions.join(', ') : '';
+    if (dishSauceLabelInput) dishSauceLabelInput.value = opts?.sauceLabel || '';
+    if (dishSauceOptionsInput) dishSauceOptionsInput.value = Array.isArray(opts?.sauceOptions) ? opts.sauceOptions.join(', ') : '';
+    if (dishIngredientsInput) dishIngredientsInput.value = Array.isArray(opts?.ingredients) ? opts.ingredients.join(', ') : '';
+
+    if (previewDish) {
+      const preset = getDefaultDetailPresetForDish(previewDish);
+      if (dishSpiceOptionsInput) {
+        dishSpiceOptionsInput.placeholder = preset.spices.length > 0
+          ? `Auto: ${preset.spices.join(', ')}`
+          : 'Auto-hidden for this item (or enter custom pills)';
+      }
+      if (dishSauceOptionsInput) {
+        dishSauceOptionsInput.placeholder = preset.sauces.length > 0
+          ? `Auto: ${preset.sauces.join(', ')}`
+          : 'Auto-hidden for this item (or enter custom pills)';
+      }
+      if (dishIngredientsInput) {
+        dishIngredientsInput.placeholder = `Auto: ${preset.ingredients.join(', ')}`;
+      }
+    }
+    refreshDishDetailOptionsPreview();
+  }
+
+  function readDishDetailOptionsFromEditor() {
+    const spiceMode = dishSpiceModeInput?.value || 'auto';
+    const sauceMode = dishSauceModeInput?.value || 'auto';
+    const ingMode = dishIngredientsModeInput?.value || 'auto';
+    return normalizeDetailOptions({
+      showSpice: spiceMode === 'show' ? true : (spiceMode === 'hide' ? false : null),
+      spiceLabel: dishSpiceLabelInput ? dishSpiceLabelInput.value.trim() : '',
+      spiceOptions: dishSpiceOptionsInput ? dishSpiceOptionsInput.value : '',
+      showSauce: sauceMode === 'show' ? true : (sauceMode === 'hide' ? false : null),
+      sauceLabel: dishSauceLabelInput ? dishSauceLabelInput.value.trim() : '',
+      sauceOptions: dishSauceOptionsInput ? dishSauceOptionsInput.value : '',
+      showIngredients: ingMode === 'show' ? true : (ingMode === 'hide' ? false : null),
+      ingredients: dishIngredientsInput ? dishIngredientsInput.value : ''
+    });
+  }
+
+  document.querySelectorAll('.detail-mode-pill[data-detail-target]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-detail-target');
+      const mode = btn.getAttribute('data-detail-mode');
+      if (!target || !mode) return;
+      setDetailOptionMode(target, mode);
+      refreshDishDetailOptionsPreview();
+    });
+  });
+
+  if (btnDishOptionsReset) {
+    btnDishOptionsReset.addEventListener('click', () => {
+      populateDishDetailOptionsEditor(null, buildCurrentDishFormPreview());
+      showToast('Food Detail buttons reset to Smart Auto mode.', 'info');
+    });
+  }
+
+  if (btnDishKcalAuto) {
+    btnDishKcalAuto.addEventListener('click', () => {
+      const guessed = estimateDishCalories(buildCurrentDishFormPreview());
+      if (dishCaloriesInput) dishCaloriesInput.value = guessed;
+      dishCaloriesManuallyEdited = false;
+      showToast(`Guessed ${guessed} for this dish.`, 'info');
+    });
+  }
+
+  document.querySelectorAll('.btn-kcal-chip[data-kcal-delta]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!dishCaloriesInput) return;
+      const delta = Number(btn.getAttribute('data-kcal-delta')) || 0;
+      const fallbackNum = parseCaloriesNumber(estimateDishCalories(buildCurrentDishFormPreview())) || 250;
+      const currentNum = parseCaloriesNumber(dishCaloriesInput.value) ?? fallbackNum;
+      const nextNum = Math.max(20, Math.min(9999, currentNum + delta));
+      dishCaloriesInput.value = formatCaloriesValue(nextNum, nextNum);
+      dishCaloriesManuallyEdited = true;
+    });
+  });
+
+  document.querySelectorAll('.btn-kcal-chip[data-kcal-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!dishCaloriesInput) return;
+      const preset = Number(btn.getAttribute('data-kcal-preset')) || 250;
+      dishCaloriesInput.value = formatCaloriesValue(preset, preset);
+      dishCaloriesManuallyEdited = true;
+    });
+  });
+
+  if (dishCaloriesInput) {
+    dishCaloriesInput.addEventListener('input', () => {
+      dishCaloriesManuallyEdited = Boolean(dishCaloriesInput.value.trim());
+    });
+  }
+
+  if (dishNameInput) {
+    dishNameInput.addEventListener('input', () => {
+      if (!dishEditId?.value && !dishCaloriesManuallyEdited && dishCaloriesInput) {
+        dishCaloriesInput.value = estimateDishCalories(buildCurrentDishFormPreview());
+      }
+      refreshDishDetailOptionsPreview();
+    });
+  }
+
+  if (dishCategorySelect) {
+    dishCategorySelect.addEventListener('change', () => {
+      if (!dishEditId?.value && !dishCaloriesManuallyEdited && dishCaloriesInput) {
+        dishCaloriesInput.value = estimateDishCalories(buildCurrentDishFormPreview());
+      }
+      refreshDishDetailOptionsPreview();
+    });
+  }
+
   function openAddDishModal(defaultCategorySlug = '', opts = {}) {
     const targetSlug = defaultCategorySlug || (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all' ? currentOpenedCategorySlug : '');
     const isComboMode = Boolean(opts.isCombo) || isComboCategory(targetSlug);
@@ -3435,7 +3641,11 @@ const initAdminApp = () => {
       dishBadgeCustomInput.value = '';
     }
     dishTimeInput.value = '12 - 15 mins';
-    dishCaloriesInput.value = '560 kcal';
+    dishCaloriesManuallyEdited = false;
+    const newDishPreview = buildCurrentDishFormPreview();
+    if (dishCaloriesInput) {
+      dishCaloriesInput.value = estimateDishCalories(newDishPreview);
+    }
     dishDietInput.value = 'Fresh Daily';
     dishDescInput.value = '';
     dishDescInput.placeholder = isComboMode
@@ -3445,6 +3655,7 @@ const initAdminApp = () => {
     editingComboChipIndex = -1;
     if (dishComboItemInput) dishComboItemInput.value = '';
     syncDishEditorComboFieldMode();
+    populateDishDetailOptionsEditor(null, newDishPreview);
 
     setModalDishStock(true);
     if (btnModalDeleteDish) btnModalDeleteDish.style.display = 'none';
@@ -3603,7 +3814,11 @@ const initAdminApp = () => {
     }
 
     dishTimeInput.value = dish.time || '12 - 15 mins';
-    dishCaloriesInput.value = dish.calories || '560 kcal';
+    const existingCaloriesStr = String(dish.calories || '').trim();
+    dishCaloriesManuallyEdited = Boolean(existingCaloriesStr);
+    if (dishCaloriesInput) {
+      dishCaloriesInput.value = existingCaloriesStr || estimateDishCalories(dish);
+    }
     dishDietInput.value = dish.diet || 'Fresh Daily';
     dishDescInput.value = dish.desc || '';
     const existingComboItems = normalizeComboItems(dish.comboItems ?? dish.combo_items);
@@ -3618,6 +3833,7 @@ const initAdminApp = () => {
     editingComboChipIndex = -1;
     if (dishComboItemInput) dishComboItemInput.value = '';
     syncDishEditorComboFieldMode();
+    populateDishDetailOptionsEditor(dish.detailOptions ?? dish.detail_options, dish);
     currentDishGdriveFileId = dish.r2Key || dish.gdriveFileId || '';
     setSelectedDishDays(dish.availableDays || ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
     if (dishTimeRestricted) dishTimeRestricted.checked = Boolean(dish.timeRestricted);
@@ -4540,9 +4756,19 @@ const initAdminApp = () => {
       badge = '';
     }
     const time = dishCornerId ? '' : dishTimeInput.value.trim();
-    const calories = dishCaloriesInput.value.trim();
+    const rawCaloriesInput = dishCaloriesInput ? dishCaloriesInput.value.trim() : '';
     const diet = dishDietInput.value.trim();
     const comboItems = isComboEditorMode ? normalizeComboItems(currentComboItems) : [];
+    const detailOptions = readDishDetailOptionsFromEditor();
+    const calories = rawCaloriesInput
+      ? (/\bkcal\b/i.test(rawCaloriesInput) ? rawCaloriesInput : formatCaloriesValue(rawCaloriesInput))
+      : estimateDishCalories({
+          name,
+          category,
+          diet,
+          isCombo,
+          comboItems
+        });
     const desc = (isComboEditorMode && comboItems.length > 0)
       ? comboItems.join(' + ')
       : dishDescInput.value.trim();
@@ -4625,6 +4851,7 @@ const initAdminApp = () => {
           price,
           originalPrice,
           portionVariants,
+          detailOptions,
           isCombo,
           sortOrder,
           badge,
@@ -4666,6 +4893,7 @@ const initAdminApp = () => {
           price,
           originalPrice,
           portionVariants,
+          detailOptions,
           isCombo,
           sortOrder,
           badge,

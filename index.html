@@ -4515,14 +4515,10 @@
   <!-- INTERACTIVE FOOD ITEM DETAIL BOTTOM SHEET / MODAL -->
   <div class="food-modal-backdrop" id="food-detail-backdrop">
     <div class="food-modal-sheet" id="food-detail-sheet">
-      <!-- Drag Handle for Mobile -->
-      <div class="sheet-drag-handle-bar">
-        <span class="sheet-drag-pill"></span>
-      </div>
-
-      <!-- Top Action Floating Buttons -->
-      <div class="food-modal-top-bar">
+      <!-- Non-Overlapping Sheet Header with Drag Pill, Close & Favorite -->
+      <div class="sheet-drag-handle-bar food-modal-sheet-header">
         <button class="food-modal-circle-btn food-modal-close" id="food-modal-close" aria-label="Close food details">✕</button>
+        <span class="sheet-drag-pill" aria-hidden="true"></span>
         <button class="food-modal-circle-btn food-modal-fav" id="food-modal-fav-btn" aria-label="Save to favorites">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
@@ -4531,7 +4527,7 @@
       </div>
 
       <!-- Scrollable Content Area -->
-      <div class="food-modal-body">
+      <div class="food-modal-body" id="food-detail-body">
         <!-- Dish Hero Image & Badges -->
         <div class="food-modal-hero">
           <img src="" alt="" class="food-modal-img" id="food-detail-img" />
@@ -4605,8 +4601,8 @@
           </div>
 
           <!-- Customization 1: Spice Level -->
-          <div class="custom-group">
-            <label class="custom-label">Spice Level</label>
+          <div class="custom-group" id="detail-spice-group-wrap">
+            <label class="custom-label" id="detail-spice-label">Spice Level</label>
             <div class="custom-pills" id="detail-spice-group">
               <button class="custom-choice-pill active" data-type="spice" data-value="Mild Classic">Mild Classic</button>
               <button class="custom-choice-pill" data-type="spice" data-value="Zesty Medium 🌶️">Zesty Medium 🌶️</button>
@@ -4615,8 +4611,8 @@
           </div>
 
           <!-- Customization 2: House Dip -->
-          <div class="custom-group">
-            <label class="custom-label">Complimentary Sauce / Dip</label>
+          <div class="custom-group" id="detail-sauce-group-wrap">
+            <label class="custom-label" id="detail-sauce-label">Complimentary Sauce / Dip</label>
             <div class="custom-pills" id="detail-sauce-group">
               <button class="custom-choice-pill active" data-type="sauce" data-value="Garlic Ranch">Garlic Ranch</button>
               <button class="custom-choice-pill" data-type="sauce" data-value="Smoky BBQ">Smoky BBQ</button>
@@ -4625,13 +4621,12 @@
           </div>
 
           <!-- Fresh Ingredients Tags -->
-          <div class="custom-group">
+          <div class="custom-group" id="food-detail-ingredients-wrap">
             <label class="custom-label">Fresh Kitchen Ingredients</label>
             <div class="ingredients-wrap" id="food-detail-ingredients">
-              <span class="ing-pill">Farm-fresh chicken</span>
-              <span class="ing-pill">24h Buttermilk brine</span>
-              <span class="ing-pill">11 Secret herbs</span>
-              <span class="ing-pill">Maldon sea salt</span>
+              <span class="ing-pill">Fresh Quality Ingredients</span>
+              <span class="ing-pill">Signature Savera Seasoning</span>
+              <span class="ing-pill">Prepared Fresh to Order</span>
             </div>
           </div>
         </div>

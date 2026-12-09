@@ -4,7 +4,7 @@
 import './performanceGovernor.js';
 import './performanceTier.css';
 import confetti from 'canvas-confetti';
-import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText, computeEstimatedDeliveryEta, computeBagPrepTimeRange, resolveCornerPrepTimeRange, getCachedRoadRoute, normalizePortionVariants, resolveDishPortion, formatDishNameWithPortion } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, sanitizeDishImageUrl, getDishScheduleStatus, formatTime12h, formatDisplayOrderId, getNowInIST, isComboCategory, isComboDish, normalizeComboItems, parseComboItemsFromText, computeEstimatedDeliveryEta, computeBagPrepTimeRange, resolveCornerPrepTimeRange, getCachedRoadRoute, normalizePortionVariants, resolveDishPortion, formatDishNameWithPortion, resolveDishDetailPresentation } from './dataService.js';
 import { supabase } from './supabaseClient.js';
 import {
   playNotificationSound,
@@ -3086,46 +3086,10 @@ function initStorefrontApp() {
     const dish = (typeof idOrDish === 'object' && idOrDish !== null)
       ? idOrDish
       : (dataService.getDishById(idOrDish) || dataService.getDishes().find(d => d.id === idOrDish));
-    
+
     if (!dish) return null;
 
-    let defaultIngredients = ['Farm fresh prime chicken / ingredients', 'Secret 11-spice herb dredge', 'Chef special preparation'];
-    let defaultSpices = ['Mild Classic', 'Zesty Medium 🌶️', 'Hot Fire 🔥'];
-    let defaultSauces = ['Garlic Ranch', 'Smoky BBQ', 'Sriracha Mayo'];
-
-    if (dish.category === 'chicken' || dish.category === 'strips') {
-      defaultIngredients = ['Prime farm fresh chicken', '24h buttermilk herb brine', 'Double-crunch coating', 'Secret house spices'];
-      defaultSpices = ['Classic Golden Crunch', 'Peri-Peri Shaken 🌶️', 'Nashville Hot 🔥'];
-      defaultSauces = ['Garlic Ranch Dip', 'Smoky Honey BBQ', 'Sweet Chili Mayo'];
-    } else if (dish.category === 'combos' || isComboDish(dish)) {
-      defaultIngredients = ['Signature main dish & sides', 'House special accompaniment / dip', 'Freshly prepared combo meal'];
-      defaultSpices = ['Original Classic', 'Extra Spicy Zing 🌶️'];
-      defaultSauces = ['Mint Chutney', 'Smoky BBQ', 'Garlic Mayo'];
-    } else if (dish.category === 'burger') {
-      defaultIngredients = ['Crispy chicken patty/fillet', 'Toasted butter brioche bun', 'Aged cheddar cheese', 'Fresh crisp lettuce', 'House burger spread'];
-      defaultSpices = ['Savory Herb', 'Spicy Pepper Jack 🌶️', 'Ghost Fire 🔥'];
-      defaultSauces = ['Secret Burger Sauce', 'Truffle Garlic Aioli', 'Smoky Honey BBQ'];
-    } else if (dish.category === 'pizza') {
-      defaultIngredients = ['Hand-stretched artisan dough', 'Herb tomato pizza marinara', '100% Mozzarella cheese melt', 'Seasoned toppings'];
-      defaultSpices = ['Oregano & Basil Herb', 'Red Chili Flakes 🌶️', 'Garlic Crust Seasoning'];
-      defaultSauces = ['Garlic Butter Crust Dip', 'Chipotle Mayo', 'Extra Cheese Sauce'];
-    } else if (dish.category === 'sandwich') {
-      defaultIngredients = ['Tender chicken / fillings', 'Toasted golden bread', 'Tangy mayo spread', 'Crisp cucumber & bell pepper'];
-      defaultSpices = ['Black Pepper & Herb', 'Chatpata Masala 🌶️'];
-      defaultSauces = ['Mint Mayo', 'Honey Mustard', 'Garlic Herb Spread'];
-    } else if (dish.category === 'bites' || dish.category === 'fries') {
-      defaultIngredients = ['Golden fried bite/fries', 'Smoked sea salt', 'Crispy crunchy coating'];
-      defaultSpices = ['Classic Salted', 'Peri-Peri Tossed 🌶️', 'Lemon Pepper Twist 🍋'];
-      defaultSauces = ['Molten Cheese Sauce', 'Garlic Aioli', 'Tangy Ketchup'];
-    } else if (dish.category === 'momos') {
-      defaultIngredients = ['Thin soft dumpling wrap', 'Juicy seasoned minced filling', 'Spring onions & fresh herbs'];
-      defaultSpices = ['Mild Steamed', 'Chatpata Momo Rub 🌶️'];
-      defaultSauces = ['Fiery Tibetan Momo Chutney 🔥', 'Creamy Mayo Dip', 'Tangy Mint Chutney'];
-    } else if (dish.category === 'roll') {
-      defaultIngredients = ['Toasted flaky flatbread wrap', 'Spiced filling & onions', 'Tangy green chutney', 'House mint mayo'];
-      defaultSpices = ['Classic Chatpata', 'Extra Spicy Chili 🌶️'];
-      defaultSauces = ['Mint Chutney', 'Tangy Mayo', 'Sweet Chili Drizzle'];
-    }
+    const resolved = resolveDishDetailPresentation(dish);
 
     return {
       ...dish,
@@ -3133,12 +3097,17 @@ function initStorefrontApp() {
       badge: dish.badge || (dish.inStock === false ? 'Back Soon' : ''),
       category: dish.categoryName || dish.category,
       time: dish.time || '10 - 12 mins',
-      calories: dish.calories || '420 kcal',
+      calories: resolved.calories,
       diet: dish.diet || 'Fresh Daily',
-      desc: dish.desc || `${dish.name} prepared fresh in our kitchen with signature spices and authentic flavours.`,
-      ingredients: dish.ingredients || defaultIngredients,
-      spices: dish.spices || defaultSpices,
-      sauces: dish.sauces || defaultSauces
+      desc: dish.desc || `${dish.name} prepared fresh in our kitchen with authentic flavours.`,
+      showSpice: resolved.showSpice,
+      spiceLabel: resolved.spiceLabel,
+      spices: resolved.spices,
+      showSauce: resolved.showSauce,
+      sauceLabel: resolved.sauceLabel,
+      sauces: resolved.sauces,
+      showIngredients: resolved.showIngredients,
+      ingredients: resolved.ingredients
     };
   }
 
@@ -3148,6 +3117,7 @@ function initStorefrontApp() {
 
   // Food Detail Sheet DOM Elements
   const foodDetailBackdrop = document.getElementById('food-detail-backdrop');
+  const foodModalBody = document.getElementById('food-detail-body') || document.querySelector('#food-detail-sheet .food-modal-body');
   const foodModalClose = document.getElementById('food-modal-close');
   const foodModalFavBtn = document.getElementById('food-modal-fav-btn');
   const foodDetailImg = document.getElementById('food-detail-img');
@@ -3163,6 +3133,7 @@ function initStorefrontApp() {
   const foodDetailTime = document.getElementById('food-detail-time');
   const foodDetailCals = document.getElementById('food-detail-cals');
   const foodDetailDiet = document.getElementById('food-detail-diet');
+  const foodDetailIngredientsWrap = document.getElementById('food-detail-ingredients-wrap');
   const foodDetailIngredients = document.getElementById('food-detail-ingredients');
   const modalQtyMinus = document.getElementById('modal-qty-minus');
   const modalQtyPlus = document.getElementById('modal-qty-plus');
@@ -3171,7 +3142,11 @@ function initStorefrontApp() {
   const btnModalAddCart = document.getElementById('btn-modal-add-cart');
   const portionPillsWrap = document.getElementById('detail-portion-group-wrap');
   const portionPillsGroup = document.getElementById('detail-portion-group');
+  const spicePillsWrap = document.getElementById('detail-spice-group-wrap');
+  const spiceGroupLabel = document.getElementById('detail-spice-label');
   const spicePillsGroup = document.getElementById('detail-spice-group');
+  const saucePillsWrap = document.getElementById('detail-sauce-group-wrap');
+  const sauceGroupLabel = document.getElementById('detail-sauce-label');
   const saucePillsGroup = document.getElementById('detail-sauce-group');
 
   let activeDetailItem = null;
@@ -3565,44 +3540,76 @@ function initStorefrontApp() {
         foodDetailBadge.className = 'food-modal-badge';
       }
     }
+    const detailPresentation = resolveDishDetailPresentation(dish);
     if (foodDetailRating) foodDetailRating.style.display = 'none';
     if (foodDetailTime) foodDetailTime.textContent = dish.time;
-    if (foodDetailCals) foodDetailCals.textContent = dish.calories;
+    if (foodDetailCals) foodDetailCals.textContent = detailPresentation.calories;
     if (foodDetailDiet) foodDetailDiet.textContent = dish.diet;
 
     // Ingredients tags
-    if (foodDetailIngredients && Array.isArray(dish.ingredients)) {
-      foodDetailIngredients.innerHTML = dish.ingredients
-        .map(ing => `<span class="ing-pill">${escapeHtml(ing)}</span>`)
-        .join('');
+    const finalIngredients = (Array.isArray(dish.ingredients) && dish.ingredients.length > 0 && dish.showIngredients !== false)
+      ? dish.ingredients
+      : detailPresentation.ingredients;
+    const showIngredients = dish.showIngredients !== undefined ? Boolean(dish.showIngredients) : detailPresentation.showIngredients;
+    if (foodDetailIngredientsWrap) {
+      foodDetailIngredientsWrap.style.display = (showIngredients && finalIngredients.length > 0) ? '' : 'none';
+    }
+    if (foodDetailIngredients) {
+      foodDetailIngredients.innerHTML = (showIngredients && finalIngredients.length > 0)
+        ? finalIngredients.map(ing => `<span class="ing-pill">${escapeHtml(ing)}</span>`).join('')
+        : '';
     }
 
     // Spice customization pills
-    if (spicePillsGroup && Array.isArray(dish.spices)) {
-      spicePillsGroup.innerHTML = dish.spices
-        .map((s, idx) => `<button class="custom-choice-pill ${idx === 0 ? 'active' : ''}">${escapeHtml(s)}</button>`)
-        .join('');
+    const showSpice = dish.showSpice !== undefined ? Boolean(dish.showSpice) : detailPresentation.showSpice;
+    const finalSpices = (Array.isArray(dish.spices) && dish.spices.length > 0) ? dish.spices : detailPresentation.spices;
+    if (spicePillsWrap) {
+      spicePillsWrap.style.display = (showSpice && finalSpices.length > 0) ? '' : 'none';
+    }
+    if (spiceGroupLabel) {
+      spiceGroupLabel.textContent = dish.spiceLabel || detailPresentation.spiceLabel || 'Spice Level';
+    }
+    if (spicePillsGroup) {
+      if (showSpice && finalSpices.length > 0) {
+        spicePillsGroup.innerHTML = finalSpices
+          .map((s, idx) => `<button type="button" class="custom-choice-pill ${idx === 0 ? 'active' : ''}">${escapeHtml(s)}</button>`)
+          .join('');
 
-      spicePillsGroup.querySelectorAll('.custom-choice-pill').forEach(pill => {
-        pill.addEventListener('click', () => {
-          spicePillsGroup.querySelectorAll('.custom-choice-pill').forEach(p => p.classList.remove('active'));
-          pill.classList.add('active');
+        spicePillsGroup.querySelectorAll('.custom-choice-pill').forEach(pill => {
+          pill.addEventListener('click', () => {
+            spicePillsGroup.querySelectorAll('.custom-choice-pill').forEach(p => p.classList.remove('active'));
+            pill.classList.add('active');
+          });
         });
-      });
+      } else {
+        spicePillsGroup.innerHTML = '';
+      }
     }
 
     // Sauce customization pills
-    if (saucePillsGroup && Array.isArray(dish.sauces)) {
-      saucePillsGroup.innerHTML = dish.sauces
-        .map((s, idx) => `<button class="custom-choice-pill ${idx === 0 ? 'active' : ''}">${escapeHtml(s)}</button>`)
-        .join('');
+    const showSauce = dish.showSauce !== undefined ? Boolean(dish.showSauce) : detailPresentation.showSauce;
+    const finalSauces = (Array.isArray(dish.sauces) && dish.sauces.length > 0) ? dish.sauces : detailPresentation.sauces;
+    if (saucePillsWrap) {
+      saucePillsWrap.style.display = (showSauce && finalSauces.length > 0) ? '' : 'none';
+    }
+    if (sauceGroupLabel) {
+      sauceGroupLabel.textContent = dish.sauceLabel || detailPresentation.sauceLabel || 'Complimentary Sauce / Dip';
+    }
+    if (saucePillsGroup) {
+      if (showSauce && finalSauces.length > 0) {
+        saucePillsGroup.innerHTML = finalSauces
+          .map((s, idx) => `<button type="button" class="custom-choice-pill ${idx === 0 ? 'active' : ''}">${escapeHtml(s)}</button>`)
+          .join('');
 
-      saucePillsGroup.querySelectorAll('.custom-choice-pill').forEach(pill => {
-        pill.addEventListener('click', () => {
-          saucePillsGroup.querySelectorAll('.custom-choice-pill').forEach(p => p.classList.remove('active'));
-          pill.classList.add('active');
+        saucePillsGroup.querySelectorAll('.custom-choice-pill').forEach(pill => {
+          pill.addEventListener('click', () => {
+            saucePillsGroup.querySelectorAll('.custom-choice-pill').forEach(p => p.classList.remove('active'));
+            pill.classList.add('active');
+          });
         });
-      });
+      } else {
+        saucePillsGroup.innerHTML = '';
+      }
     }
 
     // Schedule & Availability Banner in Food Detail Modal
@@ -3683,6 +3690,7 @@ function initStorefrontApp() {
     if (foodModalFavBtn) foodModalFavBtn.classList.toggle('active', isFav);
 
     if (foodDetailBackdrop) {
+      if (foodModalBody) foodModalBody.scrollTop = 0;
       foodDetailBackdrop.classList.add('open');
       document.body.classList.add('food-modal-open');
       document.body.style.overflow = 'hidden';
@@ -3789,8 +3797,14 @@ function initStorefrontApp() {
         }
         return;
       }
-      const selectedSpice = spicePillsGroup?.querySelector('.custom-choice-pill.active')?.textContent?.trim() || 'Medium';
-      const selectedSauce = saucePillsGroup?.querySelector('.custom-choice-pill.active')?.textContent?.trim() || 'Mint Chutney';
+      const isSpiceVisible = spicePillsWrap ? spicePillsWrap.style.display !== 'none' : false;
+      const isSauceVisible = saucePillsWrap ? saucePillsWrap.style.display !== 'none' : false;
+      const selectedSpice = isSpiceVisible
+        ? (spicePillsGroup?.querySelector('.custom-choice-pill.active')?.textContent?.trim() || '')
+        : '';
+      const selectedSauce = isSauceVisible
+        ? (saucePillsGroup?.querySelector('.custom-choice-pill.active')?.textContent?.trim() || '')
+        : '';
       const activeComboItems = normalizeComboItems(activeDetailItem.comboItems ?? activeDetailItem.combo_items);
       const added = addToCart({
         id: activeDetailItem.id,
@@ -3799,8 +3813,8 @@ function initStorefrontApp() {
         price: portionObj ? Number(portionObj.price) : activeDetailItem.price,
         image: activeDetailItem.image,
         ...(activeDetailItem.cornerId ? { cornerId: activeDetailItem.cornerId } : {}),
-        spice: selectedSpice,
-        sauce: selectedSauce,
+        ...(selectedSpice ? { spice: selectedSpice } : {}),
+        ...(selectedSauce ? { sauce: selectedSauce } : {}),
         ...(activeComboItems.length > 0 ? { comboItems: activeComboItems } : {})
       }, btnModalAddCart, activeDetailQty);
 

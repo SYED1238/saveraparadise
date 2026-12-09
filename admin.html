@@ -2348,13 +2348,24 @@
 
         <div class="form-row-2">
           <div class="form-group">
-            <label for="dish-calories-input">Calories</label>
-            <input type="text" id="dish-calories-input" placeholder="e.g. 580 kcal" value="560 kcal">
+            <label for="dish-calories-input">Calories (kcal)</label>
+            <div class="kcal-input-row">
+              <input type="text" id="dish-calories-input" placeholder="Auto-guessed by dish">
+              <button type="button" class="btn-kcal-chip btn-kcal-auto" id="btn-dish-kcal-auto" title="Auto-guess calories from dish name &amp; category">✨ Auto</button>
+            </div>
+            <div class="kcal-quick-bar" aria-label="Adjust or add calories">
+              <button type="button" class="btn-kcal-chip" data-kcal-delta="-50">−50</button>
+              <button type="button" class="btn-kcal-chip is-add" id="btn-dish-kcal-add-50" data-kcal-delta="50">+50 kcal</button>
+              <button type="button" class="btn-kcal-chip is-add" id="btn-dish-kcal-add-100" data-kcal-delta="100">+100 kcal</button>
+              <button type="button" class="btn-kcal-chip" data-kcal-preset="150">150</button>
+              <button type="button" class="btn-kcal-chip" data-kcal-preset="250">250</button>
+              <button type="button" class="btn-kcal-chip" data-kcal-preset="450">450</button>
+            </div>
           </div>
 
           <div class="form-group">
             <label for="dish-diet-input">Dietary Note</label>
-            <input type="text" id="dish-diet-input" placeholder="e.g. 100% Angus Beef, Fresh Crispy" value="Fresh Daily">
+            <input type="text" id="dish-diet-input" placeholder="e.g. Veg, Non-Veg, Fresh Daily" value="Fresh Daily">
           </div>
         </div>
 
@@ -2385,6 +2396,71 @@
           <div class="combo-legacy-convert-bar" id="combo-legacy-convert-bar" style="display: none;">
             <span>Found <code>+</code> items in old description.</span>
             <button type="button" class="btn-split-combo-desc" id="btn-split-combo-desc">Convert into boxes</button>
+          </div>
+        </div>
+
+        <!-- FOOD DETAIL OPTION BUTTONS & INGREDIENTS CONTROL -->
+        <div class="form-group dish-detail-options-box" id="dish-detail-options-box">
+          <div class="schedule-box-header">
+            <div class="schedule-box-title">
+              <i class="fa-solid fa-sliders" style="color: #FF5A26;"></i>
+              <span>Food Detail Buttons &amp; Ingredients</span>
+            </div>
+            <div class="detail-options-header-actions">
+              <span class="schedule-summary-badge" id="admin-dish-options-summary">Smart Auto</span>
+              <button type="button" class="btn-day-quick" id="btn-dish-options-reset" title="Reset all options to Smart Auto">Auto Reset</button>
+            </div>
+          </div>
+          <p class="detail-options-hint">Auto mode hides Spice &amp; Sauce buttons on juices, milkshakes, ice creams &amp; rotis. Override any dish below or customize button pills (comma-separated).</p>
+
+          <!-- 1. Spice / First Option Group -->
+          <div class="detail-opt-row">
+            <div class="detail-opt-head">
+              <span class="detail-opt-title">🌶️ Spice / Option 1 Buttons</span>
+              <div class="detail-mode-pills" role="group" aria-label="Spice level buttons mode">
+                <button type="button" class="detail-mode-pill active" data-detail-target="spice" data-detail-mode="auto">Auto</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="spice" data-detail-mode="show">Show</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="spice" data-detail-mode="hide">Hide</button>
+              </div>
+              <input type="hidden" id="dish-spice-mode" value="auto">
+            </div>
+            <div class="detail-opt-inputs" id="dish-spice-inputs-wrap">
+              <input type="text" id="dish-spice-label-input" placeholder="Section label (default: Spice Level)" maxlength="50">
+              <input type="text" id="dish-spice-options-input" placeholder="Options (comma-separated, e.g. Mild Classic, Medium, Hot Fire)">
+            </div>
+          </div>
+
+          <!-- 2. Sauce / Dip / Second Option Group -->
+          <div class="detail-opt-row">
+            <div class="detail-opt-head">
+              <span class="detail-opt-title">🥣 Sauce / Dip / Option 2 Buttons</span>
+              <div class="detail-mode-pills" role="group" aria-label="Sauce dip buttons mode">
+                <button type="button" class="detail-mode-pill active" data-detail-target="sauce" data-detail-mode="auto">Auto</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="sauce" data-detail-mode="show">Show</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="sauce" data-detail-mode="hide">Hide</button>
+              </div>
+              <input type="hidden" id="dish-sauce-mode" value="auto">
+            </div>
+            <div class="detail-opt-inputs" id="dish-sauce-inputs-wrap">
+              <input type="text" id="dish-sauce-label-input" placeholder="Section label (default: Complimentary Sauce / Dip)" maxlength="50">
+              <input type="text" id="dish-sauce-options-input" placeholder="Options (comma-separated, e.g. Mint Chutney, Garlic Mayo)">
+            </div>
+          </div>
+
+          <!-- 3. Ingredients Tags -->
+          <div class="detail-opt-row">
+            <div class="detail-opt-head">
+              <span class="detail-opt-title">🌿 Fresh Kitchen Ingredients Tags</span>
+              <div class="detail-mode-pills" role="group" aria-label="Ingredients tags mode">
+                <button type="button" class="detail-mode-pill active" data-detail-target="ingredients" data-detail-mode="auto">Auto</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="ingredients" data-detail-mode="show">Show</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="ingredients" data-detail-mode="hide">Hide</button>
+              </div>
+              <input type="hidden" id="dish-ingredients-mode" value="auto">
+            </div>
+            <div class="detail-opt-inputs is-single" id="dish-ingredients-inputs-wrap">
+              <input type="text" id="dish-ingredients-input" placeholder="Comma-separated tags (leave empty for smart auto ingredients)">
+            </div>
           </div>
         </div>
 
