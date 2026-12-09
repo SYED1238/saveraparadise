@@ -1227,6 +1227,281 @@ body.pwa-customer-installed .header-pwa-dock {
   display: none;
 }
 
+/* Closed Hero Atmospheric Scrim Enhancements */
+.hero-section.is-kitchen-closed .hero-bg-scrim {
+  background:
+    radial-gradient(ellipse 64% 58% at 24% 44%, rgba(245, 158, 11, 0.14) 0%, transparent 68%),
+    linear-gradient(
+      90deg,
+      rgba(13, 10, 8, 0.88) 0%,
+      rgba(13, 10, 8, 0.62) 40%,
+      rgba(13, 10, 8, 0.16) 62%,
+      rgba(13, 10, 8, 0) 80%
+    );
+}
+
+.hero-section.is-kitchen-closed.closed-mode-night .hero-bg-scrim {
+  background:
+    radial-gradient(ellipse 64% 58% at 24% 44%, rgba(129, 140, 248, 0.13) 0%, rgba(251, 191, 36, 0.06) 40%, transparent 70%),
+    linear-gradient(
+      90deg,
+      rgba(11, 10, 16, 0.90) 0%,
+      rgba(13, 10, 14, 0.64) 40%,
+      rgba(13, 10, 8, 0.16) 62%,
+      rgba(13, 10, 8, 0) 80%
+    );
+}
+
+/* Editorial Closed / Opening Soon Showcase inside Hero */
+.hero-closed-showcase {
+  display: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+}
+
+.hero-section.is-kitchen-closed .hero-closed-showcase {
+  display: flex;
+  animation: closedShowcaseReveal 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes closedShowcaseReveal {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.hero-closed-title {
+  font-family: 'Playfair Display', Georgia, serif;
+  font-size: clamp(2.45rem, 3.9vw, 3.35rem);
+  font-weight: 800;
+  color: #FFFFFF;
+  line-height: 1.06;
+  letter-spacing: -0.015em;
+  margin: 0;
+  text-shadow: 0 4px 22px rgba(0, 0, 0, 0.56);
+}
+
+.closed-title-line {
+  display: block;
+}
+
+.closed-title-accent {
+  background: linear-gradient(135deg, #FEF3C7 0%, #FBBF24 55%, #FB923C 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 3px 14px rgba(245, 158, 11, 0.22));
+}
+
+.hero-section.is-kitchen-closed.closed-mode-night .closed-title-accent {
+  background: linear-gradient(135deg, #F8FAFC 0%, #FDE68A 58%, #C4B5FD 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 3px 14px rgba(167, 139, 250, 0.22));
+}
+
+.hero-closed-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 15px;
+  border-radius: 16px;
+  background: rgba(20, 14, 10, 0.76);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(251, 191, 36, 0.24);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  max-width: min(100%, 440px);
+}
+
+.hero-section.is-kitchen-closed.closed-mode-night .hero-closed-card {
+  background: rgba(16, 14, 24, 0.78);
+  border-color: rgba(196, 181, 253, 0.26);
+}
+
+.hero-closed-icon-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24) 0%, rgba(251, 146, 60, 0.12) 100%);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  color: #FBBF24;
+  box-shadow: 0 4px 12px rgba(245, 158, 11, 0.14);
+}
+
+.hero-section.is-kitchen-closed.closed-mode-night .hero-closed-icon-badge {
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.22) 0%, rgba(251, 191, 36, 0.1) 100%);
+  border-color: rgba(196, 181, 253, 0.34);
+  color: #DDD6FE;
+  box-shadow: 0 4px 12px rgba(139, 92, 246, 0.16);
+}
+
+.hero-closed-icon-badge svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.hero-closed-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hero-closed-hours {
+  font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #FFFBF5;
+  line-height: 1.28;
+}
+
+.hero-closed-hint {
+  font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: rgba(245, 236, 226, 0.78);
+  line-height: 1.3;
+}
+
+/* Menu-level Closed / Rush Notice Strip */
+.menu-closed-strip {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #FFFBEB 0%, #FFF7ED 100%);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.08);
+}
+
+.menu-closed-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.menu-closed-strip-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  color: #D97706;
+}
+
+.menu-closed-strip-icon svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+.menu-closed-strip-text {
+  min-width: 0;
+}
+
+.menu-closed-strip-title {
+  font-family: var(--font-display, 'Outfit', sans-serif);
+  font-size: 0.90rem;
+  font-weight: 800;
+  color: #78350F;
+  line-height: 1.25;
+}
+
+.menu-closed-strip-sub {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: #92400E;
+  line-height: 1.32;
+  margin-top: 1px;
+}
+
+.menu-closed-strip-badge {
+  flex-shrink: 0;
+  font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #92400E;
+  background: rgba(251, 191, 36, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  padding: 5px 12px;
+  border-radius: 9999px;
+  white-space: nowrap;
+}
+
+.menu-closed-strip.is-closed-night {
+  background: linear-gradient(135deg, #F5F3FF 0%, #FFFBEB 100%);
+  border-color: rgba(139, 92, 246, 0.26);
+  box-shadow: 0 6px 18px rgba(109, 40, 217, 0.06);
+}
+
+.menu-closed-strip.is-closed-night .menu-closed-strip-icon {
+  background: rgba(139, 92, 246, 0.12);
+  border-color: rgba(139, 92, 246, 0.25);
+  color: #6D28D9;
+}
+
+.menu-closed-strip.is-closed-night .menu-closed-strip-title {
+  color: #312E81;
+}
+
+.menu-closed-strip.is-closed-night .menu-closed-strip-sub {
+  color: #4C1D95;
+}
+
+.menu-closed-strip.is-closed-night .menu-closed-strip-badge {
+  background: rgba(139, 92, 246, 0.12);
+  border-color: rgba(139, 92, 246, 0.26);
+  color: #5B21B6;
+}
+
+[data-theme="dark"] .menu-closed-strip {
+  background: linear-gradient(135deg, rgba(42, 26, 16, 0.92), rgba(28, 19, 13, 0.96));
+  border-color: rgba(251, 191, 36, 0.28);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="dark"] .menu-closed-strip-icon {
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.28);
+  color: #FBBF24;
+}
+
+[data-theme="dark"] .menu-closed-strip-title {
+  color: #FEF3C7;
+}
+
+[data-theme="dark"] .menu-closed-strip-sub {
+  color: rgba(245, 236, 226, 0.78);
+}
+
+[data-theme="dark"] .menu-closed-strip-badge {
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.3);
+  color: #FDE68A;
+}
+
 .gs-subtitle {
   margin: 2px 0 0;
   font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
@@ -1445,15 +1720,56 @@ body.pwa-customer-installed .header-pwa-dock {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(20, 14, 10, 0.74);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   padding: 7px 14px;
   border-radius: var(--radius-full);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  font-size: 0.82rem;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  font-size: 0.80rem;
   color: #F8FAFC;
+  max-width: 100%;
+}
+
+.restaurant-status-tag.is-closed-night {
+  background: rgba(16, 14, 24, 0.76);
+  border-color: rgba(196, 181, 253, 0.34);
+}
+
+.restaurant-status-tag .status-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.status-pill-lead {
+  color: #FDE68A;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.restaurant-status-tag.is-closed-night .status-pill-lead {
+  color: #DDD6FE;
+}
+
+.status-pill-sep {
+  color: rgba(255, 255, 255, 0.36);
+  font-weight: 700;
+}
+
+.status-pill-countdown {
+  color: #F3ECE5;
+  font-weight: 600;
+}
+
+.status-pill-countdown strong {
+  color: #FFFFFF;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
 }
 
 .status-indicator-dot {
@@ -1472,9 +1788,21 @@ body.pwa-customer-installed .header-pwa-dock {
 }
 
 .status-indicator-dot.closed {
-  background: #EF4444;
-  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.35);
+  background: #F59E0B;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.32);
+  animation: status-pulse-amber 2.2s infinite;
+}
+
+.restaurant-status-tag.is-closed-night .status-indicator-dot.closed {
+  background: #C4B5FD;
+  box-shadow: 0 0 0 3px rgba(196, 181, 253, 0.28);
   animation: none;
+}
+
+.restaurant-status-tag.is-manual-paused .status-indicator-dot.closed {
+  background: #FB923C;
+  box-shadow: 0 0 0 3px rgba(251, 146, 60, 0.32);
+  animation: status-pulse-amber 2s infinite;
 }
 
 .status-indicator-dot.paused {
@@ -7549,6 +7877,28 @@ body.corner-page-open .unlocked-deals-floating-bar {
     );
   }
 
+  .hero-section.is-kitchen-closed .hero-bg-scrim {
+    background:
+      radial-gradient(ellipse 84% 48% at 50% 24%, rgba(245, 158, 11, 0.13) 0%, transparent 72%),
+      linear-gradient(
+        180deg,
+        rgba(13, 10, 8, 0.74) 0%,
+        rgba(13, 10, 8, 0.38) 46%,
+        rgba(13, 10, 8, 0) 66%
+      );
+  }
+
+  .hero-section.is-kitchen-closed.closed-mode-night .hero-bg-scrim {
+    background:
+      radial-gradient(ellipse 84% 48% at 50% 24%, rgba(129, 140, 248, 0.14) 0%, rgba(251, 191, 36, 0.06) 44%, transparent 74%),
+      linear-gradient(
+        180deg,
+        rgba(10, 10, 16, 0.78) 0%,
+        rgba(13, 10, 14, 0.40) 46%,
+        rgba(13, 10, 8, 0) 66%
+      );
+  }
+
   .gs-hero-container {
     display: flex;
     flex-direction: column;
@@ -7565,23 +7915,84 @@ body.corner-page-open .unlocked-deals-floating-bar {
 
   .hero-section.is-kitchen-closed .restaurant-action-bar.gs-status-bar {
     display: flex;
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
 
   .restaurant-status-tag {
     width: fit-content;
-    max-width: calc(100vw - 40px);
-    padding: 4px 10px;
-    font-size: 0.65rem;
+    max-width: min(100%, calc(100vw - 32px));
+    padding: 6px 13px;
+    font-size: 0.74rem;
     font-weight: 600;
-    gap: 5px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    gap: 7px;
+    white-space: normal;
+    text-align: center;
+    justify-content: center;
+    flex-wrap: wrap;
     border-radius: 9999px;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(20, 14, 10, 0.78);
+    border: 1px solid rgba(251, 191, 36, 0.34);
     color: #F8FAFC;
+  }
+
+  .restaurant-status-tag .status-text {
+    justify-content: center;
+  }
+
+  .hero-closed-showcase {
+    align-items: center;
+    text-align: center;
+    gap: 9px;
+  }
+
+  .hero-closed-title {
+    font-size: clamp(1.98rem, 8.6vw, 2.52rem);
+    line-height: 1.07;
+  }
+
+  .hero-closed-card {
+    padding: 9px 13px;
+    gap: 10px;
+    border-radius: 15px;
+    max-width: min(100%, 360px);
+  }
+
+  .hero-closed-icon-badge {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+  }
+
+  .hero-closed-icon-badge svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .hero-closed-hours {
+    font-size: 0.79rem;
+  }
+
+  .hero-closed-hint {
+    font-size: 0.70rem;
+  }
+
+  .menu-closed-strip {
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    gap: 8px;
+  }
+
+  .menu-closed-strip-title {
+    font-size: 0.84rem;
+  }
+
+  .menu-closed-strip-sub {
+    font-size: 0.72rem;
+  }
+
+  .menu-closed-strip-badge {
+    font-size: 0.71rem;
+    padding: 4px 10px;
   }
 
   .gs-visual-spacer {
@@ -12219,21 +12630,21 @@ body.gender-prompt-open {
 }
 
 .btn-checkout.disabled-closed {
-  background: linear-gradient(135deg, #1E293B 0%, #0F172A 100%) !important;
-  color: #FBBF24 !important;
-  border: 1px solid rgba(251, 191, 36, 0.4) !important;
+  background: linear-gradient(135deg, #241811 0%, #150E0A 100%) !important;
+  color: #FDE68A !important;
+  border: 1px solid rgba(251, 191, 36, 0.38) !important;
   cursor: not-allowed !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32) !important;
   transform: none !important;
   font-weight: 700 !important;
-  letter-spacing: 0.02em !important;
+  letter-spacing: 0.015em !important;
 }
 
 .btn-checkout.disabled-closed:hover {
-  background: linear-gradient(135deg, #1E293B 0%, #0F172A 100%) !important;
-  color: #FBBF24 !important;
+  background: linear-gradient(135deg, #241811 0%, #150E0A 100%) !important;
+  color: #FDE68A !important;
   transform: none !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32) !important;
 }
 
 /* ==============================================================

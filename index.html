@@ -342,6 +342,32 @@
             <span class="title-line">Favorite Food</span>
           </h1>
 
+          <!-- Refined Closed / Opening Soon Editorial Showcase (Visible only when .hero-section.is-kitchen-closed is active) -->
+          <div class="hero-closed-showcase" id="hero-closed-showcase" aria-live="off">
+            <h2 class="hero-closed-title" id="hero-closed-title">
+              <span class="closed-title-line" id="hero-closed-title-line1">Kitchen Opens</span>
+              <span class="closed-title-line closed-title-accent" id="hero-closed-title-line2">at 12:30 PM</span>
+            </h2>
+            <div class="hero-closed-card" id="hero-closed-card">
+              <span class="hero-closed-icon-badge" id="hero-closed-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2v4"></path>
+                  <path d="m4.93 10.93 1.41 1.41"></path>
+                  <path d="M2 18h2"></path>
+                  <path d="M20 18h2"></path>
+                  <path d="m19.07 10.93-1.41 1.41"></path>
+                  <path d="M22 22H2"></path>
+                  <path d="m8 6 4-4 4 4"></path>
+                  <path d="M16 18a4 4 0 0 0-8 0"></path>
+                </svg>
+              </span>
+              <div class="hero-closed-copy">
+                <div class="hero-closed-hours" id="hero-closed-hours">Open from 12:30 PM to 11:30 PM</div>
+                <div class="hero-closed-hint" id="hero-closed-hint">Browse dishes &amp; save your basket for opening time</div>
+              </div>
+            </div>
+          </div>
+
           <p class="gs-subtitle" id="hero-quote-text" aria-live="off">My diet starts tomorrow. Tonight, we biryani.</p>
 
           <div class="gs-dots" id="hero-quote-dots" role="group" aria-label="Food quotes">
@@ -402,6 +428,18 @@
             </div>
             <span class="capsule-text">Majlis Dine-<br>In</span>
           </div>
+        </div>
+
+        <!-- Menu Closed / Pause Notice Strip (Shown when kitchen is closed or rush-paused) -->
+        <div class="menu-closed-strip" id="menu-closed-strip" style="display: none;" role="status" aria-live="polite">
+          <div class="menu-closed-strip-left">
+            <span class="menu-closed-strip-icon" id="menu-closed-strip-icon" aria-hidden="true"></span>
+            <div class="menu-closed-strip-text">
+              <div class="menu-closed-strip-title" id="menu-closed-strip-title">Kitchen Opening Soon</div>
+              <div class="menu-closed-strip-sub" id="menu-closed-strip-sub">Open from 12:30 PM to 11:30 PM • Save items to your basket</div>
+            </div>
+          </div>
+          <div class="menu-closed-strip-badge" id="menu-closed-strip-badge">Opens soon</div>
         </div>
 
         <!-- Search Bar (Full Width Matching Reference Design) -->

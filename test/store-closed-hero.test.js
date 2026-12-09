@@ -69,4 +69,21 @@ describe('STOREFRONT CLOSED HERO & WHATSAPP OFFERS CTA SUITE', () => {
     syncClosedClass(true);
     assert.equal(classes.has('is-kitchen-closed'), true);
   });
+
+  it('5. Closed hero renders editorial showcase, non-truncating pill, Browse Menu CTA, and menu-level notice strip', () => {
+    assert.match(indexHtml, /id="hero-closed-showcase"/);
+    assert.match(indexHtml, /id="hero-closed-title"/);
+    assert.match(indexHtml, /id="hero-closed-card"/);
+    assert.match(indexHtml, /id="menu-closed-strip"/);
+
+    assert.match(styleCss, /\.hero-section\.is-kitchen-closed\s+\.hero-closed-showcase\s*\{\s*display:\s*flex;/);
+    assert.match(styleCss, /@media\s*\(max-width:\s*768px\)[\s\S]*?\.restaurant-status-tag\s*\{[^}]*white-space:\s*normal;/);
+    assert.match(styleCss, /\.menu-closed-strip\s*\{[\s\S]*?\[data-theme="dark"\]\s+\.menu-closed-strip\s*\{/);
+
+    assert.ok(mainJs.includes("heroCtaTextEl.textContent = 'Browse Menu'"), 'Hero CTA must switch to Browse Menu while closed');
+    assert.ok(mainJs.includes("heroCtaTextEl.textContent = 'Order Now'"), 'Hero CTA must restore Order Now when open');
+    assert.ok(mainJs.includes("storeRushBanner.style.display = 'none'"), 'Unified closed showcase avoids duplicate top banner while closed');
+    assert.ok(mainJs.includes('heroClosedTitleLine1') && mainJs.includes('heroClosedHours'), 'Closed hero showcase elements must stay wired in main.js');
+    assert.ok(mainJs.includes('menuClosedStrip'), 'Menu closed notice strip must stay wired in main.js');
+  });
 });

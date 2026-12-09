@@ -57,6 +57,11 @@ html.perf-tier-lite #navbar .btn-app-download-compact {
   border: 1px solid rgba(255, 255, 255, 0.28) !important;
 }
 
+html.perf-tier-lite .restaurant-status-tag,
+html.perf-tier-lite .hero-closed-card {
+  background: rgba(20, 14, 10, 0.90) !important;
+}
+
 html.perf-tier-lite .swiggy-save-sticky-bar,
 html.perf-tier-lite .mobile-bottom-nav {
   background: #ffffff !important;
