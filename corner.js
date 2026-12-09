@@ -49,8 +49,127 @@ let pollTimer = null;
 let lastPollSignature = '';
 let isPortalBooted = false;
 let isTogglingOpen = false;
+let isCornerAlarmRinging = false;
+let cornerFallbackAlarmInterval = null;
+let pendingCornerAudioUnlock = false;
 const acknowledgedOrderIds = new Set();
 const knownOrderIds = new Set();
+const selectedPrepMinsByOrder = new Map();
+const openRejectBoxOrderIds = new Set();
+
+function normOrderKey(orderId) {
+  return String(orderId || '').trim().replace(/^#+/, '');
+}
+
+function isOrderAcked(orderId) {
+  const key = normOrderKey(orderId);
+  if (!key) return false;
+  if (acknowledgedOrderIds.has(key) || acknowledgedOrderIds.has(orderId) || acknowledgedOrderIds.has(`#${key}`)) {
+    return true;
+  }
+  try {
+    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isOrderAlarmAcknowledged === 'function') {
+      if (window.AndroidNative.isOrderAlarmAcknowledged(key) || window.AndroidNative.isOrderAlarmAcknowledged(`#${key}`)) {
+        acknowledgedOrderIds.add(key);
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function acknowledgeOrderAlarmLocallyAndNative(orderIds = [], { stopNative = true } = {}) {
+  const list = Array.isArray(orderIds) ? orderIds : [orderIds];
+  for (const id of list) {
+    const key = normOrderKey(id);
+    if (!key) continue;
+    acknowledgedOrderIds.add(key);
+    acknowledgedOrderIds.add(`#${key}`);
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.acknowledgeOrderAlarm === 'function') {
+        window.AndroidNative.acknowledgeOrderAlarm(key);
+      }
+    } catch {}
+  }
+  if (stopNative) {
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopAlarm === 'function') {
+        window.AndroidNative.stopAlarm();
+      }
+    } catch {}
+  }
+}
+
+function stopFallbackAlarmInterval() {
+  if (cornerFallbackAlarmInterval) {
+    clearInterval(cornerFallbackAlarmInterval);
+    cornerFallbackAlarmInterval = null;
+  }
+}
+
+function stopAllCornerAlarms({ stopNative = false } = {}) {
+  isCornerAlarmRinging = false;
+  pendingCornerAudioUnlock = false;
+  stopFallbackAlarmInterval();
+  stopKitchenAlarmAudio();
+  if (stopNative) {
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopAlarm === 'function') {
+        window.AndroidNative.stopAlarm();
+      }
+    } catch {}
+  }
+}
+
+function startFallbackLoopIfStillRinging() {
+  if (cornerFallbackAlarmInterval || !soundEnabled || !isCornerAlarmRinging) return;
+  try {
+    playNotificationSound('new_order');
+  } catch {}
+  cornerFallbackAlarmInterval = setInterval(() => {
+    if (!soundEnabled || !isCornerAlarmRinging) {
+      stopFallbackAlarmInterval();
+      return;
+    }
+    try {
+      playNotificationSound('new_order');
+    } catch {}
+  }, 3400);
+}
+
+function registerNativeAlarmCallbacks() {
+  if (typeof window === 'undefined') return;
+  window.__syncNativeAcknowledgedAlarms = (ackList) => {
+    try {
+      const list = Array.isArray(ackList) ? ackList : [];
+      list.forEach(id => {
+        const key = normOrderKey(id);
+        if (key) {
+          acknowledgedOrderIds.add(key);
+          acknowledgedOrderIds.add(`#${key}`);
+        }
+      });
+      if (isPortalBooted) renderCornerOrders();
+    } catch {}
+  };
+  window.__stopKitchenAlarmFromNative = (ackList) => {
+    try {
+      const list = Array.isArray(ackList) ? ackList : [];
+      list.forEach(id => {
+        const key = normOrderKey(id);
+        if (key) {
+          acknowledgedOrderIds.add(key);
+          acknowledgedOrderIds.add(`#${key}`);
+        }
+      });
+      stopAllCornerAlarms({ stopNative: false });
+      const banner = document.getElementById('corner-alarm-banner');
+      if (banner) banner.style.display = 'none';
+      if (isPortalBooted) renderCornerOrders();
+    } catch {}
+  };
+}
+registerNativeAlarmCallbacks();
 
 function showToast(message, durationMs = 3200) {
   const container = document.getElementById('corner-toast-container');
@@ -128,6 +247,12 @@ function persistCornerIdentity(cornerId, cornerObj = null) {
 
 async function syncAndroidToken() {
   try {
+    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setRestaurantBaseUrl === 'function') {
+      const origin = window.location?.origin;
+      if (origin && origin.startsWith('https://')) {
+        window.AndroidNative.setRestaurantBaseUrl(origin);
+      }
+    }
     const token = (await ensureAdminToken('corner')) || readStoredCornerToken();
     if (token && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
       window.AndroidNative.setStaffAuthToken(token);
@@ -287,32 +412,68 @@ function getCornerOrderFinancials(order) {
 function isOrderTerminalForCorner(order) {
   if (!order) return true;
   if (['delivered', 'cancelled', 'picked_up', 'rejected', 'undelivered'].includes(order.status)) return true;
+  const cStatus = getOrderCornerStatus(order);
+  if (cStatus === 'rejected') return true;
   return false;
 }
 
-function checkCornerAlarm(orders) {
-  const pendingOrders = orders.filter(o => {
-    if (isOrderTerminalForCorner(o)) return false;
-    const cStatus = getOrderCornerStatus(o);
-    return cStatus === 'pending' && !acknowledgedOrderIds.has(o.id);
+function triggerCornerAlarmPlayback() {
+  if (!soundEnabled || !isCornerAlarmRinging) return;
+  startKitchenAlarmAudio({
+    onFallback: () => startFallbackLoopIfStillRinging()
+  }).then((res) => {
+    if (res && res.needsGestureUnlock) {
+      pendingCornerAudioUnlock = true;
+    } else if (res && res.started) {
+      pendingCornerAudioUnlock = false;
+    }
+  }).catch(() => {
+    pendingCornerAudioUnlock = true;
+    startFallbackLoopIfStillRinging();
   });
+}
+
+function checkCornerAlarm(orders) {
+  const activeOrders = [];
+  const clearedOrders = [];
+  for (const o of (orders || [])) {
+    if (!o) continue;
+    const cStatus = getOrderCornerStatus(o);
+    if (isOrderTerminalForCorner(o) || cStatus !== 'pending') {
+      clearedOrders.push(o);
+      continue;
+    }
+    if (!isOrderAcked(o.id)) {
+      activeOrders.push(o);
+    }
+  }
+
+  // Acknowledge any orders that transitioned out of pending (e.g. accepted elsewhere or cancelled by Kitchen)
+  const newlyClearedIds = clearedOrders
+    .map(o => o.id)
+    .filter(id => knownOrderIds.has(normOrderKey(id)) && !isOrderAcked(id));
+  if (newlyClearedIds.length > 0) {
+    acknowledgeOrderAlarmLocallyAndNative(newlyClearedIds, { stopNative: activeOrders.length === 0 });
+  }
 
   const banner = document.getElementById('corner-alarm-banner');
   const summaryEl = document.getElementById('corner-alarm-summary');
 
-  if (pendingOrders.length > 0) {
+  if (activeOrders.length > 0) {
     if (banner) banner.style.display = 'flex';
     if (summaryEl) {
-      summaryEl.textContent = `${pendingOrders.length} new order${pendingOrders.length > 1 ? 's' : ''} waiting for your acceptance!`;
+      summaryEl.textContent = `${activeOrders.length} new order${activeOrders.length > 1 ? 's' : ''} waiting for your acceptance!`;
     }
-    if (soundEnabled) {
-      startKitchenAlarmAudio({
-        onFallback: () => playNotificationSound('new_order', true)
-      }).catch(() => playNotificationSound('new_order', true));
+    if (soundEnabled && !isCornerAlarmRinging) {
+      isCornerAlarmRinging = true;
+      triggerCornerAlarmPlayback();
+    } else if (!soundEnabled && isCornerAlarmRinging) {
+      stopAllCornerAlarms({ stopNative: false });
     }
-    pendingOrders.forEach(o => {
-      if (!knownOrderIds.has(o.id)) {
-        knownOrderIds.add(o.id);
+    activeOrders.forEach(o => {
+      const key = normOrderKey(o.id);
+      if (key && !knownOrderIds.has(key)) {
+        knownOrderIds.add(key);
         sendSystemNotification({
           title: 'New FoodBliz Corner Order',
           body: `Order ${o.id} received. Tap to accept & prepare.`,
@@ -323,7 +484,7 @@ function checkCornerAlarm(orders) {
     });
   } else {
     if (banner) banner.style.display = 'none';
-    stopKitchenAlarmAudio();
+    stopAllCornerAlarms({ stopNative: true });
   }
 }
 
@@ -407,22 +568,93 @@ function renderCornerOrders() {
       : '';
 
     const isBringToSavera = isOrderBringToSavera(order);
+    const orderKey = normOrderKey(order.id);
+    const mySlot = getOrderCornerEntry(order, currentCornerId);
+    const myPrepMins = selectedPrepMinsByOrder.get(orderKey) ?? (mySlot?.prepMins ?? '');
+    const isRejectOpen = openRejectBoxOrderIds.has(orderKey);
     let actionHtml = '';
     if (!isOrderTerminalForCorner(order)) {
+      const rejectBoxHtml = isRejectOpen ? `
+        <div class="corner-reject-box" data-reject-box="${escapeHtml(order.id)}">
+          <div style="font-size:0.78rem; font-weight:800; color:#991B1B;">Reject / Out of Stock — Reason for Savera Kitchen</div>
+          <select class="corner-reject-select" data-reject-reason-for="${escapeHtml(order.id)}">
+            <option value="Item(s) Sold Out Today">Item(s) Sold Out Today</option>
+            <option value="Raw Ingredient Unavailable">Raw Ingredient Unavailable</option>
+            <option value="Shop Closing / Equipment Issue">Shop Closing / Equipment Issue</option>
+          </select>
+          <div class="corner-secondary-actions">
+            <button type="button" class="corner-secondary-btn is-reject corner-confirm-reject-btn" data-order-id="${escapeHtml(order.id)}">
+              <i class="fa-solid fa-ban"></i> Confirm Reject
+            </button>
+            <button type="button" class="corner-secondary-btn corner-cancel-reject-btn" data-order-id="${escapeHtml(order.id)}">
+              Keep Order
+            </button>
+          </div>
+        </div>` : '';
+
       if (cStatus === 'pending') {
         actionHtml = `
-          <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
-            <i class="fa-solid fa-fire-burner"></i> Accept &amp; Start Preparing
-          </button>`;
-      } else if (cStatus === 'accepted' || cStatus === 'cooking') {
+          <div class="corner-actions-stack">
+            <div class="corner-prep-row">
+              <span><i class="fa-regular fa-clock"></i> Prep Time</span>
+              <select class="corner-prep-select" data-prep-order-id="${escapeHtml(order.id)}">
+                <option value="" ${myPrepMins === '' ? 'selected' : ''}>Standard (${escapeHtml(currentCorner?.prepMaxMins || 15)}m)</option>
+                <option value="10" ${String(myPrepMins) === '10' ? 'selected' : ''}>10 mins</option>
+                <option value="15" ${String(myPrepMins) === '15' ? 'selected' : ''}>15 mins</option>
+                <option value="20" ${String(myPrepMins) === '20' ? 'selected' : ''}>20 mins</option>
+                <option value="30" ${String(myPrepMins) === '30' ? 'selected' : ''}>30 mins</option>
+              </select>
+            </div>
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
+              <i class="fa-solid fa-fire-burner"></i> Accept &amp; Start Preparing
+            </button>
+            <div class="corner-secondary-actions">
+              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="accepted">
+                <i class="fa-solid fa-check"></i> Accept Only
+              </button>
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+                <i class="fa-solid fa-circle-xmark"></i> Reject / OOS
+              </button>
+            </div>
+            ${rejectBoxHtml}
+          </div>`;
+      } else if (cStatus === 'accepted') {
+        const targetStatus = isBringToSavera ? 'handed_over' : 'ready';
+        const doneLabel = isBringToSavera
+          ? '<i class="fa-solid fa-people-carry-box"></i> Hand Over to Savera Main'
+          : '<i class="fa-solid fa-motorcycle"></i> Ready for Rider Dispatch';
+        actionHtml = `
+          <div class="corner-actions-stack">
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
+              <i class="fa-solid fa-fire-burner"></i> Start Preparing${myPrepMins ? ` (${escapeHtml(String(myPrepMins))}m)` : ''}
+            </button>
+            <div class="corner-secondary-actions">
+              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
+                ${doneLabel}
+              </button>
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+                <i class="fa-solid fa-circle-xmark"></i> Reject / OOS
+              </button>
+            </div>
+            ${rejectBoxHtml}
+          </div>`;
+      } else if (cStatus === 'cooking') {
         const targetStatus = isBringToSavera ? 'handed_over' : 'ready';
         const btnLabel = isBringToSavera
           ? '<i class="fa-solid fa-people-carry-box"></i> Hand Over to Savera Main'
           : '<i class="fa-solid fa-motorcycle"></i> Ready for Rider Dispatch';
         actionHtml = `
-          <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
-            ${btnLabel}
-          </button>`;
+          <div class="corner-actions-stack">
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
+              ${btnLabel}
+            </button>
+            ${!isRejectOpen ? `
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+                <i class="fa-solid fa-circle-xmark"></i> Report Out of Stock
+              </button>
+            ` : ''}
+            ${rejectBoxHtml}
+          </div>`;
       } else {
         actionHtml = `
           <div class="corner-done-pill">
@@ -430,9 +662,12 @@ function renderCornerOrders() {
           </div>`;
       }
     } else {
+      const rejectReason = mySlot?.rejectionReason || order.cancellationReason || order.cancellation_reason || '';
+      const isRejected = cStatus === 'rejected';
       actionHtml = `
-        <div class="corner-terminal-pill">
-          Order ${escapeHtml(String(order.status || 'completed').replace(/_/g, ' '))}
+        <div class="corner-terminal-pill ${isRejected ? 'is-rejected' : ''}">
+          ${isRejected ? 'Rejected (Out of Stock)' : `Order ${escapeHtml(String(order.status || 'completed').replace(/_/g, ' '))}`}
+          ${rejectReason ? `<div style="font-size:0.72rem; font-weight:600; margin-top:3px; opacity:0.85;">${escapeHtml(String(rejectReason))}</div>` : ''}
         </div>`;
     }
 
@@ -495,18 +730,82 @@ function renderCornerOrders() {
       </article>`;
   }).join('');
 
+  grid.querySelectorAll('.corner-prep-select[data-prep-order-id]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const key = normOrderKey(sel.getAttribute('data-prep-order-id'));
+      if (key) {
+        if (sel.value) selectedPrepMinsByOrder.set(key, Number(sel.value));
+        else selectedPrepMinsByOrder.delete(key);
+      }
+    });
+  });
+
+  grid.querySelectorAll('.corner-open-reject-btn[data-order-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = normOrderKey(btn.getAttribute('data-order-id'));
+      if (key) {
+        openRejectBoxOrderIds.add(key);
+        renderCornerOrders();
+      }
+    });
+  });
+
+  grid.querySelectorAll('.corner-cancel-reject-btn[data-order-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = normOrderKey(btn.getAttribute('data-order-id'));
+      if (key) {
+        openRejectBoxOrderIds.delete(key);
+        renderCornerOrders();
+      }
+    });
+  });
+
+  grid.querySelectorAll('.corner-confirm-reject-btn[data-order-id]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const orderId = btn.getAttribute('data-order-id');
+      const key = normOrderKey(orderId);
+      if (!orderId) return;
+      btn.disabled = true;
+      const reasonSel = grid.querySelector(`.corner-reject-select[data-reject-reason-for="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
+      const reason = reasonSel ? reasonSel.value : 'Item(s) out of stock at corner';
+      acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: true });
+      stopAllCornerAlarms({ stopNative: true });
+      openRejectBoxOrderIds.delete(key);
+      try {
+        await dataService.cornerOrderAction({
+          cornerId: currentCornerId,
+          orderId,
+          cornerStatus: 'rejected',
+          reason
+        });
+        showToast(`Order ${orderId} rejected & Savera Kitchen alerted`);
+        await refreshPortalState(true);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err?.message || 'Could not reject order');
+      }
+    });
+  });
+
   grid.querySelectorAll('.corner-action-btn[data-order-id]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-order-id');
       const nextStatus = btn.getAttribute('data-next-status');
       if (!orderId || !nextStatus) return;
       btn.disabled = true;
-      acknowledgedOrderIds.add(orderId);
+      const key = normOrderKey(orderId);
+      const prepSel = grid.querySelector(`.corner-prep-select[data-prep-order-id="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
+      const prepVal = prepSel?.value ? Number(prepSel.value) : (selectedPrepMinsByOrder.get(key) || null);
+      if (prepVal) selectedPrepMinsByOrder.set(key, prepVal);
+      openRejectBoxOrderIds.delete(key);
+      acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: true });
+      stopAllCornerAlarms({ stopNative: true });
       try {
         await dataService.cornerOrderAction({
           cornerId: currentCornerId,
           orderId,
-          cornerStatus: nextStatus
+          cornerStatus: nextStatus,
+          ...(prepVal ? { prepMins: prepVal } : {})
         });
         showToast(`Order ${orderId} updated to ${nextStatus.replace(/_/g, ' ')}`);
         await refreshPortalState(true);
@@ -1139,12 +1438,32 @@ async function runLightweightCornerPoll() {
   if (!cid) return;
 
   try {
-    const token = await ensureAdminToken('corner');
+    let token = await ensureAdminToken('corner');
     if (!token) return;
-    const res = await fetch(`/api/order-action?action=corner_poll&corner_id=${encodeURIComponent(cid)}`, {
+    let res = await fetch(`/api/order-action?action=corner_poll&corner_id=${encodeURIComponent(cid)}`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: 'no-store'
     });
+    if (res.status === 401) {
+      token = await ensureAdminToken('corner', true);
+      if (token) {
+        res = await fetch(`/api/order-action?action=corner_poll&corner_id=${encodeURIComponent(cid)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store'
+        });
+      }
+    }
+    if (res.status === 401) {
+      stopAllCornerAlarms({ stopNative: true });
+      clearStaffSession('corner');
+      const overlay = document.getElementById('corner-lock-overlay');
+      if (overlay) {
+        overlay.classList.remove('unlocked');
+        overlay.style.display = 'flex';
+      }
+      isPortalBooted = false;
+      return;
+    }
     if (res.status === 403) {
       let errData = {};
       try { errData = await res.json(); } catch {}
@@ -1264,12 +1583,11 @@ function wirePortalControls() {
 
   document.getElementById('btn-corner-stop-alarm')?.addEventListener('click', () => {
     const orders = getScopedOrders();
-    orders.forEach(o => {
-      if (getOrderCornerStatus(o) === 'pending') {
-        acknowledgedOrderIds.add(o.id);
-      }
-    });
-    stopKitchenAlarmAudio();
+    const pendingIds = orders
+      .filter(o => !isOrderTerminalForCorner(o) && getOrderCornerStatus(o) === 'pending')
+      .map(o => o.id);
+    acknowledgeOrderAlarmLocallyAndNative(pendingIds, { stopNative: true });
+    stopAllCornerAlarms({ stopNative: true });
     const banner = document.getElementById('corner-alarm-banner');
     if (banner) banner.style.display = 'none';
     showToast('Alarm silenced. Please accept or start preparing orders.');
@@ -1318,7 +1636,11 @@ function wirePortalControls() {
         ? '<i class="fa-solid fa-volume-high"></i>'
         : '<i class="fa-solid fa-volume-xmark" style="color: #DC2626;"></i>';
     }
-    if (!soundEnabled) stopKitchenAlarmAudio();
+    if (!soundEnabled) {
+      stopAllCornerAlarms({ stopNative: true });
+    } else {
+      checkCornerAlarm(getScopedOrders());
+    }
     showToast(soundEnabled ? 'Order siren sound ON' : 'Order siren sound MUTED');
   });
 
@@ -1332,7 +1654,7 @@ function wirePortalControls() {
 
   document.getElementById('btn-corner-logout')?.addEventListener('click', () => {
     if (pollTimer) clearInterval(pollTimer);
-    stopKitchenAlarmAudio();
+    stopAllCornerAlarms({ stopNative: true });
     releaseWakeLock();
     clearStaffSession('corner');
     try {
@@ -1356,10 +1678,25 @@ function wirePortalControls() {
   });
 
   if (typeof document !== 'undefined') {
+    const handleGestureAudioRecovery = () => {
+      if (!isStaffSessionActive('corner') || !isPortalBooted) return;
+      unlockAudioContext();
+      if (pendingCornerAudioUnlock && soundEnabled && isCornerAlarmRinging) {
+        pendingCornerAudioUnlock = false;
+        triggerCornerAlarmPlayback();
+      }
+    };
+    document.addEventListener('pointerdown', handleGestureAudioRecovery, { passive: true });
+    document.addEventListener('touchstart', handleGestureAudioRecovery, { passive: true });
+    document.addEventListener('keydown', handleGestureAudioRecovery, { passive: true });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && isStaffSessionActive('corner')) {
         requestWakeLock();
+        unlockAudioContext();
         runLightweightCornerPoll();
+        if (pendingCornerAudioUnlock && soundEnabled && isCornerAlarmRinging) {
+          triggerCornerAlarmPlayback();
+        }
       }
     });
   }
@@ -1368,6 +1705,7 @@ function wirePortalControls() {
 async function bootCornerPortal() {
   if (isPortalBooted) return;
   isPortalBooted = true;
+  unlockAudioContext();
   syncAndroidToken();
   requestWakeLock();
   await dataService.init();

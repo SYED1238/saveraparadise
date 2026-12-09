@@ -13409,11 +13409,13 @@ class QuickBiteDataService {
     });
   }
 
-  async cornerOrderAction({ cornerId = null, orderId, cornerStatus } = {}) {
+  async cornerOrderAction({ cornerId = null, orderId, cornerStatus, prepMins = null, reason = '' } = {}) {
     return await this._orderAction('corner_order_action', {
       ...(cornerId ? { cornerId } : {}),
       orderId,
-      cornerStatus
+      cornerStatus,
+      ...(prepMins !== undefined && prepMins !== null && prepMins !== '' ? { prepMins: Number(prepMins) } : {}),
+      ...(reason ? { reason: String(reason).trim() } : {})
     });
   }
 

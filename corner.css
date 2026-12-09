@@ -684,6 +684,96 @@ body.corner-body select:focus-visible {
   text-transform: capitalize;
 }
 
+.corner-terminal-pill.is-rejected {
+  background: #FEF2F2;
+  border-color: #FECACA;
+  color: #991B1B;
+}
+
+.corner-prep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #FAF7F1;
+  border: 1px solid #E5DCCB;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--fb-ink-muted);
+}
+
+.corner-prep-select {
+  border: 1px solid #DFD5C5;
+  background: #FFFFFF;
+  color: var(--fb-charcoal);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.corner-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.corner-secondary-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.corner-secondary-btn {
+  flex: 1;
+  min-height: 38px;
+  border-radius: 10px;
+  border: 1.5px solid #E5DCCB;
+  background: #FFFFFF;
+  color: var(--fb-charcoal);
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.78rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.corner-secondary-btn.is-reject {
+  border-color: #FECACA;
+  background: #FEF2F2;
+  color: #B91C1C;
+}
+
+.corner-reject-box {
+  background: #FEF2F2;
+  border: 1.5px solid #FCA5A5;
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.corner-reject-select {
+  width: 100%;
+  border: 1px solid #FCA5A5;
+  background: #FFFFFF;
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #7F1D1D;
+}
+
 /* ==========================================================================
    Menu & Stock Control View
    ========================================================================== */

@@ -1633,6 +1633,23 @@ const initAdminApp = () => {
     return String(cs?.main?.status || '').toLowerCase() === 'ready';
   }
 
+  function getOrderRejectedCornerSlots(order) {
+    if (!order) return [];
+    const cs = order.cornerStatuses || order.corner_statuses || order.addressDetails?.cornerStatuses;
+    if (!cs || typeof cs !== 'object') return [];
+    const out = [];
+    for (const [key, slot] of Object.entries(cs)) {
+      if (String(slot?.status || '').toLowerCase() === 'rejected') {
+        out.push({
+          key,
+          cornerName: slot?.cornerName || key,
+          reason: slot?.rejectionReason || 'Out of stock'
+        });
+      }
+    }
+    return out;
+  }
+
   function reconcileServerAdvanceUI(orderId, targetNext, resOrder, { isModal = false } = {}) {
     const effStatus = resOrder?.status || targetNext;
     const effLabel = resOrder?.status_label || resOrder?.statusLabel || '';
@@ -4978,21 +4995,30 @@ const initAdminApp = () => {
 
       const orderCornerStatuses = order.cornerStatuses || order.corner_statuses || order.addressDetails?.cornerStatuses || null;
       const orderScopeVal = String(order.orderScope || order.order_scope || order.addressDetails?.orderScope || 'main_only');
+      const rejectedCornerSlots = getOrderRejectedCornerSlots(order);
+      if (rejectedCornerSlots.length > 0 && !['cancelled', 'delivered', 'undelivered'].includes(order.status)) {
+        statusLabel = `Rejected by ${rejectedCornerSlots.map(s => s.cornerName).join(', ')}`;
+      }
       let pubgLobbyHtml = '';
       if (orderScopeVal === 'mixed' && orderCornerStatuses && typeof orderCornerStatuses === 'object') {
         const lobbyChips = Object.entries(orderCornerStatuses).map(([key, slot]) => {
           const st = String(slot?.status || 'pending').toLowerCase();
           const label = key === 'main' ? '🏠 Savera Main' : `🏪 ${escapeHtml(slot?.cornerName || key)}`;
           const isReady = st === 'ready' || st === 'handed_over';
-          const stateText = isReady
-            ? (key === 'main' ? '✅ Ready' : '✅ Handed Over')
-            : (st === 'cooking' ? '🔥 Cooking' : (st === 'accepted' ? '👍 Accepted' : '⏳ Waiting'));
-          return `<span class="pubg-lobby-chip ${isReady ? 'is-ready' : ''}">${label}: ${stateText}</span>`;
+          const isRejected = st === 'rejected';
+          const prepSuffix = (!isReady && !isRejected && slot?.prepMins) ? ` • ⏱️ ${Number(slot.prepMins)}m` : '';
+          const stateText = isRejected
+            ? `❌ Rejected${slot?.rejectionReason ? ` (${escapeHtml(slot.rejectionReason)})` : ''}`
+            : (isReady
+              ? (key === 'main' ? '✅ Ready' : '✅ Handed Over')
+              : (st === 'cooking' ? `🔥 Cooking${prepSuffix}` : (st === 'accepted' ? `👍 Accepted${prepSuffix}` : '⏳ Waiting')));
+          const chipStyle = isRejected ? ' style="background:#FEE2E2; color:#991B1B; border-color:#FCA5A5;"' : '';
+          return `<span class="pubg-lobby-chip ${isReady ? 'is-ready' : ''}"${chipStyle}>${label}: ${stateText}</span>`;
         }).join('');
         if (lobbyChips) {
           pubgLobbyHtml = `
             <div class="pubg-lobby-banner">
-              <div class="pubg-lobby-title">🎮 PUBG Dispatch Lobby (Rider notifies when ALL ready)</div>
+              <div class="pubg-lobby-title">${rejectedCornerSlots.length > 0 ? '⚠️ Corner Rejection Alert (Cancel &amp; Refund Required)' : '🎮 PUBG Dispatch Lobby (Rider notifies when ALL ready)'}</div>
               <div class="pubg-lobby-chips">${lobbyChips}</div>
             </div>
           `;
@@ -5023,6 +5049,8 @@ const initAdminApp = () => {
       } else if (order.status === 'undelivered') {
         const reasonText = order.undeliveredReason || order.cancellationReason || 'Customer unreachable at doorstep';
         nextActionBtn = `<span class="btn-advance-status" style="background:#FFF7ED; color:#C2410C; border:1.5px solid #FDBA74; cursor:default;" title="${escapeHtml(reasonText)}"><i class="fa-solid fa-box-archive"></i> Returned to Kitchen</span>`;
+      } else if (rejectedCornerSlots.length > 0 && ['pending', 'accepted', 'cooking'].includes(order.status)) {
+        nextActionBtn = `<button type="button" class="btn-advance-status btn-cancel-rejected-corner" data-cancel-id="${safeOrderId}" style="background:#DC2626; color:#FFFFFF;">❌ Cancel &amp; Refund</button>`;
       } else if (order.status === 'pending') {
         nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="accepted">✅ Accept Order</button>`;
       } else if (order.status === 'accepted') {
@@ -5613,7 +5641,16 @@ const initAdminApp = () => {
     });
 
     // 2. Quick Advance Next Status Button
+    ordersContainer.querySelectorAll('.btn-cancel-rejected-corner').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cancelId = btn.getAttribute('data-cancel-id');
+        if (cancelId) openCancelOrderModal(cancelId);
+      });
+    });
+
     ordersContainer.querySelectorAll('.btn-advance-status').forEach(btn => {
+      if (btn.classList.contains('btn-cancel-rejected-corner')) return;
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const id = btn.getAttribute('data-id');
@@ -5932,6 +5969,7 @@ const initAdminApp = () => {
       statusLabel = isRefundCompleted ? 'Cancelled • Refund Completed' : (isOnline ? 'Cancelled • Refund Initiated' : 'Cancelled');
     }
     else if (status === 'undelivered') statusLabel = 'Undelivered (Returned)';
+    else if (getOrderRejectedCornerSlots(order).length > 0 && ['pending', 'accepted', 'cooking'].includes(status)) statusLabel = 'Rejected by Corner — Cancel or Review';
     else if (status === 'cooking') statusLabel = isMixedOrderMainReady(order) ? (String(order.statusLabel || '').includes('Waiting for') ? order.statusLabel : 'Savera Ready • Waiting for Corner') : 'Preparing';
     else if (status === 'ready_for_pickup') statusLabel = 'Ready to Dispatch';
     else if (status === 'on_the_way') statusLabel = 'Dispatched';
@@ -8431,8 +8469,20 @@ const initAdminApp = () => {
       return;
     }
 
-    // 2. Status Transition Guard: If previous status matches current status, handle payment updates cleanly
+    // 2. Status Transition Guard: If previous status matches current status, handle corner rejections & payment updates cleanly
     if (payload.prevStatus && payload.prevStatus === status) {
+      const rejectedSlots = order ? getOrderRejectedCornerSlots(order) : [];
+      if (rejectedSlots.length > 0) {
+        for (const rSlot of rejectedSlots) {
+          const alertKey = `corner_rejected:${rSlot.key}`;
+          if (!hasAdminBeenAlerted(orderId, alertKey)) {
+            markAdminAlerted(orderId, alertKey);
+            playNotificationSound('new_order');
+            const dispIdRej = formatDisplayOrderId(orderId);
+            showToast(`⚠️ Corner Rejected (${rSlot.cornerName}): Order ${dispIdRej} (${rSlot.reason}) — Cancel & Refund!`, 'error');
+          }
+        }
+      }
       if (payload.paymentUpdated && isPaidFlag && !hasAdminBeenAlerted(orderId, 'paid_online')) {
         markAdminAlerted(orderId, 'paid_online');
         const dispIdPaid = formatDisplayOrderId(orderId);

@@ -20,7 +20,7 @@ import {
   purgeKitchenStoreSettingsEdgeCache,
   purgeRiderDutyEdgeCache
 } from './order-action.js';
-import { invalidateCheckoutSettingsCache } from './checkout.js';
+import { invalidateCheckoutSettingsCache, invalidateCheckoutMenuCaches } from './checkout.js';
 import {
   toStorefrontCorner,
   toCornerPartnerProfile,
@@ -54,6 +54,7 @@ export function invalidatePublicCornersCache() {
   publicCornersCache = null;
   publicCornersMainImageCache = '/savera-logo.png';
   publicCornersCachedAt = 0;
+  invalidateCheckoutMenuCaches();
 }
 
 function getPublicCornersCacheRequest(request) {
@@ -181,6 +182,7 @@ let publicMenuCachedAt = 0;
 export function invalidatePublicMenuCache() {
   publicMenuCache = null;
   publicMenuCachedAt = 0;
+  invalidateCheckoutMenuCaches();
 }
 
 function getPublicMenuCacheRequest(request) {

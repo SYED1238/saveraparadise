@@ -1467,11 +1467,45 @@ export function buildCornerPortalDishes(dishes = [], pricingRows = [], cornerId 
 }
 
 /**
+ * Monotonically merges two cornerStatuses maps so concurrent Kitchen/Corner A/Corner B
+ * mutations never revert another participant's higher-ranked status or metadata.
+ */
+export function mergeMonotonicCornerStatuses(latestStatuses, incomingStatuses) {
+  const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3, rejected: 4 };
+  const merged = (latestStatuses && typeof latestStatuses === 'object')
+    ? JSON.parse(JSON.stringify(latestStatuses))
+    : {};
+  if (!incomingStatuses || typeof incomingStatuses !== 'object') return merged;
+  for (const [key, incSlot] of Object.entries(incomingStatuses)) {
+    if (!incSlot || typeof incSlot !== 'object') continue;
+    const prevSlot = merged[key];
+    if (!prevSlot || typeof prevSlot !== 'object') {
+      merged[key] = JSON.parse(JSON.stringify(incSlot));
+      continue;
+    }
+    const prevRank = RANK[String(prevSlot.status || 'pending').toLowerCase()] ?? 0;
+    const incRank = RANK[String(incSlot.status || 'pending').toLowerCase()] ?? 0;
+    const prevTs = Number(prevSlot.updatedAt) || 0;
+    const incTs = Number(incSlot.updatedAt) || 0;
+    if (incRank > prevRank || (incRank === prevRank && incTs >= prevTs)) {
+      merged[key] = { ...prevSlot, ...incSlot };
+    } else {
+      merged[key] = {
+        ...incSlot,
+        ...prevSlot,
+        ...(prevSlot.prepMins === undefined && incSlot.prepMins !== undefined ? { prepMins: incSlot.prepMins } : {})
+      };
+    }
+  }
+  return merged;
+}
+
+/**
  * Evaluates PUBG Lobby state transition when an actor ('main' or cornerId) advances status.
  */
-export function applyCornerLobbyTransition(order, actorId, targetStatus, now = Date.now()) {
+export function applyCornerLobbyTransition(order, actorId, targetStatus, now = Date.now(), meta = {}) {
   const cleanActor = String(actorId || '').trim().toLowerCase();
-  const currentScope = String(order?.order_scope ?? order?.orderScope ?? 'main_only');
+  const currentScope = String(order?.order_scope ?? order?.orderScope ?? order?.address_details?.orderScope ?? 'main_only');
   const rawStatuses = (order?.corner_statuses && typeof order.corner_statuses === 'object')
     ? JSON.parse(JSON.stringify(order.corner_statuses))
     : ((order?.cornerStatuses && typeof order.cornerStatuses === 'object')
@@ -1483,41 +1517,95 @@ export function applyCornerLobbyTransition(order, actorId, targetStatus, now = D
           : {})));
 
   const prevEntry = rawStatuses[cleanActor] || {};
-  const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3 };
-  const prevRank = RANK[prevEntry.status] ?? 0;
+  const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3, rejected: 4 };
+  const prevStatusLower = String(prevEntry.status || 'pending').toLowerCase();
+  const prevRank = RANK[prevStatusLower] ?? 0;
   const nextRank = RANK[targetStatus] ?? 0;
-  if (nextRank < prevRank) {
+
+  if (prevStatusLower === 'rejected' && targetStatus !== 'rejected') {
+    return { error: `Cannot advance ${cleanActor} status after rejection (${prevEntry.status} -> ${targetStatus})` };
+  }
+  if (targetStatus === 'rejected') {
+    if (cleanActor === 'main') {
+      return { error: 'Main kitchen cannot use corner reject action; use cancel_order instead' };
+    }
+    if (prevStatusLower === 'handed_over' || prevStatusLower === 'ready') {
+      return { error: `Cannot reject after ${cleanActor} has already marked items ready/handed over` };
+    }
+  } else if (nextRank < prevRank) {
     return { error: `Cannot revert ${cleanActor} status backwards (${prevEntry.status} -> ${targetStatus})` };
   }
+
+  const rawPrep = meta?.prepMins ?? meta?.prepMinutes;
+  const parsedPrep = (rawPrep !== undefined && rawPrep !== null && rawPrep !== '')
+    ? Math.round(Number(rawPrep))
+    : NaN;
+  const validPrepMins = (Number.isFinite(parsedPrep) && parsedPrep >= 1 && parsedPrep <= 180)
+    ? parsedPrep
+    : null;
+  const cleanReason = targetStatus === 'rejected'
+    ? (String(meta?.reason || 'Item(s) out of stock at corner').trim().slice(0, 180) || 'Item(s) out of stock at corner')
+    : null;
 
   rawStatuses[cleanActor] = {
     ...prevEntry,
     status: targetStatus,
+    ...(validPrepMins !== null ? { prepMins: validPrepMins } : {}),
+    ...(targetStatus === 'accepted' && !prevEntry.acceptedAt ? { acceptedAt: now } : {}),
+    ...(targetStatus === 'rejected' ? {
+      rejectedAt: now,
+      rejectionReason: cleanReason,
+      ...(Array.isArray(meta?.unavailableDishIds) ? { unavailableDishIds: meta.unavailableDishIds.slice(0, 20) } : {})
+    } : {}),
     updatedAt: now
   };
 
-  // Determine whether every lobby participant is ready/handed_over
+  // Determine whether every lobby participant is ready/handed_over or any corner rejected
   const participantKeys = Object.keys(rawStatuses);
   const pendingParticipants = [];
+  const rejectedParticipants = [];
+  const activeNonRejectedOutside = [];
   let allParticipantsReady = participantKeys.length > 0;
 
   for (const key of participantKeys) {
     const slot = rawStatuses[key];
-    const s = String(slot?.status || 'pending');
+    const s = String(slot?.status || 'pending').toLowerCase();
+    const label = slot?.cornerName || (key === 'main' ? 'Main Kitchen' : key);
+    if (s === 'rejected') {
+      allParticipantsReady = false;
+      rejectedParticipants.push(label);
+      continue;
+    }
+    if (key !== 'main') {
+      activeNonRejectedOutside.push(key);
+    }
     const isDone = (key === 'main')
       ? (s === 'ready')
       : (s === 'handed_over' || s === 'ready');
     if (!isDone) {
       allParticipantsReady = false;
-      pendingParticipants.push(slot?.cornerName || (key === 'main' ? 'Main Kitchen' : key));
+      pendingParticipants.push(label);
     }
   }
 
   let nextOrderStatus = order?.status || 'accepted';
   let nextStatusLabel = order?.status_label || order?.statusLabel || 'Accepted';
   let nextStepIndex = typeof order?.step_index === 'number' ? order.step_index : (typeof order?.stepIndex === 'number' ? order.stepIndex : 0);
+  const hasRejection = rejectedParticipants.length > 0;
+  const isFullCornerCancellation = hasRejection && currentScope === 'outside_only' && activeNonRejectedOutside.length === 0;
 
-  if (allParticipantsReady) {
+  if (isFullCornerCancellation) {
+    nextOrderStatus = 'cancelled';
+    nextStatusLabel = 'Cancelled (Corner Out of Stock)';
+    nextStepIndex = 4;
+  } else if (hasRejection) {
+    if (nextOrderStatus === 'pending') {
+      nextOrderStatus = 'accepted';
+    }
+    nextStatusLabel = `Rejected by ${rejectedParticipants.join(', ')} — Kitchen Review`;
+    nextStepIndex = Math.max(0, Math.min(1, nextStepIndex));
+    allParticipantsReady = false;
+  } else if (allParticipantsReady) {
     nextOrderStatus = 'ready_for_pickup';
     nextStatusLabel = 'Ready to Dispatch';
     nextStepIndex = 2;
@@ -1547,6 +1635,9 @@ export function applyCornerLobbyTransition(order, actorId, targetStatus, now = D
     nextStepIndex,
     lobbyReady: allParticipantsReady,
     pendingParticipants,
+    rejectedParticipants,
+    hasRejection,
+    isFullCornerCancellation,
     orderScope: currentScope
   };
 }
@@ -1624,6 +1715,9 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
     const addrDetails = order.address_details || order.addressDetails || {};
     const acctMap = addrDetails?.cornerAccounting || order.cornerAccounting || {};
     const settledMap = order.settled_corners || order.settledCorners || {};
+    const cornerStatusesMap = (order.corner_statuses && typeof order.corner_statuses === 'object')
+      ? order.corner_statuses
+      : (addrDetails?.cornerStatuses || order.cornerStatuses || {});
 
     deliveryAndFeesTotal += (Number(order.delivery_fee ?? order.deliveryFee ?? addrDetails?.deliveryFee ?? 0) || 0)
       + (Number(order.platform_fee ?? order.platformFee ?? addrDetails?.platformFee ?? 0) || 0);
@@ -1635,8 +1729,13 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
       const cid = (item.cornerId ?? item.corner_id) ? String(item.cornerId ?? item.corner_id).trim().toLowerCase() : null;
       const corner = cid ? cornerMap.get(cid) : null;
       const cType = item.cornerType || (corner ? corner.cornerType : null);
+      const slotStatus = cid ? String(cornerStatusesMap?.[cid]?.status || '').toLowerCase() : '';
 
       if (cType === 'outside' && cid) {
+        if (slotStatus === 'rejected') {
+          mainKitchenSales += itemTotal;
+          continue;
+        }
         if (!orderCornerItems.has(cid)) orderCornerItems.set(cid, []);
         orderCornerItems.get(cid).push({ item, qty, itemTotal });
       } else if (cType === 'personal' && cid) {

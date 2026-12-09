@@ -89,6 +89,34 @@ function getOrderPickupTarget(order) {
   };
 }
 
+function renderRiderCornerStatusChips(order) {
+  const cs = order?.cornerStatuses || order?.corner_statuses || order?.addressDetails?.cornerStatuses;
+  if (!cs || typeof cs !== 'object') return '';
+  const entries = Object.entries(cs);
+  if (entries.length === 0) return '';
+  return entries.map(([key, slot]) => {
+    const st = String(slot?.status || 'pending').toLowerCase();
+    const label = key === 'main' ? 'Savera Main' : (slot?.cornerName || key);
+    const prepSuffix = slot?.prepMins ? ` • ${Number(slot.prepMins)}m` : '';
+    let badgeText = `⏳ Waiting`;
+    let style = 'background:#FEF3C7; color:#92400E; border:1px solid #FDE68A;';
+    if (st === 'ready' || st === 'handed_over') {
+      badgeText = key === 'main' ? '✅ Main Ready' : (st === 'handed_over' ? '✅ Handed Over' : '✅ Ready');
+      style = 'background:#DCFCE7; color:#166534; border:1px solid #86EFAC;';
+    } else if (st === 'rejected') {
+      badgeText = '❌ Rejected';
+      style = 'background:#FEE2E2; color:#991B1B; border:1px solid #FCA5A5;';
+    } else if (st === 'cooking') {
+      badgeText = `🔥 Preparing${prepSuffix}`;
+      style = 'background:#DBEAFE; color:#1E40AF; border:1px solid #93C5FD;';
+    } else if (st === 'accepted') {
+      badgeText = `👍 Accepted${prepSuffix}`;
+      style = 'background:#E0F2FE; color:#075985; border:1px solid #7DD3FC;';
+    }
+    return `<span class="row-prep-badge" style="${style}">${escapeHtml(label)}: ${escapeHtml(badgeText)}</span>`;
+  }).join('');
+}
+
 const initDeliveryApp = () => {
   // Navigation Back Stack Controller (Single-step back navigation)
   const backNav = createBackNavigationManager('delivery');
@@ -2508,6 +2536,7 @@ const initDeliveryApp = () => {
         const cornerPickupBadgeHtml = pickupTarget.isOutsideCorner
           ? `<span class="row-prep-badge" style="background:#FFF7ED; color:#C2410C; border:1px solid #FDBA74;">🏪 Pickup: ${escapeHtml(pickupTarget.name)}</span>`
           : '';
+        const cornerReadinessChipsHtml = renderRiderCornerStatusChips(order);
         let prepBadgeHtml = '<span class="row-prep-badge status-accepted">⏳ Accepted in Queue</span>';
         if (isReady) {
           prepBadgeHtml = '<span class="row-prep-badge status-ready">✅ Ready for Pickup</span>';
@@ -2554,6 +2583,7 @@ const initDeliveryApp = () => {
                 <span class="row-bag-badge"><i class="fa-solid fa-box"></i> Bag <strong>#${bagCode}</strong></span>
                 ${prepBadgeHtml}
                 ${cornerPickupBadgeHtml}
+                ${cornerReadinessChipsHtml}
                 <span class="row-live-dist" id="dist-badge-${cleanId}" title="Estimated road distance from pickup hub">
                   <i class="fa-solid fa-route"></i> ${distanceKm} km • ~${estimatedMins} mins
                 </span>
@@ -2725,6 +2755,7 @@ const initDeliveryApp = () => {
                 <div>
                   <div class="going-store-title">${pickupTitle}</div>
                   <div class="going-store-sub">${pickupSub}</div>
+                  ${renderRiderCornerStatusChips(order) ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;">${renderRiderCornerStatusChips(order)}</div>` : ''}
                 </div>
               </div>
 

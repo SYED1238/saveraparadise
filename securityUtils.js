@@ -381,8 +381,18 @@ export function setStaffSessionActive(role) {
  */
 export function clearStaffSession(role) {
   try {
-    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
-      try { window.AndroidNative.setStaffAuthToken(''); } catch {}
+    if (typeof window !== 'undefined' && window.AndroidNative) {
+      if (typeof window.AndroidNative.setStaffAuthToken === 'function') {
+        try { window.AndroidNative.setStaffAuthToken(''); } catch {}
+      }
+      if (role === 'corner') {
+        if (typeof window.AndroidNative.setCornerId === 'function') {
+          try { window.AndroidNative.setCornerId(''); } catch {}
+        }
+        if (typeof window.AndroidNative.stopAlarm === 'function') {
+          try { window.AndroidNative.stopAlarm(); } catch {}
+        }
+      }
     }
     const key = getSessionAuthStorageKey(role);
     if (typeof sessionStorage !== 'undefined') {

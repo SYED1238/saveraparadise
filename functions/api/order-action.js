@@ -18,6 +18,7 @@ import {
   buildOrderCornerRouting,
   extractOrderCornerIds,
   applyCornerLobbyTransition,
+  mergeMonotonicCornerStatuses,
   normalizeCornerRecord,
   applyCornerDistanceConfigsMap,
   resolveOrderDistanceAndRules,
@@ -139,7 +140,20 @@ function validateSetRiderAvatarRequest(auth, body) {
   return { targetPin, avatarImg: normalizedAvatar };
 }
 
-// Deterministic version calculation: generates identical string if order IDs, statuses, assignments, and timestamps match
+function serializeCornerStatusesForVersion(order) {
+  const cs = getEffectiveCornerStatuses(order);
+  if (!cs || typeof cs !== 'object') return '';
+  return Object.keys(cs)
+    .sort()
+    .map(k => {
+      const slot = cs[k];
+      if (!slot || typeof slot !== 'object') return `${k}:${String(slot || '')}`;
+      return `${k}=${slot.status || ''}:${slot.prepMins ?? ''}:${slot.updatedAt ?? ''}:${slot.rejectionReason || ''}`;
+    })
+    .join(',');
+}
+
+// Deterministic version calculation: generates identical string if order IDs, statuses, assignments, corner slots, and timestamps match
 function computeOrdersVersion(orders) {
   if (!Array.isArray(orders) || orders.length === 0) return '0';
   let hash = 5381;
@@ -148,7 +162,9 @@ function computeOrdersVersion(orders) {
     if (!o) continue;
     const stage = o.address_details?.riderPickupStage || o.riderPickupStage || '';
     const waitTs = o.address_details?.waitingStartedAt || '';
-    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.payment_status || ''}|${o.is_paid_online ? 1 : 0}|${o.address_details?.paidMidDelivery ? 1 : 0}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
+    const cornerSig = serializeCornerStatusesForVersion(o);
+    const scope = getEffectiveOrderScope(o);
+    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${scope}|${cornerSig}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.payment_status || ''}|${o.is_paid_online ? 1 : 0}|${o.address_details?.paidMidDelivery ? 1 : 0}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
     for (let j = 0; j < str.length; j++) {
       hash = ((hash << 5) + hash) + str.charCodeAt(j);
       hash = hash & hash;
@@ -507,6 +523,9 @@ function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
     order_scope: getEffectiveOrderScope(order),
     corner_statuses: statuses,
     my_corner_status: mySlot?.status || order.status || 'pending',
+    prep_mins: mySlot?.prepMins ?? null,
+    rejection_reason: mySlot?.rejectionReason || (order.status === 'cancelled' ? (order.cancellation_reason || null) : null),
+    cancellation_reason: order.status === 'cancelled' ? (order.cancellation_reason || null) : null,
     handover_mode: mySlot?.handoverMode || (getEffectiveOrderScope(order) === 'mixed' ? 'bring_to_savera' : 'rider_direct'),
     pickup_location_type: order.pickup_location_type || order.address_details?.pickupLocationType || 'savera_main',
     pickup_corner_id: order.pickup_corner_id || order.address_details?.pickupCornerId || null,
@@ -532,7 +551,7 @@ function isOrderWaitingForCorner(order, targetCornerId) {
   if (!extractOrderCornerIds(order).includes(cleanCid)) return false;
   const statuses = getEffectiveCornerStatuses(order) || {};
   const myStatus = String(statuses[cleanCid]?.status || order.status || 'pending').toLowerCase();
-  return !['handed_over', 'ready'].includes(myStatus);
+  return !['handed_over', 'ready', 'rejected'].includes(myStatus);
 }
 
 function stripMissingCornerOrderColumns(payload, error) {
@@ -917,8 +936,14 @@ async function resolvePickupCoordinatesForOrder(order, sb = null, simCorners = [
   };
   if (!order) return fallback;
   const pickupType = String(order.pickup_location_type || order.pickupLocationType || 'savera_main');
-  const cornerId = String(order.pickup_corner_id || order.pickupCornerId || '').trim().toLowerCase();
-  if (pickupType !== 'outside_corner' || !cornerId) return fallback;
+  let cornerId = String(order.pickup_corner_id || order.pickupCornerId || '').trim().toLowerCase();
+  if (!cornerId && (pickupType === 'outside_corner' || pickupType === 'multi_corner')) {
+    const accounting = order.address_details?.cornerAccounting || order.cornerAccounting;
+    if (accounting && typeof accounting === 'object') {
+      cornerId = String(Object.keys(accounting).find(k => k && k !== 'main') || '').trim().toLowerCase();
+    }
+  }
+  if (!['outside_corner', 'multi_corner'].includes(pickupType) || !cornerId) return fallback;
 
   let corner = Array.isArray(simCorners)
     ? simCorners.find(c => String(c?.id || '').trim().toLowerCase() === cornerId)
@@ -963,6 +988,98 @@ async function withRiderLock(riderPin, fn) {
       riderActionLocks.delete(lockKey);
     }
   }
+}
+
+const orderMutationLocks = new Map();
+async function withOrderLock(orderId, fn) {
+  const clean = String(orderId || '').replace(/^#/, '').trim() || 'order_global';
+  const prev = orderMutationLocks.get(clean) || Promise.resolve();
+  let releaseNext;
+  const current = new Promise(resolve => { releaseNext = resolve; });
+  const tail = prev.then(() => current, () => current);
+  orderMutationLocks.set(clean, tail);
+  try {
+    await prev;
+    return await fn();
+  } finally {
+    releaseNext();
+    if (orderMutationLocks.get(clean) === tail) {
+      orderMutationLocks.delete(clean);
+    }
+  }
+}
+
+async function triggerAutomaticRefundForCancelledOrder({ sb, order, claimedOrder, cleanId, cancellationReason, env = undefined }) {
+  const isPaidOnlineOrder = Boolean(
+    order?.is_paid_online ||
+    String(order?.payment_status || '').toLowerCase() === 'paid' ||
+    order?.cf_payment_id ||
+    String(order?.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+  );
+  if (!isPaidOnlineOrder) return null;
+
+  const orderTotalNum = parseFloat(String(order?.total || '0').replace(/[^0-9.]/g, '')) || 0;
+  let refundInfo = null;
+  if (order?.cf_order_id) {
+    try {
+      const refundRes = await initiatePgOrderRefund({
+        cfOrderId: order.cf_order_id,
+        refundAmount: orderTotalNum > 0 ? orderTotalNum : undefined,
+        refundNote: `Order #${cleanId} cancelled: ${cancellationReason}`,
+        refundSpeed: 'INSTANT',
+        env
+      });
+      refundInfo = {
+        refund_status: refundRes.success ? (refundRes.refundStatus || 'SUCCESS') : 'FAILED',
+        refund_id: refundRes.refundId || null,
+        cf_refund_id: refundRes.cfRefundId || null,
+        refund_amount: refundRes.refundAmount || orderTotalNum,
+        refund_speed: refundRes.refundSpeed || 'INSTANT',
+        refund_initiated_at: Date.now(),
+        refund_message: refundRes.success
+          ? 'Refund initiated — will be credited to your original payment method within an hour.'
+          : (refundRes.error || 'Refund initiation pending review')
+      };
+    } catch (refundErr) {
+      console.error('[OrderAction] Cashfree refund initiation error:', refundErr);
+      refundInfo = {
+        refund_status: 'PENDING_REVIEW',
+        refund_initiated_at: Date.now(),
+        refund_message: 'Refund queued for manual review.'
+      };
+    }
+  } else {
+    refundInfo = {
+      refund_status: 'INITIATED',
+      refund_initiated_at: Date.now(),
+      refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
+    };
+  }
+
+  let currentAddr = {};
+  if (claimedOrder?.address_details && typeof claimedOrder.address_details === 'object') {
+    currentAddr = { ...claimedOrder.address_details };
+  } else if (order?.address_details && typeof order.address_details === 'object') {
+    currentAddr = { ...order.address_details };
+  } else if (typeof order?.address_details === 'string') {
+    try { currentAddr = JSON.parse(order.address_details); } catch {}
+  }
+
+  if (refundInfo) {
+    const finalAddr = { ...currentAddr, ...refundInfo };
+    const refundUpdate = { address_details: finalAddr };
+    if (refundInfo.refund_status === 'SUCCESS' || refundInfo.refund_status === 'PENDING' || refundInfo.refund_status === 'INITIATED') {
+      refundUpdate.cf_payment_status = 'REFUND_INITIATED';
+    }
+    if (sb) {
+      await sb.from('orders').update(refundUpdate).or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+    }
+    if (claimedOrder) {
+      claimedOrder.address_details = finalAddr;
+      if (refundUpdate.cf_payment_status) claimedOrder.cf_payment_status = refundUpdate.cf_payment_status;
+    }
+  }
+  return refundInfo;
 }
 
 export async function onRequest(context) {
@@ -1509,6 +1626,13 @@ export async function onRequest(context) {
       if (!targetCornerId) {
         return jsonResponse({ error: 'corner_id is required' }, 400, Object.fromEntries(corsHeaders.entries()));
       }
+      const simCorners = Array.isArray(body?.simulateCorners) ? body.simulateCorners : [];
+      const simCorner = simCorners.find(c => String(c?.id || '').trim().toLowerCase() === targetCornerId);
+      if (simCorner && (simCorner.is_enabled_by_kitchen === false || simCorner.isEnabledByKitchen === false || simCorner.is_open_by_corner === false || simCorner.isOpenByCorner === false || simCorner.corner_type === 'personal' || simCorner.cornerType === 'personal')) {
+        const closedHeaders = Object.fromEntries(corsHeaders.entries());
+        closedHeaders['Cache-Control'] = 'private, no-store';
+        return jsonResponse([], 200, closedHeaders);
+      }
       const simOrders = Array.isArray(body?.simulateOrders) ? body.simulateOrders : [];
       const simPricing = Array.isArray(body?.simulatePricing) ? body.simulatePricing : [];
       const simPricingMap = new Map();
@@ -1610,8 +1734,8 @@ export async function onRequest(context) {
         const actorCornerId = auth.payload?.role === 'corner' ? tokenCid : requestedCid;
         const { orderId } = body;
         const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
-        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready'].includes(targetCornerStatus)) {
-          return jsonResponse({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready) are required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready', 'rejected'].includes(targetCornerStatus)) {
+          return jsonResponse({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready, rejected) are required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
         const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
         const existing = testOrders.find(o => o && String(o.id).replace(/^#/, '') === cleanId);
@@ -1622,22 +1746,51 @@ export async function onRequest(context) {
         if (existing.status === 'pending_payment' || ['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
           return jsonResponse({ error: `Cannot update corner order in status ${existing.status}` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
-        const lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus);
+        const prepMins = body.prepMins ?? body.prepMinutes;
+        const rejectReason = body.reason ?? body.rejectionReason;
+        const lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus, Date.now(), {
+          prepMins,
+          reason: rejectReason,
+          unavailableDishIds: body.unavailableDishIds
+        });
         if (lobby.error) return jsonResponse({ error: lobby.error }, 400, Object.fromEntries(corsHeaders.entries()));
+        const nextAddr = {
+          ...(existing.address_details || {}),
+          cornerStatuses: lobby.cornerStatuses
+        };
+        if (lobby.isFullCornerCancellation) {
+          nextAddr.rejectedByCorner = actorCornerId;
+          nextAddr.rejectionReason = lobby.cornerStatuses?.[actorCornerId]?.rejectionReason || 'Item(s) out of stock at corner';
+          const isPaid = Boolean(existing.is_paid_online || String(existing.payment_status || '').toLowerCase() === 'paid' || existing.cf_payment_id);
+          if (isPaid) {
+            nextAddr.refund_status = 'INITIATED';
+            nextAddr.refund_initiated_at = Date.now();
+          }
+        }
         const updated = {
           ...existing,
           status: lobby.nextOrderStatus,
           status_label: lobby.nextStatusLabel,
           step_index: lobby.nextStepIndex,
-          corner_statuses: lobby.cornerStatuses
+          corner_statuses: lobby.cornerStatuses,
+          ...(lobby.isFullCornerCancellation ? {
+            cancellation_reason: nextAddr.rejectionReason,
+            assigned_rider_pin: null,
+            assigned_rider_name: null,
+            ...(nextAddr.refund_status ? { cf_payment_status: 'REFUND_INITIATED' } : {})
+          } : {}),
+          address_details: nextAddr
         };
         const tIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
         if (tIdx !== -1) testOrders[tIdx] = updated;
         return jsonResponse({
           success: true,
           order: projectOrderForCorner(updated, actorCornerId),
+          rawOrder: updated,
           lobbyReady: lobby.lobbyReady,
-          pendingParticipants: lobby.pendingParticipants
+          pendingParticipants: lobby.pendingParticipants,
+          hasRejection: lobby.hasRejection,
+          isFullCornerCancellation: lobby.isFullCornerCancellation
         }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -1815,6 +1968,7 @@ export async function onRequest(context) {
             finalTestStatus = lobby.nextOrderStatus;
             finalTestStatusLabel = lobby.nextStatusLabel;
             finalTestStepIndex = lobby.nextStepIndex;
+            testAddressDetails.cornerStatuses = lobby.cornerStatuses;
           }
         }
 
@@ -2557,15 +2711,15 @@ export async function onRequest(context) {
         const pollHeaders = Object.fromEntries(corsHeaders.entries());
         pollHeaders['Cache-Control'] = 'private, no-store';
         const now = Date.now();
+        if (await isCornerClosedInDb(sb, targetCornerId, now)) {
+          return jsonResponse([], 200, pollHeaders);
+        }
+
         if (sharedActiveOrdersSnapshot && (now - sharedActiveOrdersSnapshotAt < KITCHEN_POLL_CACHE_TTL_MS)) {
           const waiting = sharedActiveOrdersSnapshot.filter(o => isOrderWaitingForCorner(o, targetCornerId));
           const pricingMap = await loadCornerPricingMapIfNeeded(waiting);
           const matching = waiting.map(o => projectOrderForCorner(o, targetCornerId, pricingMap));
           return jsonResponse(matching, 200, pollHeaders);
-        }
-
-        if (await isCornerClosedInDb(sb, targetCornerId, now)) {
-          return jsonResponse([], 200, pollHeaders);
         }
 
         let { data: activeOrders, error: activeErr } = await sb
@@ -3055,14 +3209,28 @@ export async function onRequest(context) {
         const isPaidOnline = typeof body.isPaidOnline === 'boolean' ? body.isPaidOnline : (typeof body.is_paid_online === 'boolean' ? body.is_paid_online : undefined);
         const safeDrop = typeof body.safeDrop === 'boolean' ? body.safeDrop : (typeof body.safe_drop === 'boolean' ? body.safe_drop : undefined);
         const safeDropNote = body.safeDropNote !== undefined ? body.safeDropNote : body.safe_drop_note;
+        const waitingStartedAt = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
 
-        const { data: existing, error: fetchErr } = await sb
+        return await withOrderLock(cleanId, async () => {
+        const usePostgrestJsonCas = !injectedTestSb && !isTestEnv;
+        const maxLobbyAttempts = 3;
+        let existing = null;
+        let updatedList = null;
+        let updateErr = null;
+        let updatePayload = null;
+        let paidOnlineJustNow = false;
+        let enforceUnpaidGuardOnSave = false;
+
+        for (let attempt = 0; attempt < maxLobbyAttempts; attempt++) {
+        enforceUnpaidGuardOnSave = false;
+        const fetchRes = await sb
           .from('orders')
           .select('*')
           .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
           .maybeSingle();
 
-        if (fetchErr) throw fetchErr;
+        if (fetchRes.error) throw fetchRes.error;
+        existing = fetchRes.data;
         if (!existing) {
           return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
         }
@@ -3118,7 +3286,7 @@ export async function onRequest(context) {
           }
         }
 
-        const updatePayload = {
+        updatePayload = {
           status,
           step_index: status === 'delivered' ? 4 : (typeof stepIndex === 'number' ? stepIndex : existing.step_index),
           status_label: status === 'delivered' ? 'Delivered' : (status === 'undelivered' ? 'Undelivered' : (statusLabel || existing.status_label)),
@@ -3126,17 +3294,25 @@ export async function onRequest(context) {
         };
 
         const existingScope = getEffectiveOrderScope(existing);
+        const prevLobbySeq = existing?.address_details?.cornerLobbySeq !== undefined && existing?.address_details?.cornerLobbySeq !== null
+          ? String(existing.address_details.cornerLobbySeq)
+          : null;
+        let appliedMixedLobby = false;
         if (existingScope === 'mixed' && ['admin', 'owner'].includes(auth.payload?.role) && ['accepted', 'cooking', 'ready_for_pickup'].includes(status)) {
           const mainTarget = status === 'ready_for_pickup' ? 'ready' : status;
           const lobby = applyCornerLobbyTransition(existing, 'main', mainTarget);
           if (!lobby.error) {
+            appliedMixedLobby = true;
+            const mergedStatuses = mergeMonotonicCornerStatuses(getEffectiveCornerStatuses(existing), lobby.cornerStatuses);
+            const nextSeq = (Number(prevLobbySeq) || 0) + 1;
             updatePayload.status = lobby.nextOrderStatus;
             updatePayload.status_label = lobby.nextStatusLabel;
             updatePayload.step_index = lobby.nextStepIndex;
-            updatePayload.corner_statuses = lobby.cornerStatuses;
+            updatePayload.corner_statuses = mergedStatuses;
             updatePayload.address_details = {
               ...(existing.address_details || {}),
-              cornerStatuses: lobby.cornerStatuses
+              cornerStatuses: mergedStatuses,
+              cornerLobbySeq: nextSeq
             };
           }
         }
@@ -3146,22 +3322,21 @@ export async function onRequest(context) {
         if (status !== 'delivered' && typeof doorstepUpi === 'boolean' && auth.payload?.role === 'owner') updatePayload.doorstep_upi = doorstepUpi;
         if (typeof isPaidOnline === 'boolean' && auth.payload?.role === 'owner') updatePayload.is_paid_online = isPaidOnline;
 
-        const waitingStartedAt = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
         if (waitingStartedAt || (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]'))) {
           const waitTs = waitingStartedAt || Date.now();
           updatePayload.address_details = {
-            ...(existing.address_details || {}),
+            ...(updatePayload.address_details || existing.address_details || {}),
             waitingStartedAt: waitTs,
             riderWaitingAtDoorstep: true
           };
         } else if (hasCancellationReason && cancellationReason === null && (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep)) {
-          const cleanedAddr = { ...(existing.address_details || {}) };
+          const cleanedAddr = { ...(updatePayload.address_details || existing.address_details || {}) };
           delete cleanedAddr.waitingStartedAt;
           cleanedAddr.riderWaitingAtDoorstep = false;
           updatePayload.address_details = cleanedAddr;
         } else if (status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
           if (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep) {
-            const cleanedAddr = { ...(existing.address_details || {}) };
+            const cleanedAddr = { ...(updatePayload.address_details || existing.address_details || {}) };
             delete cleanedAddr.waitingStartedAt;
             cleanedAddr.riderWaitingAtDoorstep = false;
             updatePayload.address_details = cleanedAddr;
@@ -3177,8 +3352,6 @@ export async function onRequest(context) {
         }
 
         // Payment status & Cash collection handling
-        let paidOnlineJustNow = false;
-        let enforceUnpaidGuardOnSave = false;
         if (status === 'delivered') {
           // Requirement 3: Re-read is_paid_online & payment fields fresh from Postgres right before saving
           const initialIsPaidOnline = Boolean(existing.is_paid_online);
@@ -3294,11 +3467,20 @@ export async function onRequest(context) {
         } else {
           query = query.eq('status', existing.status);
         }
+        if (usePostgrestJsonCas && appliedMixedLobby) {
+          if (prevLobbySeq === null && typeof query.is === 'function') {
+            query = query.is('address_details->>cornerLobbySeq', null);
+          } else if (prevLobbySeq !== null && typeof query.eq === 'function') {
+            query = query.eq('address_details->>cornerLobbySeq', prevLobbySeq);
+          }
+        }
         if (enforceUnpaidGuardOnSave && typeof query.neq === 'function') {
           query = query.neq('is_paid_online', true);
         }
 
-        let { data: updatedList, error: updateErr } = await query.select();
+        const qRes = await query.select();
+        updatedList = qRes.data;
+        updateErr = qRes.error;
         if (updateErr && stripMissingCornerOrderColumns(updatePayload, updateErr)) {
           let retryQ = sb
             .from('orders')
@@ -3307,6 +3489,13 @@ export async function onRequest(context) {
           retryQ = auth.payload?.role === 'rider'
             ? retryQ.eq('assigned_rider_pin', String(auth.payload.riderPin || '').trim()).eq('status', 'on_the_way')
             : retryQ.eq('status', existing.status);
+          if (usePostgrestJsonCas && appliedMixedLobby) {
+            if (prevLobbySeq === null && typeof retryQ.is === 'function') {
+              retryQ = retryQ.is('address_details->>cornerLobbySeq', null);
+            } else if (prevLobbySeq !== null && typeof retryQ.eq === 'function') {
+              retryQ = retryQ.eq('address_details->>cornerLobbySeq', prevLobbySeq);
+            }
+          }
           if (enforceUnpaidGuardOnSave && typeof retryQ.neq === 'function') {
             retryQ = retryQ.neq('is_paid_online', true);
           }
@@ -3316,6 +3505,12 @@ export async function onRequest(context) {
         }
 
         if (updateErr) throw updateErr;
+
+        if ((!updatedList || updatedList.length === 0) && appliedMixedLobby && attempt < maxLobbyAttempts - 1) {
+          continue;
+        }
+        break;
+        }
 
         if ((!updatedList || updatedList.length === 0) && enforceUnpaidGuardOnSave) {
           // Concurrent mid-delivery online payment may have flipped is_paid_online=true right before update
@@ -3389,6 +3584,7 @@ export async function onRequest(context) {
           order: updated,
           ...(paidOnlineJustNow ? { paidOnlineJustNow: true } : {})
         }, 200, Object.fromEntries(corsHeaders.entries()));
+        });
       }
 
       case 'check_cod_eligibility': {
@@ -3534,92 +3730,157 @@ export async function onRequest(context) {
         const actorCornerId = userRole === 'corner' ? tokenCid : requestedCid;
         const { orderId } = body;
         const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
-        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready'].includes(targetCornerStatus)) {
-          return jsonResponse({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready) are required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready', 'rejected'].includes(targetCornerStatus)) {
+          return jsonResponse({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready, rejected) are required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
         const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
         if (!cleanId) return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
 
-        const { data: existing, error: fetchErr } = await sb
-          .from('orders')
-          .select('*')
-          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
-          .maybeSingle();
-        if (fetchErr) throw fetchErr;
-        if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        const prepMins = body.prepMins ?? body.prepMinutes;
+        const rejectReason = body.reason ?? body.rejectionReason;
+        const unavailableDishIds = Array.isArray(body.unavailableDishIds) ? body.unavailableDishIds : null;
 
-        if (!extractOrderCornerIds(existing).includes(actorCornerId)) {
-          return jsonResponse({ error: 'Forbidden: Order does not belong to this corner' }, 403, Object.fromEntries(corsHeaders.entries()));
-        }
-        if (existing.status === 'pending_payment' || ['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
-          return jsonResponse({ error: `Cannot update corner order in status ${existing.status}` }, 400, Object.fromEntries(corsHeaders.entries()));
-        }
+        return await withOrderLock(cleanId, async () => {
+          const usePostgrestJsonCas = !injectedTestSb && !isTestEnv;
+          const maxAttempts = 3;
+          let existing = null;
+          let lobby = null;
+          let updatedList = null;
 
-        const lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus);
-        if (lobby.error) {
-          return jsonResponse({ error: lobby.error }, 400, Object.fromEntries(corsHeaders.entries()));
-        }
+          for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            const fetchRes = await sb
+              .from('orders')
+              .select('*')
+              .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+              .maybeSingle();
+            if (fetchRes.error) throw fetchRes.error;
+            existing = fetchRes.data;
+            if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
 
-        const updatePayload = {
-          status: lobby.nextOrderStatus,
-          status_label: lobby.nextStatusLabel,
-          step_index: lobby.nextStepIndex,
-          corner_statuses: lobby.cornerStatuses,
-          address_details: {
-            ...(existing.address_details || {}),
-            cornerStatuses: lobby.cornerStatuses
+            if (!extractOrderCornerIds(existing).includes(actorCornerId)) {
+              return jsonResponse({ error: 'Forbidden: Order does not belong to this corner' }, 403, Object.fromEntries(corsHeaders.entries()));
+            }
+            if (existing.status === 'pending_payment' || ['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+              return jsonResponse({ error: `Cannot update corner order in status ${existing.status}` }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+
+            lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus, Date.now(), {
+              prepMins,
+              reason: rejectReason,
+              unavailableDishIds
+            });
+            if (lobby.error) {
+              return jsonResponse({ error: lobby.error }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+
+            const prevLobbySeq = existing?.address_details?.cornerLobbySeq !== undefined && existing?.address_details?.cornerLobbySeq !== null
+              ? String(existing.address_details.cornerLobbySeq)
+              : null;
+            const nextSeq = (Number(prevLobbySeq) || 0) + 1;
+            const mergedStatuses = mergeMonotonicCornerStatuses(getEffectiveCornerStatuses(existing), lobby.cornerStatuses);
+            const nextAddr = {
+              ...(existing.address_details || {}),
+              cornerStatuses: mergedStatuses,
+              cornerLobbySeq: nextSeq
+            };
+            if (lobby.isFullCornerCancellation) {
+              delete nextAddr.riderPickupStage;
+              delete nextAddr.riderAssignedAt;
+              nextAddr.rejectedByCorner = actorCornerId;
+              nextAddr.rejectionReason = mergedStatuses?.[actorCornerId]?.rejectionReason || 'Item(s) out of stock at corner';
+            }
+
+            const updatePayload = {
+              status: lobby.nextOrderStatus,
+              status_label: lobby.nextStatusLabel,
+              step_index: lobby.nextStepIndex,
+              corner_statuses: mergedStatuses,
+              address_details: nextAddr,
+              ...(lobby.isFullCornerCancellation ? {
+                cancellation_reason: nextAddr.rejectionReason,
+                assigned_rider_pin: null,
+                assigned_rider_name: null,
+                assigned_rider_phone: null,
+                assigned_rider_vehicle: null,
+                rider_assigned_at: null
+              } : {})
+            };
+
+            const buildUpdateQuery = () => {
+              let q = sb
+                .from('orders')
+                .update(updatePayload)
+                .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+                .eq('status', existing.status);
+              if (usePostgrestJsonCas) {
+                if (prevLobbySeq === null && typeof q.is === 'function') {
+                  q = q.is('address_details->>cornerLobbySeq', null);
+                } else if (prevLobbySeq !== null && typeof q.eq === 'function') {
+                  q = q.eq('address_details->>cornerLobbySeq', prevLobbySeq);
+                }
+              }
+              return q;
+            };
+
+            let { data: uRows, error: uErr } = await buildUpdateQuery().select();
+            if (uErr && stripMissingCornerOrderColumns(updatePayload, uErr)) {
+              const retry = await buildUpdateQuery().select();
+              uRows = retry.data;
+              uErr = retry.error;
+            }
+            if (uErr) throw uErr;
+            if (uRows && uRows.length > 0) {
+              updatedList = uRows;
+              break;
+            }
           }
-        };
 
-        let { data: updatedList, error: uErr } = await sb
-          .from('orders')
-          .update(updatePayload)
-          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
-          .eq('status', existing.status)
-          .select();
-
-        if (uErr && stripMissingCornerOrderColumns(updatePayload, uErr)) {
-          const retry = await sb
-            .from('orders')
-            .update(updatePayload)
-            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
-            .eq('status', existing.status)
-            .select();
-          updatedList = retry.data;
-          uErr = retry.error;
-        }
-        if (uErr) throw uErr;
-        if (!updatedList || updatedList.length === 0) {
-          return jsonResponse({ error: 'Order status changed concurrently; please refresh' }, 409, Object.fromEntries(corsHeaders.entries()));
-        }
-
-        const pricingMap = new Map();
-        try {
-          const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', actorCornerId);
-          for (const pr of (pRows || [])) {
-            if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+          if (!updatedList || updatedList.length === 0) {
+            return jsonResponse({ error: 'Order status changed concurrently; please refresh' }, 409, Object.fromEntries(corsHeaders.entries()));
           }
-        } catch {}
 
-        await purgeKitchenPollEdgeCache(request, context);
-        if (updatedList[0] && updatedList[0].status !== existing.status) {
-          dispatchWebPushTask(pushContext, notifyOrderStatusPush({
-            order: updatedList[0],
-            status: updatedList[0].status,
-            prevStatus: existing.status,
-            riderName: updatedList[0].assigned_rider_name,
-            etaMins: updatedList[0].eta,
-            env: pushEnv,
-            sb,
-            fetchFn: pushFetchFn
-          }));
-        }
-        return jsonResponse({
-          success: true,
-          order: projectOrderForCorner(updatedList[0], actorCornerId, pricingMap),
-          lobbyReady: lobby.lobbyReady,
-          pendingParticipants: lobby.pendingParticipants
-        }, 200, Object.fromEntries(corsHeaders.entries()));
+          const updatedOrder = updatedList[0];
+          if (lobby.isFullCornerCancellation && updatedOrder) {
+            await triggerAutomaticRefundForCancelledOrder({
+              sb,
+              order: existing,
+              claimedOrder: updatedOrder,
+              cleanId,
+              cancellationReason: updatedOrder.cancellation_reason || 'Cancelled (Corner Out of Stock)',
+              env
+            });
+          }
+
+          const pricingMap = new Map();
+          try {
+            const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', actorCornerId);
+            for (const pr of (pRows || [])) {
+              if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+            }
+          } catch {}
+
+          await purgeKitchenPollEdgeCache(request, context);
+          if (updatedOrder && updatedOrder.status !== existing.status) {
+            dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+              order: updatedOrder,
+              status: updatedOrder.status,
+              prevStatus: existing.status,
+              riderName: updatedOrder.assigned_rider_name,
+              etaMins: updatedOrder.eta,
+              env: pushEnv,
+              sb,
+              fetchFn: pushFetchFn
+            }));
+          }
+          return jsonResponse({
+            success: true,
+            order: projectOrderForCorner(updatedOrder, actorCornerId, pricingMap),
+            lobbyReady: lobby.lobbyReady,
+            pendingParticipants: lobby.pendingParticipants,
+            hasRejection: lobby.hasRejection,
+            isFullCornerCancellation: lobby.isFullCornerCancellation
+          }, 200, Object.fromEntries(corsHeaders.entries()));
+        });
       }
 
       // 3b. Delivery Rider Stage 1 Accept Order (Heading to Restaurant)
@@ -4238,8 +4499,13 @@ export async function onRequest(context) {
 
         const isOwner = isStaff && auth.payload?.role === 'owner';
         const isStaffReadyCancel = isStaff && order.status === 'ready_for_pickup' && Boolean(reason && String(reason).trim());
+        const existingCornerStatuses = getEffectiveCornerStatuses(order) || {};
+        const hasCornerRejection = Object.values(existingCornerStatuses).some(
+          s => String(s?.status || '').toLowerCase() === 'rejected'
+        );
+        const isStaffCornerRejectedCancel = isStaff && hasCornerRejection && order.status === 'cooking';
         if (!isOwner && !['pending', 'accepted'].includes(order.status)) {
-          if (!isStaffReadyCancel) {
+          if (!isStaffReadyCancel && !isStaffCornerRejectedCancel) {
             return jsonResponse({ error: `Cannot cancel order once kitchen preparation has begun (${order.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
           }
         }
@@ -4283,7 +4549,7 @@ export async function onRequest(context) {
           .neq('status', 'undelivered');
 
         if (!isOwner && !isStaffReadyCancel) {
-          cancelQuery = cancelQuery.in('status', ['pending', 'accepted']);
+          cancelQuery = cancelQuery.in('status', isStaffCornerRejectedCancel ? ['pending', 'accepted', 'cooking'] : ['pending', 'accepted']);
         } else if (isStaffReadyCancel) {
           cancelQuery = cancelQuery.eq('status', 'ready_for_pickup');
         }
@@ -4314,72 +4580,14 @@ export async function onRequest(context) {
 
         const claimedOrder = updatedRows[0];
 
-        // Automated Cashfree PG Refund for Online-Paid Orders (now safe from race conditions)
-        const isPaidOnlineOrder = Boolean(
-          order.is_paid_online ||
-          String(order.payment_status || '').toLowerCase() === 'paid' ||
-          order.cf_payment_id ||
-          String(order.cf_payment_status || '').toUpperCase() === 'SUCCESS'
-        );
-        const orderTotalNum = parseFloat(String(order.total || '0').replace(/[^0-9.]/g, '')) || 0;
-
-        let refundInfo = null;
-        if (isPaidOnlineOrder && order.cf_order_id) {
-          try {
-            const refundRes = await initiatePgOrderRefund({
-              cfOrderId: order.cf_order_id,
-              refundAmount: orderTotalNum > 0 ? orderTotalNum : undefined,
-              refundNote: `Order #${cleanId} cancelled: ${cancellationReason}`,
-              refundSpeed: 'INSTANT',
-              env
-            });
-            refundInfo = {
-              refund_status: refundRes.success ? (refundRes.refundStatus || 'SUCCESS') : 'FAILED',
-              refund_id: refundRes.refundId || null,
-              cf_refund_id: refundRes.cfRefundId || null,
-              refund_amount: refundRes.refundAmount || orderTotalNum,
-              refund_speed: refundRes.refundSpeed || 'INSTANT',
-              refund_initiated_at: Date.now(),
-              refund_message: refundRes.success
-                ? 'Refund initiated — will be credited to your original payment method within an hour.'
-                : (refundRes.error || 'Refund initiation pending review')
-            };
-          } catch (refundErr) {
-            console.error('[OrderAction] Cashfree refund initiation error:', refundErr);
-            refundInfo = {
-              refund_status: 'PENDING_REVIEW',
-              refund_initiated_at: Date.now(),
-              refund_message: 'Refund queued for manual review.'
-            };
-          }
-        } else if (isPaidOnlineOrder && !order.cf_order_id) {
-          refundInfo = {
-            refund_status: 'INITIATED',
-            refund_initiated_at: Date.now(),
-            refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
-          };
-        }
-
-        let currentAddr = {};
-        if (order.address_details && typeof order.address_details === 'object') {
-          currentAddr = { ...order.address_details };
-        } else if (typeof order.address_details === 'string') {
-          try { currentAddr = JSON.parse(order.address_details); } catch {}
-        }
-
-        if (refundInfo) {
-          const finalAddr = {
-            ...currentAddr,
-            ...refundInfo
-          };
-          const refundUpdate = { address_details: finalAddr };
-          if (refundInfo.refund_status === 'SUCCESS' || refundInfo.refund_status === 'PENDING' || refundInfo.refund_status === 'INITIATED') {
-            refundUpdate.cf_payment_status = 'REFUND_INITIATED';
-          }
-          await sb.from('orders').update(refundUpdate).or(`id.eq.${cleanId},id.eq.#${cleanId}`);
-          claimedOrder.address_details = finalAddr;
-          if (refundUpdate.cf_payment_status) claimedOrder.cf_payment_status = refundUpdate.cf_payment_status;
-        }
+        await triggerAutomaticRefundForCancelledOrder({
+          sb,
+          order,
+          claimedOrder,
+          cleanId,
+          cancellationReason,
+          env
+        });
 
         await purgeKitchenPollEdgeCache(request, context);
         if (claimedOrder) {

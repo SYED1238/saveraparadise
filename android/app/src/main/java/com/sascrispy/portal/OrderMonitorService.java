@@ -127,6 +127,7 @@ public class OrderMonitorService extends Service {
         String normalized = rawTag.trim();
         String[] prefixes = new String[] {
             "admin-order-", "admin-dispatched-", "admin-delivered-", "admin-undelivered-", "admin-overdue-",
+            "corner-order-",
             "rider-ready-", "rider-task-", "rider-", "customer-accepted-", "customer-cooking-", "customer-dispatched-",
             "customer-delivered-", "customer-cancelled-", "customer-undelivered-", "order-"
         };
@@ -435,19 +436,7 @@ public class OrderMonitorService extends Service {
         notifiedReadyIds.add(rawTag);
 
         // Strip known web notification prefixes to match raw Supabase order ID
-        String normalized = rawTag;
-        String[] prefixes = new String[] {
-            "admin-order-", "admin-dispatched-", "admin-delivered-", "admin-undelivered-", "admin-overdue-",
-            "rider-ready-", "customer-accepted-", "customer-cooking-", "customer-dispatched-",
-            "customer-delivered-", "customer-cancelled-", "customer-undelivered-", "order-"
-        };
-        for (String p : prefixes) {
-            if (normalized.startsWith(p)) {
-                normalized = normalized.substring(p.length());
-                break;
-            }
-        }
-        normalized = normalized.trim();
+        String normalized = stripNotificationPrefix(rawTag);
         if (!normalized.isEmpty()) {
             String bareId = normalized.startsWith("#") ? normalized.substring(1) : normalized;
             String hashId = "#" + bareId;
@@ -848,8 +837,12 @@ public class OrderMonitorService extends Service {
                 }
                 if (isCornerApp) {
                     String savedCornerId = prefs != null ? prefs.getString("active_corner_id", null) : null;
-                    if (savedCornerId == null || savedCornerId.trim().isEmpty()) {
-                        Log.i(TAG, "pollKitchenOrders: Corner app without active_corner_id; skipping poll");
+                    String staffTok = prefs != null ? prefs.getString("active_staff_token", null) : null;
+                    if (savedCornerId == null || savedCornerId.trim().isEmpty() || staffTok == null || staffTok.trim().isEmpty()) {
+                        Log.i(TAG, "pollKitchenOrders: Corner app without active_corner_id or session token; skipping poll");
+                        if (isAlarmRinging()) {
+                            stopNativeAlarm(false);
+                        }
                         return;
                     }
                     endpointUrl = savedBase.trim().replaceAll("/+$", "")
@@ -907,6 +900,11 @@ public class OrderMonitorService extends Service {
                 if (orders != null) {
                     processIncomingOrders(orders);
                     return;
+                }
+            } else if (responseCode == 401 || responseCode == 403) {
+                Log.w(TAG, "Cloudflare kitchen/corner poll rejected with HTTP " + responseCode);
+                if (isCornerApp && isAlarmRinging()) {
+                    stopNativeAlarm(false);
                 }
             }
         } catch (Exception e) {

@@ -41,6 +41,15 @@ export function invalidateCheckoutSettingsCache() {
   authoritativeSettingsCachedAt = 0;
 }
 
+export function invalidateCheckoutMenuCaches() {
+  authoritativeDishesCache = null;
+  authoritativeDishesCachedAt = 0;
+  authoritativeCornersCache = null;
+  authoritativeCornersCachedAt = 0;
+  authoritativeCornerPricingCache = null;
+  authoritativeCornerPricingCachedAt = 0;
+}
+
 async function fetchAuthoritativeSettings(env = null) {
   const now = Date.now();
   if (authoritativeSettingsCache && (now - authoritativeSettingsCachedAt < 5000)) {

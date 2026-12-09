@@ -1191,10 +1191,12 @@ export function splitOrderMainVsCornerAmount(order) {
     return { rawTotal, mainShare: rawTotal, outsidePassThrough: 0, ownerMarkup: 0 };
   }
   const cornersObj = (acct.corners && typeof acct.corners === 'object') ? acct.corners : acct;
+  const cornerStatuses = order?.cornerStatuses || order?.corner_statuses || order?.addressDetails?.cornerStatuses || order?.address_details?.cornerStatuses || {};
   let outsidePassThrough = 0;
   let ownerMarkup = Number(acct.ownerMarkupTotal ?? acct.owner_markup_total ?? 0) || 0;
-  Object.values(cornersObj).forEach(entry => {
+  Object.entries(cornersObj).forEach(([cid, entry]) => {
     if (!entry || typeof entry !== 'object' || entry.cornerType === 'personal') return;
+    if (String(cornerStatuses?.[cid]?.status || '').toLowerCase() === 'rejected') return;
     const netShare = Number(
       entry.netCornerShare ??
       entry.cornerNetShare ??

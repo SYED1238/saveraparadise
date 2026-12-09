@@ -107,7 +107,7 @@ public class WebAppInterface {
             boolean isKitchenAlert = "kitchen_alarm".equals(soundType) ||
                                      "new_order".equals(soundType) ||
                                      "custom_r2".equals(soundType) ||
-                                     (tag != null && tag.startsWith("admin-order-"));
+                                     (tag != null && (tag.startsWith("admin-order-") || tag.startsWith("corner-order-")));
             boolean isAlarmAlert = isKitchenAlert ||
                                    "rider_new_task".equals(soundType) ||
                                    "rider_alarm".equals(soundType) ||
@@ -458,8 +458,21 @@ public class WebAppInterface {
             if (prefs != null) {
                 if (cornerId == null || cornerId.trim().isEmpty()) {
                     prefs.edit().remove("active_corner_id").apply();
+                    if (OrderMonitorService.isAlarmRinging()) {
+                        OrderMonitorService.stopNativeAlarm(false);
+                    }
                 } else {
                     prefs.edit().putString("active_corner_id", cornerId.trim()).apply();
+                    String pkg = context.getPackageName() != null ? context.getPackageName().toLowerCase() : "";
+                    String savedBase = prefs.getString("saved_restaurant_base_url", null);
+                    if (pkg.contains("corner") && savedBase != null && savedBase.startsWith("https://")) {
+                        Intent serviceIntent = new Intent(context, OrderMonitorService.class);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            ContextCompat.startForegroundService(context, serviceIntent);
+                        } else {
+                            context.startService(serviceIntent);
+                        }
+                    }
                 }
             }
         } catch (Exception ignored) {}
