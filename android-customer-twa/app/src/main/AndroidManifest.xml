@@ -47,14 +47,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Digital Asset Links & Deep Linking intent filter -->
+            <!-- Digital Asset Links & Deep Linking intent filter (customer storefront only) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="saveraparadise.foodbliz.in" />
+                    android:host="saveraparadise.foodbliz.in"
+                    android:path="/" />
+                <data
+                    android:scheme="https"
+                    android:host="saveraparadise.foodbliz.in"
+                    android:path="/index.html" />
             </intent-filter>
         </activity>
 
