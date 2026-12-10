@@ -167,4 +167,29 @@ describe('Play Store TWA & Browser Stale-Asset Brick Prevention', () => {
       assert.match(js, /markPortalAppBooted\(\)/, `${jsFile} must call markPortalAppBooted() on boot`);
     }
   });
+
+  it('6. All 5 HTML portals load external CDN stylesheets non-blocking, polyfill ES2019 runtime globals, and wait 22s before boot timeout', () => {
+    const swCode = readProjectFile('public/sw.js');
+    const cacheMatch = swCode.match(/const CACHE_NAME\s*=\s*['"]crispy-pwa-v(\d+)['"]/);
+    assert.ok(cacheMatch && Number(cacheMatch[1]) >= 34, 'sw.js CACHE_NAME must be bumped to >= v34');
+
+    for (const htmlFile of ['index.html', 'admin.html', 'delivery.html', 'owner.html', 'corner.html']) {
+      const html = readProjectFile(htmlFile);
+      assert.match(
+        html,
+        /<link[^>]+fonts\.googleapis\.com\/css2[^>]+media="print"[^>]+onload="this\.media='all'"/,
+        `${htmlFile} must load Google Fonts CSS non-blocking`
+      );
+      assert.match(
+        html,
+        /<link[^>]+cdnjs\.cloudflare\.com\/ajax\/libs\/font-awesome\/6\.5\.1\/css\/all\.min\.css[^>]+media="print"[^>]+onload="this\.media='all'"/,
+        `${htmlFile} must load FontAwesome CSS non-blocking`
+      );
+      assert.match(html, /window\.globalThis\s*=\s*window/, `${htmlFile} must polyfill globalThis for Chrome <71 WebViews`);
+      assert.match(html, /Object\.fromEntries\s*=\s*function/, `${htmlFile} must polyfill Object.fromEntries for Chrome <73 WebViews`);
+      assert.match(html, /Promise\.allSettled\s*=\s*function/, `${htmlFile} must polyfill Promise.allSettled for Chrome <76 WebViews`);
+      assert.match(html, /boot-timeout[\s\S]{0,80}22000/, `${htmlFile} must give slow kitchen networks 22s before boot-timeout`);
+      assert.doesNotMatch(html, /Promise\.all\(jobs\)\.finally\(/, `${htmlFile} inline recovery must avoid .finally() for older WebViews`);
+    }
+  });
 });

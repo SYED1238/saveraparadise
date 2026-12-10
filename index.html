@@ -9,8 +9,11 @@
   
   <!-- Google Fonts: Plus Jakarta Sans & Outfit -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@400;500;600;700;800;900&family=Playfair+Display:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@400;500;600;700;800;900&family=Playfair+Display:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@400;500;600;700;800;900&family=Playfair+Display:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/performanceTier.css">
 
@@ -70,6 +73,49 @@
   <script>
     (function () {
       if (typeof window === 'undefined') return;
+      try {
+        if (typeof globalThis === 'undefined') { window.globalThis = window; }
+        if (typeof Object.fromEntries !== 'function') {
+          Object.fromEntries = function (entries) {
+            var out = {};
+            if (!entries) return out;
+            if (typeof Symbol === 'function' && Symbol.iterator && typeof entries[Symbol.iterator] === 'function') {
+              var it = entries[Symbol.iterator](), step;
+              while (!(step = it.next()).done) {
+                var pair = step.value;
+                if (pair) out[pair[0]] = pair[1];
+              }
+              return out;
+            }
+            for (var i = 0; i < entries.length; i++) {
+              if (entries[i]) out[entries[i][0]] = entries[i][1];
+            }
+            return out;
+          };
+        }
+        if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+          Promise.allSettled = function (list) {
+            var items = [];
+            if (list) {
+              if (typeof Symbol === 'function' && Symbol.iterator && typeof list[Symbol.iterator] === 'function' && typeof Array.from === 'function') {
+                items = Array.from(list);
+              } else {
+                items = Array.prototype.slice.call(list);
+              }
+            }
+            return Promise.all(items.map(function (item) {
+              return Promise.resolve(item).then(
+                function (value) { return { status: 'fulfilled', value: value }; },
+                function (reason) { return { status: 'rejected', reason: reason }; }
+              );
+            }));
+          };
+        }
+        var asyncLinks = document.querySelectorAll('link[media="print"][rel="stylesheet"]');
+        for (var li = 0; li < asyncLinks.length; li++) {
+          if (asyncLinks[li].sheet) asyncLinks[li].media = 'all';
+        }
+      } catch (e) {}
       var RECOVERY_KEY = 'savera_boot_recovery_state';
       var recoveryTriggered = false;
 
@@ -96,7 +142,8 @@
         var now = Date.now();
         var prev = readState();
         var count = (prev && Number(prev.ts) > 0 && (now - Number(prev.ts) < 90000)) ? (Number(prev.count) || 0) : 0;
-        if (count >= 2) {
+        var maxRetries = reason === 'boot-timeout' ? 1 : 2;
+        if (count >= maxRetries) {
           document.documentElement.classList.add('savera-boot-fallback');
           return;
         }
@@ -133,7 +180,7 @@
           }
         } catch (e) {}
 
-        Promise.all(jobs).finally(function () {
+        function finishReload() {
           try {
             var baseSearch = String(window.location.search || '')
               .replace(/([?&])_fresh=\d+&?/g, '$1')
@@ -144,7 +191,8 @@
           } catch (e) {
             window.location.reload();
           }
-        });
+        }
+        Promise.all(jobs).then(finishReload, finishReload);
       }
 
       // 1. Immediate detection if hashed JS/CSS module fails (404 or SPA HTML MIME mismatch)
@@ -160,7 +208,10 @@
           }
         }
         if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
-            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1) {
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('SyntaxError') !== -1 ||
+            msg.indexOf('globalThis') !== -1) {
           clearStaleCachesAndReload('module-mime-error');
         }
       }, true);
@@ -177,10 +228,16 @@
 
       // 2. Watchdog if bundle hangs or fails silently before initStorefrontApp finishes
       setTimeout(function () {
+        if (window.__saveraAppBooted !== true && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          document.documentElement.classList.add('savera-boot-fallback');
+        }
+      }, 6500);
+
+      setTimeout(function () {
         if (window.__saveraAppBooted !== true) {
           clearStaleCachesAndReload('boot-timeout');
         }
-      }, 6500);
+      }, 22000);
     })();
   </script>
   <!-- Cloudflare Turnstile Invisible Bot Protection -->
