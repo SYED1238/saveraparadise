@@ -39,7 +39,8 @@ import {
   setStaffSessionActive,
   clearStaffSession,
   verifyStaffPin,
-  ensureAdminToken
+  ensureAdminToken,
+  markPortalAppBooted
 } from './securityUtils.js';
 import { initIosPasscodeLock } from './passcodeLockService.js';
 import { requestWakeLock, releaseWakeLock, isWakeLockActive, onWakeLockChange } from './wakeLockService.js';
@@ -13332,6 +13333,7 @@ const initAdminApp = () => {
     isOpen: () => activeView && activeView !== 'view-orders',
     close: () => switchView('view-orders', false)
   });
+  markPortalAppBooted();
 };
 
 if (typeof document !== 'undefined') {

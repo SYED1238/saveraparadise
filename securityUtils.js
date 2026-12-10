@@ -566,3 +566,28 @@ export async function verifyStaffPin(role, inputPin, options = {}) {
 
   return false;
 }
+
+/**
+ * Signals to the inline HTML boot-recovery watchdog that the portal ES module booted cleanly,
+ * clears any stale _fresh query parameter, and resets boot recovery retry counters.
+ */
+export function markPortalAppBooted() {
+  if (typeof window === 'undefined') return;
+  window.__saveraAppBooted = true;
+  try {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.classList.add('savera-booted');
+      document.documentElement.classList.remove('savera-boot-fallback');
+    }
+    const cleanParams = new URLSearchParams(window.location.search);
+    if (cleanParams.has('_fresh')) {
+      cleanParams.delete('_fresh');
+      const nextSearch = cleanParams.toString();
+      const cleanUrl = window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + (window.location.hash || '');
+      window.history.replaceState(window.history.state, '', cleanUrl);
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('savera_boot_recovery_state');
+    }
+  } catch {}
+}

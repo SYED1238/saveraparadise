@@ -29,7 +29,8 @@ import {
   setStaffSessionActive,
   clearStaffSession,
   verifyStaffPin,
-  ensureAdminToken
+  ensureAdminToken,
+  markPortalAppBooted
 } from './securityUtils.js';
 import { initIosPasscodeLock } from './passcodeLockService.js';
 import { requestWakeLock, releaseWakeLock } from './wakeLockService.js';
@@ -6923,6 +6924,7 @@ const initDeliveryApp = () => {
   initRiderAutoUpdateMonitor();
   checkRiderSession();
   attachBagInputListeners();
+  markPortalAppBooted();
 
   // Handle Cashfree doorstep UPI redirect return (?payment_return=1&cf_order_id=...)
   try {

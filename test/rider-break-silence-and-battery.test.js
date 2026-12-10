@@ -465,7 +465,7 @@ test('Rider Off-Duty / On-Break Complete Silence & Battery/Log Preservation', as
 
     // 1. Play App Update SDK 2.1.0 & bumped Play flavors
     assert.match(buildGradle, /com\.google\.android\.play:app-update:2\.1\.0/);
-    assert.match(buildGradle, /applicationId "com\.foodbliz\.kitchen"[\s\S]*versionCode 3/);
+    assert.match(buildGradle, /applicationId "com\.foodbliz\.kitchen"[\s\S]*versionCode 4[\s\S]*versionName "1\.0\.3"/);
     assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 18/);
 
     // 2. MainActivity restricts Play In-App Updates to Play Store flavors ("foodbliz") and uses IMMEDIATE flow

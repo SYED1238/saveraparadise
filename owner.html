@@ -52,6 +52,197 @@
       });
     })();
   </script>
+  <style>
+    .savera-boot-fallback-banner {
+      display: none;
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      z-index: 1000001;
+      background: #1C1917;
+      color: #FAF9F6;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    html.savera-boot-fallback:not(.savera-booted) .savera-boot-fallback-banner {
+      display: flex !important;
+    }
+    .savera-boot-fallback-btn {
+      flex-shrink: 0;
+      border: none;
+      border-radius: 10px;
+      background: #F59E0B;
+      color: #1C1410;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding: 8px 14px;
+      cursor: pointer;
+    }
+  </style>
+  <script>
+    (function () {
+      if (typeof window === 'undefined') return;
+      var RECOVERY_KEY = 'savera_boot_recovery_state';
+      var recoveryTriggered = false;
+
+      function readState() {
+        try {
+          var raw = sessionStorage.getItem(RECOVERY_KEY);
+          return raw ? JSON.parse(raw) : { count: 0, ts: 0 };
+        } catch (e) {
+          return { count: 0, ts: 0 };
+        }
+      }
+
+      function writeState(state) {
+        try {
+          sessionStorage.setItem(RECOVERY_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }
+
+      function purgeCachesAndReload(forceResetCount) {
+        if (forceResetCount) {
+          try { sessionStorage.removeItem(RECOVERY_KEY); } catch (e) {}
+        }
+        var jobs = [];
+        try {
+          if ('caches' in window && typeof caches.keys === 'function') {
+            jobs.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) {
+                  return k !== 'savera-map-tiles-v1' ? caches.delete(k).catch(function () {}) : Promise.resolve();
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        try {
+          if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (reg) {
+                  return reg.unregister().catch(function () {});
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        Promise.all(jobs).finally(function () {
+          try {
+            var baseSearch = String(window.location.search || '')
+              .replace(/([?&])_fresh=\d+&?/g, '$1')
+              .replace(/[?&]$/, '');
+            var sep = baseSearch ? '&' : '?';
+            var nextUrl = window.location.pathname + baseSearch + sep + '_fresh=' + Date.now() + (window.location.hash || '');
+            window.location.replace(nextUrl);
+          } catch (e) {
+            window.location.reload();
+          }
+        });
+      }
+
+      function showFallbackBanner(isOffline) {
+        document.documentElement.classList.add('savera-boot-fallback');
+        var mount = function () {
+          if (window.__saveraAppBooted === true) return;
+          if (!document.body || document.getElementById('savera-boot-fallback-banner')) return;
+          var banner = document.createElement('div');
+          banner.id = 'savera-boot-fallback-banner';
+          banner.className = 'savera-boot-fallback-banner';
+          banner.setAttribute('role', 'alert');
+          var msg = document.createElement('span');
+          msg.textContent = isOffline
+            ? 'Offline — check internet connection and tap Retry.'
+            : 'Portal failed to finish loading. Tap Retry to refresh.';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'savera-boot-fallback-btn';
+          btn.textContent = 'Retry';
+          btn.onclick = function () {
+            btn.disabled = true;
+            btn.textContent = 'Reloading...';
+            purgeCachesAndReload(true);
+          };
+          banner.appendChild(msg);
+          banner.appendChild(btn);
+          document.body.appendChild(banner);
+        };
+        if (document.body) {
+          mount();
+        } else if (document.addEventListener) {
+          document.addEventListener('DOMContentLoaded', mount);
+        }
+      }
+
+      function clearStaleCachesAndReload(reason) {
+        if (window.__saveraAppBooted === true || recoveryTriggered) return;
+        var host = window.location && window.location.hostname;
+        if (host === 'localhost' || host === '127.0.0.1') return;
+
+        var now = Date.now();
+        var prev = readState();
+        var count = (prev && Number(prev.ts) > 0 && (now - Number(prev.ts) < 90000)) ? (Number(prev.count) || 0) : 0;
+        if (count >= 2) {
+          showFallbackBanner(false);
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showFallbackBanner(true);
+          return;
+        }
+
+        recoveryTriggered = true;
+        writeState({ count: count + 1, ts: now, reason: reason });
+        purgeCachesAndReload(false);
+      }
+
+      window.addEventListener('error', function (evt) {
+        if (window.__saveraAppBooted === true) return;
+        var target = evt && evt.target;
+        var msg = String((evt && evt.message) || '');
+        if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+          var url = String(target.src || target.href || '');
+          if (url.indexOf('/assets/') !== -1 || url.indexOf('/admin.js') !== -1 || url.indexOf('/delivery.js') !== -1 || url.indexOf('/owner.js') !== -1 || url.indexOf('/corner.js') !== -1) {
+            clearStaleCachesAndReload('asset-load-error');
+            return;
+          }
+        }
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('SyntaxError') !== -1) {
+          clearStaleCachesAndReload('module-mime-error');
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (evt) {
+        if (window.__saveraAppBooted === true) return;
+        var reason = evt && evt.reason;
+        var msg = String((reason && reason.message) || reason || '');
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1) {
+          clearStaleCachesAndReload('module-rejection');
+        }
+      });
+
+      setTimeout(function () {
+        if (window.__saveraAppBooted !== true) {
+          clearStaleCachesAndReload('boot-timeout');
+        }
+      }, 6500);
+    })();
+  </script>
 </head>
 <body class="owner-body">
 

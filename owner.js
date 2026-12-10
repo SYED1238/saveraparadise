@@ -12,7 +12,8 @@ import {
   isStaffSessionActive,
   setStaffSessionActive,
   clearStaffSession,
-  ensureAdminToken
+  ensureAdminToken,
+  markPortalAppBooted
 } from './securityUtils.js';
 import {
   showSamsungToast,
@@ -599,6 +600,7 @@ if (typeof document !== 'undefined') {
     isOpen: () => activeView && activeView !== 'view-overview',
     close: () => switchOwnerView('view-overview', false)
   });
+  markPortalAppBooted();
   };
 
   if (document.readyState === 'loading') {

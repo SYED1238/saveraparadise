@@ -142,4 +142,29 @@ describe('Play Store TWA & Browser Stale-Asset Brick Prevention', () => {
     assert.match(mainJs, /cleanParams\.has\('_fresh'\)/);
     assert.match(mainJs, /try\s*\{\s*renderCart\(\);\s*\}\s*catch/);
   });
+
+  it('5. vite.config.js sets ES2019/Chrome70 compatibility target and all portal HTML/JS pairs wire inline boot recovery', async () => {
+    const viteConfig = readProjectFile('vite.config.js');
+    assert.match(viteConfig, /target:\s*\[\s*['"]es2019['"]\s*,\s*['"]chrome70['"]\s*\]/);
+    assert.match(viteConfig, /cssTarget:\s*['"]chrome70['"]/);
+
+    const { markPortalAppBooted } = await import('../securityUtils.js');
+    assert.equal(typeof markPortalAppBooted, 'function');
+
+    for (const [htmlFile, jsFile] of [
+      ['admin.html', 'admin.js'],
+      ['delivery.html', 'delivery.js'],
+      ['owner.html', 'owner.js'],
+      ['corner.html', 'corner.js']
+    ]) {
+      const html = readProjectFile(htmlFile);
+      const js = readProjectFile(jsFile);
+      assert.match(html, /savera_boot_recovery_state/, `${htmlFile} must track boot recovery state`);
+      assert.match(html, /window\.__saveraAppBooted/, `${htmlFile} must check __saveraAppBooted`);
+      assert.match(html, /savera-boot-fallback-banner/, `${htmlFile} must provide visible Retry fallback banner`);
+      assert.match(html, /asset-load-error/, `${htmlFile} must detect asset load failures`);
+      assert.match(html, /module-mime-error/, `${htmlFile} must detect module MIME/syntax failures`);
+      assert.match(js, /markPortalAppBooted\(\)/, `${jsFile} must call markPortalAppBooted() on boot`);
+    }
+  });
 });

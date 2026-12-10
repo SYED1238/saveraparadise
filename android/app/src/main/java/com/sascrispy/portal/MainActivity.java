@@ -9,21 +9,34 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.location.LocationManager;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.TextView;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
@@ -55,6 +68,12 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private ProgressBar progressBar;
     private SwipeRefreshLayout swipeRefresh;
+    private LinearLayout errorOverlay;
+    private TextView errorTitleView;
+    private TextView errorDetailView;
+    private Button btnErrorResetUrl;
+    private boolean mainFrameLoadFailed = false;
+    private int renderCrashCount = 0;
     private static final int PERMISSION_REQUEST_CODE = 1001;
     private static final int GPS_ENABLE_REQUEST_CODE = 1003;
     private static final long PLAY_UPDATE_RECHECK_MS = 15 * 60 * 1000L;
@@ -253,11 +272,240 @@ public class MainActivity extends AppCompatActivity {
         }
 
         swipeRefresh.setOnRefreshListener(() -> {
-            if (webView != null) {
-                webView.evaluateJavascript("try { localStorage.setItem('quickbite_pending_gps_resync', Date.now().toString()); } catch(e){}", null);
+            final boolean hadFailure = mainFrameLoadFailed;
+            hideWebErrorOverlay();
+            mainFrameLoadFailed = false;
+            if (webView == null) {
+                rebuildWebViewAndLoad(resolveTargetPortalUrl());
+                return;
+            }
+            webView.evaluateJavascript("try { localStorage.setItem('quickbite_pending_gps_resync', Date.now().toString()); } catch(e){}", null);
+            String currentOrTarget = (lastKnownUrl != null && lastKnownUrl.startsWith("http"))
+                ? lastKnownUrl
+                : resolveTargetPortalUrl();
+            if (hadFailure) {
+                webView.loadUrl(currentOrTarget);
+            } else {
                 webView.reload();
             }
         });
+    }
+
+    private String resolveTargetPortalUrl() {
+        String targetUrl = getString(R.string.portal_url);
+        String pkg = getPackageName().toLowerCase();
+        boolean isRiderPackage = pkg.contains("rider");
+        boolean isKitchenPlayPackage = pkg.contains("foodbliz.kitchen");
+        boolean isCornerPlayPackage = pkg.contains("foodbliz.corner");
+        try {
+            android.content.SharedPreferences prefs = getSharedPreferences("savera_kitchen_prefs", MODE_PRIVATE);
+            String savedBase = prefs != null ? prefs.getString("saved_restaurant_base_url", null) : null;
+            if (savedBase != null && savedBase.startsWith("https://")) {
+                String cleanBase = savedBase.replaceAll("/+$", "");
+                if (isRiderPackage) return cleanBase + "/delivery";
+                if (isKitchenPlayPackage) return cleanBase + "/admin";
+                if (isCornerPlayPackage) return cleanBase + "/corner";
+            }
+        } catch (Exception ignored) {}
+        return targetUrl;
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp,
+            getResources().getDisplayMetrics()
+        ));
+    }
+
+    private void ensureErrorOverlay() {
+        if (errorOverlay != null || swipeRefresh == null) return;
+        ViewGroup parent = (ViewGroup) swipeRefresh.getParent();
+        if (parent == null) return;
+
+        errorOverlay = new LinearLayout(this);
+        errorOverlay.setOrientation(LinearLayout.VERTICAL);
+        errorOverlay.setGravity(Gravity.CENTER);
+        errorOverlay.setBackgroundColor(Color.parseColor("#140D0A"));
+        errorOverlay.setPadding(dpToPx(24), dpToPx(24), dpToPx(24), dpToPx(24));
+        errorOverlay.setClickable(true);
+        errorOverlay.setFocusable(true);
+        errorOverlay.setVisibility(View.GONE);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dpToPx(22), dpToPx(24), dpToPx(22), dpToPx(22));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.parseColor("#1F1612"));
+        cardBg.setCornerRadius(dpToPx(18));
+        cardBg.setStroke(dpToPx(1), Color.parseColor("#44352C"));
+        card.setBackground(cardBg);
+
+        errorTitleView = new TextView(this);
+        errorTitleView.setTextColor(Color.parseColor("#FAF9F6"));
+        errorTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        errorTitleView.setTypeface(null, android.graphics.Typeface.BOLD);
+        errorTitleView.setGravity(Gravity.CENTER);
+        errorTitleView.setText("Unable to load portal");
+        card.addView(errorTitleView);
+
+        errorDetailView = new TextView(this);
+        errorDetailView.setTextColor(Color.parseColor("#D6D3D1"));
+        errorDetailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        errorDetailView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        detailParams.topMargin = dpToPx(10);
+        detailParams.bottomMargin = dpToPx(18);
+        card.addView(errorDetailView, detailParams);
+
+        Button btnRetry = new Button(this);
+        btnRetry.setText("Retry Connection");
+        btnRetry.setAllCaps(false);
+        btnRetry.setTextColor(Color.parseColor("#1C1410"));
+        btnRetry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        btnRetry.setTypeface(null, android.graphics.Typeface.BOLD);
+        GradientDrawable retryBg = new GradientDrawable();
+        retryBg.setColor(Color.parseColor("#F59E0B"));
+        retryBg.setCornerRadius(dpToPx(12));
+        btnRetry.setBackground(retryBg);
+        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dpToPx(48)
+        );
+        btnRetry.setOnClickListener(v -> retryPortalLoad());
+        card.addView(btnRetry, retryParams);
+
+        btnErrorResetUrl = new Button(this);
+        btnErrorResetUrl.setText("Switch Partner Code");
+        btnErrorResetUrl.setAllCaps(false);
+        btnErrorResetUrl.setTextColor(Color.parseColor("#FDE68A"));
+        btnErrorResetUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        GradientDrawable resetBg = new GradientDrawable();
+        resetBg.setColor(Color.TRANSPARENT);
+        resetBg.setCornerRadius(dpToPx(12));
+        resetBg.setStroke(dpToPx(1), Color.parseColor("#574337"));
+        btnErrorResetUrl.setBackground(resetBg);
+        btnErrorResetUrl.setVisibility(View.GONE);
+        LinearLayout.LayoutParams resetParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dpToPx(42)
+        );
+        resetParams.topMargin = dpToPx(10);
+        btnErrorResetUrl.setOnClickListener(v -> {
+            try {
+                android.content.SharedPreferences prefs = getSharedPreferences("savera_kitchen_prefs", MODE_PRIVATE);
+                if (prefs != null) {
+                    prefs.edit()
+                        .remove("saved_restaurant_base_url")
+                        .remove("active_staff_token")
+                        .remove("active_corner_id")
+                        .apply();
+                }
+            } catch (Exception ignored) {}
+            hideWebErrorOverlay();
+            mainFrameLoadFailed = false;
+            String baseLauncherUrl = getString(R.string.portal_url);
+            lastKnownUrl = baseLauncherUrl;
+            if (webView == null) {
+                rebuildWebViewAndLoad(baseLauncherUrl);
+            } else {
+                webView.loadUrl(baseLauncherUrl);
+            }
+        });
+        card.addView(btnErrorResetUrl, resetParams);
+
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+            dpToPx(340),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        errorOverlay.addView(card, cardParams);
+
+        ViewGroup.LayoutParams overlayParams = new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        );
+        parent.addView(errorOverlay, overlayParams);
+    }
+
+    private void showWebErrorOverlay(final String title, final String detail, final boolean allowPartnerReset) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            mainFrameLoadFailed = true;
+            if (progressBar != null) progressBar.setVisibility(View.GONE);
+            if (swipeRefresh != null) swipeRefresh.setRefreshing(false);
+            ensureErrorOverlay();
+            if (errorOverlay == null) return;
+            if (errorTitleView != null) {
+                errorTitleView.setText(title != null && !title.isEmpty() ? title : "Unable to load portal");
+            }
+            if (errorDetailView != null) {
+                errorDetailView.setText(detail != null && !detail.isEmpty() ? detail : "Check your internet connection and tap Retry.");
+            }
+            if (btnErrorResetUrl != null) {
+                boolean isMultiTenant = getPackageName() != null && getPackageName().toLowerCase().startsWith("com.foodbliz.");
+                boolean hasSavedBase = false;
+                if (isMultiTenant && allowPartnerReset) {
+                    try {
+                        android.content.SharedPreferences prefs = getSharedPreferences("savera_kitchen_prefs", MODE_PRIVATE);
+                        String savedBase = prefs != null ? prefs.getString("saved_restaurant_base_url", null) : null;
+                        hasSavedBase = savedBase != null && !savedBase.trim().isEmpty();
+                    } catch (Exception ignored) {}
+                }
+                btnErrorResetUrl.setVisibility(hasSavedBase ? View.VISIBLE : View.GONE);
+            }
+            errorOverlay.setVisibility(View.VISIBLE);
+            errorOverlay.bringToFront();
+        });
+    }
+
+    private void hideWebErrorOverlay() {
+        runOnUiThread(() -> {
+            if (errorOverlay != null && errorOverlay.getVisibility() != View.GONE) {
+                errorOverlay.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    private void retryPortalLoad() {
+        hideWebErrorOverlay();
+        mainFrameLoadFailed = false;
+        if (progressBar != null) {
+            progressBar.setVisibility(View.VISIBLE);
+        }
+        String retryUrl = (lastKnownUrl != null && lastKnownUrl.startsWith("http"))
+            ? lastKnownUrl
+            : resolveTargetPortalUrl();
+        if (webView == null) {
+            rebuildWebViewAndLoad(retryUrl);
+            return;
+        }
+        webView.loadUrl(retryUrl);
+    }
+
+    private void rebuildWebViewAndLoad(final String urlToLoad) {
+        if (swipeRefresh == null || isFinishing() || isDestroyed()) return;
+        if (webView != null) {
+            try {
+                swipeRefresh.removeView(webView);
+                webView.destroy();
+            } catch (Exception ignored) {}
+            webView = null;
+        }
+        WebView freshWebView = new WebView(this);
+        freshWebView.setId(R.id.webView);
+        swipeRefresh.addView(freshWebView, 0, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        webView = freshWebView;
+        setupWebView();
+        String target = (urlToLoad != null && urlToLoad.startsWith("http")) ? urlToLoad : resolveTargetPortalUrl();
+        lastKnownUrl = target;
+        webView.loadUrl(target);
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -293,6 +541,7 @@ public class MainActivity extends AppCompatActivity {
                 if (url != null && !url.isEmpty()) {
                     lastKnownUrl = url;
                 }
+                mainFrameLoadFailed = false;
             }
 
             @Override
@@ -340,10 +589,119 @@ public class MainActivity extends AppCompatActivity {
                 }
                 progressBar.setVisibility(View.GONE);
                 swipeRefresh.setRefreshing(false);
+                if (!mainFrameLoadFailed) {
+                    renderCrashCount = 0;
+                    hideWebErrorOverlay();
+                }
                 syncNativeAcknowledgedAlarmsToWebView();
                 if (OrderMonitorService.consumePendingWebAlarmStopSync()) {
                     triggerWebAlarmStop();
                 }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request != null && !request.isForMainFrame()) {
+                    return;
+                }
+                String desc = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null && error.getDescription() != null)
+                    ? error.getDescription().toString()
+                    : "Connection failed";
+                int code = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null) ? error.getErrorCode() : -1;
+                showWebErrorOverlay(
+                    "Connection Failed",
+                    desc + " (code " + code + "). Check Wi-Fi/data and tap Retry.",
+                    true
+                );
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                super.onReceivedError(view, errorCode, description, failingUrl);
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                    String desc = (description != null && !description.isEmpty()) ? description : "Connection failed";
+                    showWebErrorOverlay(
+                        "Connection Failed",
+                        desc + " (code " + errorCode + "). Check Wi-Fi/data and tap Retry.",
+                        true
+                    );
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (request == null || !request.isForMainFrame() || errorResponse == null) {
+                    return;
+                }
+                int statusCode = errorResponse.getStatusCode();
+                if (statusCode >= 400) {
+                    String reason = errorResponse.getReasonPhrase();
+                    String msg = (reason != null && !reason.isEmpty() ? reason + " — " : "")
+                        + "Portal returned HTTP " + statusCode + ". Tap Retry in a moment.";
+                    showWebErrorOverlay("Portal Error (HTTP " + statusCode + ")", msg, true);
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                if (handler != null) {
+                    handler.cancel();
+                }
+                boolean isMainOrPortalHost = true;
+                try {
+                    if (error != null && error.getUrl() != null) {
+                        Uri sslUri = Uri.parse(error.getUrl());
+                        String sslHost = sslUri != null ? sslUri.getHost() : null;
+                        if (sslHost != null && !isTrustedPortalHost(sslHost)) {
+                            isMainOrPortalHost = false;
+                        }
+                    }
+                } catch (Exception ignored) {}
+                if (isMainOrPortalHost) {
+                    showWebErrorOverlay(
+                        "Secure Connection Error",
+                        "HTTPS certificate check failed. Verify the tablet's date/time and Wi-Fi network, then tap Retry.",
+                        false
+                    );
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                android.util.Log.w("MainActivity", "WebView renderer gone; didCrash=" +
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash()));
+                final String recoveryUrl = (lastKnownUrl != null && lastKnownUrl.startsWith("http"))
+                    ? lastKnownUrl
+                    : resolveTargetPortalUrl();
+                renderCrashCount++;
+                final boolean autoRecover = renderCrashCount <= 1;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (view != null && swipeRefresh != null) {
+                        try {
+                            swipeRefresh.removeView(view);
+                        } catch (Exception ignored) {}
+                    }
+                    if (view != null) {
+                        try {
+                            view.destroy();
+                        } catch (Exception ignored) {}
+                    }
+                    webView = null;
+                    if (autoRecover) {
+                        rebuildWebViewAndLoad(recoveryUrl);
+                    } else {
+                        showWebErrorOverlay(
+                            "WebView Renderer Stopped",
+                            "The tablet ran low on display memory. Tap Retry to reload the kitchen portal.",
+                            false
+                        );
+                    }
+                });
+                return true;
             }
 
             @Override

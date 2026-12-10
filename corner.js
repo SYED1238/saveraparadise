@@ -6,7 +6,8 @@ import {
   clearStaffSession,
   ensureAdminToken,
   escapeHtml,
-  sanitizeUrl
+  sanitizeUrl,
+  markPortalAppBooted
 } from './securityUtils.js';
 import {
   startKitchenAlarmAudio,
@@ -1755,6 +1756,7 @@ async function init() {
       await bootCornerPortal();
     }
   });
+  markPortalAppBooted();
 
   if (isStaffSessionActive('corner')) {
     const validToken = await ensureAdminToken('corner');

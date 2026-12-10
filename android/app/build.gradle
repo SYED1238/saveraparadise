@@ -53,8 +53,8 @@ android {
         kitchenPlay {
             dimension "portal"
             applicationId "com.foodbliz.kitchen"
-            versionCode 3
-            versionName "1.0.2"
+            versionCode 4
+            versionName "1.0.3"
             resValue "string", "app_name", "FoodBliz Kitchen"
             resValue "string", "portal_url", "https://kitchen.foodbliz.in"
             resValue "color", "theme_color", "#1C1410"

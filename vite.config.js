@@ -987,6 +987,8 @@ export default defineConfig({
   plugins: [r2DevMiddlewarePlugin(), appVersionManifestPlugin()],
   envPrefix: ['VITE_'],
   build: {
+    target: ['es2019', 'chrome70'],
+    cssTarget: 'chrome70',
     sourcemap: false,
     minify: 'oxc',
     rolldownOptions: {

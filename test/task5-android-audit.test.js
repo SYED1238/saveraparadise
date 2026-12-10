@@ -193,4 +193,16 @@ test('Task 5: Android APK Security, Background Alarms & CI Keystore', async (t) 
     assert.match(styleCss, /html\s*\{[\s\S]*?touch-action:\s*pan-x pan-y;/);
     assert.match(cornerCss, /html\s*\{[\s\S]*?touch-action:\s*pan-x pan-y;/);
   });
+
+  await t.test('14. MainActivity implements WebView error/HTTP/SSL/renderer-crash retry UI and bumps kitchenPlay to 1.0.3 (v4)', () => {
+    assert.match(mainActivity, /public\s+void\s+onReceivedError\s*\(\s*WebView\s+view,\s*WebResourceRequest\s+request,\s*WebResourceError\s+error\s*\)/);
+    assert.match(mainActivity, /public\s+void\s+onReceivedHttpError\s*\(\s*WebView\s+view,\s*WebResourceRequest\s+request,\s*WebResourceResponse\s+errorResponse\s*\)/);
+    assert.match(mainActivity, /public\s+void\s+onReceivedSslError\s*\(\s*WebView\s+view,\s*SslErrorHandler\s+handler,\s*SslError\s+error\s*\)/);
+    assert.match(mainActivity, /onReceivedSslError[\s\S]*?handler\.cancel\(\)/);
+    assert.doesNotMatch(mainActivity, /handler\.proceed\(\)/);
+    assert.match(mainActivity, /public\s+boolean\s+onRenderProcessGone\s*\(\s*WebView\s+view,\s*RenderProcessGoneDetail\s+detail\s*\)/);
+    assert.match(mainActivity, /showWebErrorOverlay\(/);
+    assert.match(mainActivity, /rebuildWebViewAndLoad\(/);
+    assert.match(buildGradle, /applicationId\s+"com\.foodbliz\.kitchen"[\s\S]*?versionCode\s+4[\s\S]*?versionName\s+"1\.0\.3"/);
+  });
 });
