@@ -174,6 +174,20 @@ function extractCornerOrderFields(remote = {}, local = null) {
   };
 }
 
+function resolveLocalCancelOverrideAddressDetails(remoteAddressDetails = null, local = null) {
+  const base = {
+    ...(remoteAddressDetails && typeof remoteAddressDetails === 'object' ? remoteAddressDetails : {}),
+    ...((local?.addressDetails || local?.address_details) && typeof (local?.addressDetails || local?.address_details) === 'object'
+      ? (local?.addressDetails || local?.address_details)
+      : {})
+  };
+  delete base.riderPickupStage;
+  delete base.riderAssignedAt;
+  delete base.waitingStartedAt;
+  base.riderWaitingAtDoorstep = false;
+  return Object.keys(base).length > 0 ? base : null;
+}
+
 export const DEFAULT_PAYOUT_CONFIG = {
   activeMethod: 'tiered_standard', // 'tiered_standard' | 'tiered_milestone' | 'flat_linear'
   tieredStandard: {
@@ -3844,11 +3858,14 @@ class QuickBiteDataService {
             const remoteRank = remote.status && ORDER_STATUS_RANKS[remote.status] !== undefined ? ORDER_STATUS_RANKS[remote.status] : -1;
             const localRank = local?.status && ORDER_STATUS_RANKS[local.status] !== undefined ? ORDER_STATUS_RANKS[local.status] : -1;
 
+            const isStaffLocalCancel = local?.cancelledBy === 'admin' || local?.cancelledBy === 'owner';
             if (hasPendingStatus) {
               if (local?.status === 'cancelled') {
                 if (remote.status === 'cancelled') {
                   delete local.pendingStatusSync;
-                } else if (['cooking', 'ready_for_pickup', 'on_the_way', 'delivered'].includes(remote.status)) {
+                } else if (isStaffLocalCancel
+                  ? ['delivered', 'undelivered'].includes(remote.status)
+                  : ['cooking', 'ready_for_pickup', 'on_the_way', 'delivered'].includes(remote.status)) {
                   delete local.pendingStatusSync;
                 }
               } else if (remoteRank >= localRank) {
@@ -3856,7 +3873,11 @@ class QuickBiteDataService {
               }
             }
 
-            const isStaleAcceptedRemote = local?.status === 'cancelled' && (remote.status === 'accepted' || remote.status === 'pending');
+            const isStaleAcceptedRemote = local?.status === 'cancelled' && (
+              remote.status === 'accepted' ||
+              remote.status === 'pending' ||
+              (isStaffLocalCancel && (remote.status === 'cooking' || remote.status === 'ready_for_pickup' || remote.status === 'on_the_way'))
+            );
             const canOverride = (localRank > remoteRank || isStaleAcceptedRemote);
             const preserveLocalStatus = ((hasPendingStatus || isOptimistic) && canOverride) && remote.status !== 'cancelled';
             let effectiveStatus = preserveLocalStatus
@@ -3865,6 +3886,7 @@ class QuickBiteDataService {
             const effectiveStepIndex = (preserveLocalStatus && local && typeof local.stepIndex === 'number')
               ? local.stepIndex
               : (STATUS_TO_STEP_INDEX[effectiveStatus] !== undefined ? STATUS_TO_STEP_INDEX[effectiveStatus] : (typeof remote.step_index === 'number' ? remote.step_index : 0));
+            const isLocalCancelOverride = Boolean(preserveLocalStatus && effectiveStatus === 'cancelled');
             const isOptimisticStage1 = Boolean(
               isOptimistic &&
               local?.riderPickupStage === 'going_to_restaurant' &&
@@ -3874,9 +3896,11 @@ class QuickBiteDataService {
             );
             const remotePickupStage = remote.address_details?.riderPickupStage ||
               (effectiveStatus === 'on_the_way' ? 'picked_up' : (remote.assigned_rider_pin && effectiveStatus === 'ready_for_pickup' ? 'going_to_restaurant' : null));
-            const effectivePickupStage = isOptimisticStage1
-              ? local.riderPickupStage
-              : (remotePickupStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null));
+            const effectivePickupStage = isLocalCancelOverride
+              ? null
+              : (isOptimisticStage1
+                ? local.riderPickupStage
+                : (remotePickupStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null)));
             const isRemoteGoingToStore = Boolean(
               (remote.assigned_rider_pin || isOptimisticStage1) &&
               effectivePickupStage === 'going_to_restaurant' &&
@@ -3888,8 +3912,16 @@ class QuickBiteDataService {
                 ? (remote.status_label || local?.statusLabel || 'Rider Going to Restaurant')
                 : (STATUS_TO_LABEL_MAP[effectiveStatus] || remote.status_label || local?.statusLabel || 'Accepted'));
             const effectiveEta = ((preserveLocalStatus || isOptimisticStage1) && local?.eta) ? local.eta : (remote.eta || local?.eta || '20 - 30 Minutes');
-            const isWaitingAtDoorstep = (Boolean(remote.cancellation_reason && remote.cancellation_reason.includes('[DOORSTEP_WAIT]') && effectiveStatus === 'on_the_way')) || Boolean(isOptimistic && local?.riderWaitingAtDoorstep);
-            const waitingStartedAt = remote.address_details?.waitingStartedAt || local?.waitingStartedAt || (isWaitingAtDoorstep ? Date.now() : null);
+            const isWaitingAtDoorstep = effectiveStatus !== 'cancelled' && (
+              (Boolean(remote.cancellation_reason && remote.cancellation_reason.includes('[DOORSTEP_WAIT]') && effectiveStatus === 'on_the_way')) ||
+              Boolean(isOptimistic && local?.riderWaitingAtDoorstep)
+            );
+            const waitingStartedAt = effectiveStatus === 'cancelled'
+              ? null
+              : (remote.address_details?.waitingStartedAt || local?.waitingStartedAt || (isWaitingAtDoorstep ? Date.now() : null));
+            const effectiveAddressDetails = isLocalCancelOverride
+              ? resolveLocalCancelOverrideAddressDetails(remote.address_details, local)
+              : (remote.address_details || local?.addressDetails || null);
 
             const mergedOrder = {
               ...(local || {}),
@@ -3923,32 +3955,50 @@ class QuickBiteDataService {
               paymentStatus: remote.payment_status || local?.paymentStatus || 'Cash on Delivery',
               cfOrderId: remote.cf_order_id || local?.cfOrderId || null,
               cfPaymentId: remote.cf_payment_id || local?.cfPaymentId || null,
-              cfPaymentStatus: remote.cf_payment_status || local?.cfPaymentStatus || null,
+              cfPaymentStatus: isLocalCancelOverride
+                ? (local?.cfPaymentStatus || local?.cf_payment_status || remote.cf_payment_status || null)
+                : (remote.cf_payment_status || local?.cfPaymentStatus || null),
+              cf_payment_status: isLocalCancelOverride
+                ? (local?.cf_payment_status || local?.cfPaymentStatus || remote.cf_payment_status || null)
+                : (remote.cf_payment_status || local?.cf_payment_status || local?.cfPaymentStatus || null),
+              refundStatus: remote.address_details?.refund_status || (effectiveStatus === 'cancelled' ? (local?.refundStatus || null) : null),
               lat: remote.lat ? Number(remote.lat) : (local?.lat || local?.addressDetails?.lat || null),
               lng: remote.lng ? Number(remote.lng) : (local?.lng || local?.addressDetails?.lng || null),
-              addressDetails: remote.address_details || local?.addressDetails || null,
+              addressDetails: effectiveAddressDetails,
+              address_details: effectiveAddressDetails,
               deliveryFee: Number(remote.delivery_fee ?? remote.address_details?.deliveryFee ?? local?.deliveryFee ?? local?.addressDetails?.deliveryFee ?? 0),
               packagingFee: Number(remote.packaging_fee ?? remote.address_details?.platformFee ?? remote.address_details?.packagingFee ?? local?.packagingFee ?? local?.addressDetails?.platformFee ?? local?.addressDetails?.packagingFee ?? 0),
               discount: Number(remote.discount ?? remote.address_details?.discount ?? local?.discount ?? local?.addressDetails?.discount ?? 0),
               pickupCode: remote.pickup_code || local?.pickupCode || fallbackPickupCode,
-              assignedRiderPin: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_pin')
-                ? (remote.assigned_rider_pin || (isOptimisticStage1 ? local?.assignedRiderPin : null) || null)
-                : (local?.assignedRiderPin || null),
-              assignedRiderName: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_name')
-                ? (remote.assigned_rider_name || (isOptimisticStage1 ? local?.assignedRiderName : null) || null)
-                : (local?.assignedRiderName || null),
-              assignedRiderPhone: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_phone')
-                ? (remote.assigned_rider_phone || (isOptimisticStage1 ? local?.assignedRiderPhone : null) || null)
-                : (local?.assignedRiderPhone || null),
-              assignedRiderVehicle: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_vehicle')
-                ? (remote.assigned_rider_vehicle || (isOptimisticStage1 ? local?.assignedRiderVehicle : null) || null)
-                : (local?.assignedRiderVehicle || null),
-              riderAssignedAt: Object.prototype.hasOwnProperty.call(remote, 'rider_assigned_at')
-                ? (remote.rider_assigned_at ? Number(remote.rider_assigned_at) : null)
-                : (local?.riderAssignedAt || (local?.addressDetails?.riderAssignedAt ? Number(local.addressDetails.riderAssignedAt) : null)),
+              assignedRiderPin: isLocalCancelOverride
+                ? null
+                : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_pin')
+                  ? (remote.assigned_rider_pin || (isOptimisticStage1 ? local?.assignedRiderPin : null) || null)
+                  : (local?.assignedRiderPin || null)),
+              assignedRiderName: isLocalCancelOverride
+                ? null
+                : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_name')
+                  ? (remote.assigned_rider_name || (isOptimisticStage1 ? local?.assignedRiderName : null) || null)
+                  : (local?.assignedRiderName || null)),
+              assignedRiderPhone: isLocalCancelOverride
+                ? null
+                : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_phone')
+                  ? (remote.assigned_rider_phone || (isOptimisticStage1 ? local?.assignedRiderPhone : null) || null)
+                  : (local?.assignedRiderPhone || null)),
+              assignedRiderVehicle: isLocalCancelOverride
+                ? null
+                : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_vehicle')
+                  ? (remote.assigned_rider_vehicle || (isOptimisticStage1 ? local?.assignedRiderVehicle : null) || null)
+                  : (local?.assignedRiderVehicle || null)),
+              riderAssignedAt: isLocalCancelOverride
+                ? null
+                : (Object.prototype.hasOwnProperty.call(remote, 'rider_assigned_at')
+                  ? (remote.rider_assigned_at ? Number(remote.rider_assigned_at) : null)
+                  : (local?.riderAssignedAt || (local?.addressDetails?.riderAssignedAt ? Number(local.addressDetails.riderAssignedAt) : null))),
               riderPickupStage: effectivePickupStage,
               cancellationReason: remote.cancellation_reason !== undefined ? remote.cancellation_reason : (local?.cancellationReason || null),
-              riderWaitingAtDoorstep: remote.address_details?.riderWaitingAtDoorstep !== undefined
+              ...(isLocalCancelOverride ? { cancellationReason: local?.cancellationReason || remote.cancellation_reason || null } : {}),
+              riderWaitingAtDoorstep: (effectiveStatus !== 'cancelled' && remote.address_details?.riderWaitingAtDoorstep !== undefined)
                 ? Boolean(effectiveStatus === 'on_the_way' && remote.address_details.riderWaitingAtDoorstep)
                 : isWaitingAtDoorstep,
               waitingStartedAt: waitingStartedAt,
@@ -4734,11 +4784,14 @@ class QuickBiteDataService {
       const isOptimistic = Boolean(local?._optimisticTimestamp && (Date.now() - local._optimisticTimestamp < 15000));
       const hasPendingStatus = Boolean(local?.pendingStatusSync);
 
+      const isStaffLocalCancel = local?.cancelledBy === 'admin' || local?.cancelledBy === 'owner';
       if (hasPendingStatus) {
         if (local?.status === 'cancelled') {
           if (remote.status === 'cancelled') {
             if (local) delete local.pendingStatusSync;
-          } else if (['cooking', 'ready_for_pickup', 'on_the_way', 'delivered'].includes(remote.status)) {
+          } else if (isStaffLocalCancel
+            ? ['delivered', 'undelivered'].includes(remote.status)
+            : ['cooking', 'ready_for_pickup', 'on_the_way', 'delivered'].includes(remote.status)) {
             if (local) delete local.pendingStatusSync;
           }
         } else if (remoteRank >= localRank) {
@@ -4746,7 +4799,11 @@ class QuickBiteDataService {
         }
       }
 
-      const isStaleAcceptedRemote = local?.status === 'cancelled' && (remote.status === 'accepted' || remote.status === 'pending');
+      const isStaleAcceptedRemote = local?.status === 'cancelled' && (
+        remote.status === 'accepted' ||
+        remote.status === 'pending' ||
+        (isStaffLocalCancel && (remote.status === 'cooking' || remote.status === 'ready_for_pickup' || remote.status === 'on_the_way'))
+      );
       const canOverride = (localRank > remoteRank || isStaleAcceptedRemote);
       const preserveLocalStatus = ((hasPendingStatus || isOptimistic) && canOverride) && remote.status !== 'cancelled';
 
@@ -4784,6 +4841,11 @@ class QuickBiteDataService {
           ? Boolean(remote.address_details.riderWaitingAtDoorstep)
           : (remote.cancellation_reason === undefined ? Boolean(local?.riderWaitingAtDoorstep) : false))
       );
+
+      const isLocalCancelOverride = Boolean(preserveLocalStatus && effectiveStatus === 'cancelled');
+      const deltaAddressDetails = isLocalCancelOverride
+        ? resolveLocalCancelOverrideAddressDetails(remote.address_details, local)
+        : (remote.address_details || local?.addressDetails || null);
 
       const mergedOrder = {
         ...(local || {}),
@@ -4831,31 +4893,46 @@ class QuickBiteDataService {
         cf_order_id: remote.cf_order_id || local?.cf_order_id || local?.cfOrderId || null,
         cfPaymentId: remote.cf_payment_id || local?.cfPaymentId || null,
         cf_payment_id: remote.cf_payment_id || local?.cf_payment_id || local?.cfPaymentId || null,
-        cfPaymentStatus: remote.cf_payment_status || local?.cfPaymentStatus || null,
-        cf_payment_status: remote.cf_payment_status || local?.cf_payment_status || local?.cfPaymentStatus || null,
-        refundStatus: remote.address_details?.refund_status || local?.refundStatus || null,
+        cfPaymentStatus: isLocalCancelOverride
+          ? (local?.cfPaymentStatus || local?.cf_payment_status || remote.cf_payment_status || null)
+          : (remote.cf_payment_status || local?.cfPaymentStatus || null),
+        cf_payment_status: isLocalCancelOverride
+          ? (local?.cf_payment_status || local?.cfPaymentStatus || remote.cf_payment_status || null)
+          : (remote.cf_payment_status || local?.cf_payment_status || local?.cfPaymentStatus || null),
+        refundStatus: remote.address_details?.refund_status || (effectiveStatus === 'cancelled' ? (local?.refundStatus || null) : null),
         lat: remote.lat ? Number(remote.lat) : (local?.lat || local?.addressDetails?.lat || null),
         lng: remote.lng ? Number(remote.lng) : (local?.lng || local?.addressDetails?.lng || null),
-        addressDetails: remote.address_details || local?.addressDetails || null,
-        address_details: remote.address_details || local?.address_details || local?.addressDetails || null,
+        addressDetails: deltaAddressDetails,
+        address_details: deltaAddressDetails,
         pickupCode: remote.pickup_code || local?.pickupCode || fallbackPickupCode,
-        assignedRiderPin: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_pin')
-          ? (remote.assigned_rider_pin || null)
-          : (local?.assignedRiderPin || null),
-        assignedRiderName: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_name')
-          ? (remote.assigned_rider_name || null)
-          : (local?.assignedRiderName || null),
-        assignedRiderPhone: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_phone')
-          ? (remote.assigned_rider_phone || null)
-          : (local?.assignedRiderPhone || null),
-        assignedRiderVehicle: Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_vehicle')
-          ? (remote.assigned_rider_vehicle || null)
-          : (local?.assignedRiderVehicle || null),
-        riderAssignedAt: Object.prototype.hasOwnProperty.call(remote, 'rider_assigned_at')
-          ? (remote.rider_assigned_at ? Number(remote.rider_assigned_at) : null)
-          : (local?.riderAssignedAt || (local?.addressDetails?.riderAssignedAt ? Number(local.addressDetails.riderAssignedAt) : null)),
-        riderPickupStage: remotePickupStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null),
+        assignedRiderPin: isLocalCancelOverride
+          ? null
+          : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_pin')
+            ? (remote.assigned_rider_pin || null)
+            : (local?.assignedRiderPin || null)),
+        assignedRiderName: isLocalCancelOverride
+          ? null
+          : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_name')
+            ? (remote.assigned_rider_name || null)
+            : (local?.assignedRiderName || null)),
+        assignedRiderPhone: isLocalCancelOverride
+          ? null
+          : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_phone')
+            ? (remote.assigned_rider_phone || null)
+            : (local?.assignedRiderPhone || null)),
+        assignedRiderVehicle: isLocalCancelOverride
+          ? null
+          : (Object.prototype.hasOwnProperty.call(remote, 'assigned_rider_vehicle')
+            ? (remote.assigned_rider_vehicle || null)
+            : (local?.assignedRiderVehicle || null)),
+        riderAssignedAt: isLocalCancelOverride
+          ? null
+          : (Object.prototype.hasOwnProperty.call(remote, 'rider_assigned_at')
+            ? (remote.rider_assigned_at ? Number(remote.rider_assigned_at) : null)
+            : (local?.riderAssignedAt || (local?.addressDetails?.riderAssignedAt ? Number(local.addressDetails.riderAssignedAt) : null))),
+        riderPickupStage: isLocalCancelOverride ? null : (remotePickupStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null)),
         cancellationReason: remote.cancellation_reason !== undefined ? remote.cancellation_reason : (local?.cancellationReason || null),
+        ...(isLocalCancelOverride ? { cancellationReason: local?.cancellationReason || remote.cancellation_reason || null } : {}),
         trackingToken: remote.tracking_token || local?.trackingToken || null,
         alarmAcknowledged: local?.alarmAcknowledged || false,
         alarmStoppedAt: local?.alarmStoppedAt || null,
@@ -5045,11 +5122,24 @@ class QuickBiteDataService {
                   const cancelRes = await this._orderAction('cancel_order', {
                     orderId: orderData.id,
                     trackingToken,
-                    reason: orderData.cancellationReason || 'Cancelled by customer'
+                    reason: orderData.cancellationReason || ((orderData.cancelledBy === 'admin' || orderData.cancelledBy === 'owner') ? 'Cancelled by restaurant management' : 'Cancelled by customer')
                   });
 
                   if (cancelRes && (cancelRes.success || cancelRes.order || cancelRes.idempotent)) {
                     delete orderData.pendingStatusSync;
+                    if (cancelRes.order && typeof cancelRes.order === 'object') {
+                      Object.assign(orderData, cancelRes.order);
+                      if (cancelRes.order.address_details && typeof cancelRes.order.address_details === 'object') {
+                        orderData.addressDetails = { ...(orderData.addressDetails || {}), ...cancelRes.order.address_details };
+                        orderData.address_details = orderData.addressDetails;
+                        if (cancelRes.order.address_details.refund_status) {
+                          orderData.refundStatus = cancelRes.order.address_details.refund_status;
+                        }
+                      }
+                      if (cancelRes.order.cf_payment_status) {
+                        orderData.cfPaymentStatus = cancelRes.order.cf_payment_status;
+                      }
+                    }
                     anySynced = true;
                     console.log(`[DataService] Successfully synced offline cancellation for order ${orderData.id}`);
                   } else {
@@ -5063,6 +5153,24 @@ class QuickBiteDataService {
                       orderData.stepIndex = resolvedState.stepIndex;
                       delete orderData.cancellationReason;
                       delete orderData.cancelledAt;
+                      if (orderData.cf_payment_status === 'REFUND_INITIATED' && !orderData.refundId && !orderData.address_details?.cf_refund_id) {
+                        delete orderData.cf_payment_status;
+                        delete orderData.cfPaymentStatus;
+                      }
+                      if (orderData.refundStatus === 'INITIATED') {
+                        delete orderData.refundStatus;
+                        delete orderData.refundMessage;
+                      }
+                      if (orderData.address_details?.refund_status === 'INITIATED' && !orderData.address_details?.refund_id) {
+                        delete orderData.address_details.refund_status;
+                        delete orderData.address_details.refund_initiated_at;
+                        delete orderData.address_details.refund_message;
+                      }
+                      if (orderData.addressDetails?.refund_status === 'INITIATED' && !orderData.addressDetails?.refund_id) {
+                        delete orderData.addressDetails.refund_status;
+                        delete orderData.addressDetails.refund_initiated_at;
+                        delete orderData.addressDetails.refund_message;
+                      }
                       anySynced = true;
                     } else if (errStr.includes('forbidden') || errStr.includes('token')) {
                       console.warn(`[DataService] Offline cancellation rejected for ${orderData.id} due to invalid token:`, cancelRes?.error);
@@ -8726,8 +8834,13 @@ class QuickBiteDataService {
       const isStaff = (source === 'admin' || source === 'owner');
       const hasReason = Boolean(extraData?.cancellationReason && String(extraData.cancellationReason).trim());
       const isReadyStaffCancel = isStaff && order.status === 'ready_for_pickup' && hasReason;
+      const isCookingStaffCancel = isStaff && order.status === 'cooking';
+      const isDispatchedStaffCancel = isStaff && order.status === 'on_the_way' && hasReason;
 
-      if (['cooking', 'on_the_way', 'delivered', 'undelivered'].includes(order.status) || (order.status === 'ready_for_pickup' && !isReadyStaffCancel)) {
+      if (['delivered', 'undelivered'].includes(order.status) ||
+          (order.status === 'on_the_way' && !isDispatchedStaffCancel) ||
+          (order.status === 'cooking' && !isCookingStaffCancel) ||
+          (order.status === 'ready_for_pickup' && !isReadyStaffCancel)) {
         console.warn(`[DataService] Action blocked: Order ${orderId} cannot be cancelled once kitchen preparation has begun (current status: ${order.status}).`);
         return null;
       }
@@ -8743,6 +8856,45 @@ class QuickBiteDataService {
       const prevStepIndex = order.stepIndex;
       const prevStatusLabel = order.statusLabel;
       const prevEta = order.eta;
+      const prevAssignedRiderPin = order.assignedRiderPin;
+      const prevAssignedRiderName = order.assignedRiderName;
+      const prevAssignedRiderPhone = order.assignedRiderPhone;
+      const prevAssignedRiderVehicle = order.assignedRiderVehicle;
+      const prevRiderAssignedAt = order.riderAssignedAt;
+      const prevRiderPickupStage = order.riderPickupStage;
+      const prevWaitingStartedAt = order.waitingStartedAt;
+      const prevRiderWaitingAtDoorstep = order.riderWaitingAtDoorstep;
+      const prevCancelledBy = order.cancelledBy;
+      const prevCfPaymentStatus = order.cf_payment_status;
+      const prevCfPaymentStatusCamel = order.cfPaymentStatus;
+      const prevRefundStatus = order.refundStatus;
+      const prevRefundMessage = order.refundMessage;
+      const prevAddressDetails = order.addressDetails ? { ...order.addressDetails } : null;
+      const prevAddress_details = order.address_details ? { ...order.address_details } : null;
+      const restoreCancelledMutations = () => {
+        order.assignedRiderPin = prevAssignedRiderPin;
+        order.assignedRiderName = prevAssignedRiderName;
+        order.assignedRiderPhone = prevAssignedRiderPhone;
+        order.assignedRiderVehicle = prevAssignedRiderVehicle;
+        order.riderAssignedAt = prevRiderAssignedAt;
+        order.riderPickupStage = prevRiderPickupStage;
+        order.waitingStartedAt = prevWaitingStartedAt;
+        order.riderWaitingAtDoorstep = prevRiderWaitingAtDoorstep;
+        if (prevCancelledBy !== undefined) order.cancelledBy = prevCancelledBy;
+        else delete order.cancelledBy;
+        if (prevCfPaymentStatus !== undefined) order.cf_payment_status = prevCfPaymentStatus;
+        else delete order.cf_payment_status;
+        if (prevCfPaymentStatusCamel !== undefined) order.cfPaymentStatus = prevCfPaymentStatusCamel;
+        else delete order.cfPaymentStatus;
+        if (prevRefundStatus !== undefined) order.refundStatus = prevRefundStatus;
+        else delete order.refundStatus;
+        if (prevRefundMessage !== undefined) order.refundMessage = prevRefundMessage;
+        else delete order.refundMessage;
+        if (prevAddressDetails !== null) order.addressDetails = { ...prevAddressDetails };
+        else delete order.addressDetails;
+        if (prevAddress_details !== null) order.address_details = { ...prevAddress_details };
+        else delete order.address_details;
+      };
       order.status = 'cancelled';
       order.stepIndex = -1;
       order.statusLabel = 'Cancelled';
@@ -8750,16 +8902,27 @@ class QuickBiteDataService {
       order.cancelledAt = Date.now();
       order._optimisticTimestamp = Date.now();
       order.pendingStatusSync = true;
-      if (prevStatus === 'ready_for_pickup') {
+      order.cancelledBy = extraData?.cancelledBy || source || 'admin';
+      if (prevStatus === 'ready_for_pickup' || prevStatus === 'cooking' || prevStatus === 'on_the_way') {
         order.assignedRiderPin = null;
         order.assignedRiderName = null;
         order.assignedRiderPhone = null;
         order.assignedRiderVehicle = null;
         order.riderAssignedAt = null;
         order.riderPickupStage = null;
+        order.waitingStartedAt = null;
+        order.riderWaitingAtDoorstep = false;
         if (order.addressDetails) {
           delete order.addressDetails.riderPickupStage;
           delete order.addressDetails.riderAssignedAt;
+          delete order.addressDetails.waitingStartedAt;
+          order.addressDetails.riderWaitingAtDoorstep = false;
+        }
+        if (order.address_details && typeof order.address_details === 'object') {
+          delete order.address_details.riderPickupStage;
+          delete order.address_details.riderAssignedAt;
+          delete order.address_details.waitingStartedAt;
+          order.address_details.riderWaitingAtDoorstep = false;
         }
       }
       if (extraData?.cancellationReason) {
@@ -8770,11 +8933,15 @@ class QuickBiteDataService {
       }
 
       const isOnline = Boolean(
+        order.isPaidOnline ||
         order.is_paid_online ||
         order.payment_status === 'Paid' ||
         order.paymentStatus === 'Paid' ||
         order.cf_payment_id ||
         order.cfPaymentId ||
+        String(order.cfPaymentStatus || order.cf_payment_status || '').toUpperCase() === 'SUCCESS' ||
+        order.addressDetails?.paidMidDelivery ||
+        order.address_details?.paidMidDelivery ||
         order.cf_order_id ||
         order.cfOrderId ||
         order.doorstep_upi ||
@@ -8786,15 +8953,21 @@ class QuickBiteDataService {
       );
       if (isOnline) {
         order.cf_payment_status = 'REFUND_INITIATED';
+        order.cfPaymentStatus = 'REFUND_INITIATED';
         order.refundStatus = 'INITIATED';
         order.refundMessage = 'Refund initiated — will be credited to your original payment method within an hour.';
-        const existingAddr = (order.address_details && typeof order.address_details === 'object') ? order.address_details : {};
-        order.address_details = {
+        const existingAddr = {
+          ...(order.addressDetails && typeof order.addressDetails === 'object' ? order.addressDetails : {}),
+          ...(order.address_details && typeof order.address_details === 'object' ? order.address_details : {})
+        };
+        const updatedAddr = {
           ...existingAddr,
           refund_status: 'INITIATED',
           refund_initiated_at: Date.now(),
           refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
         };
+        order.address_details = updatedAddr;
+        order.addressDetails = updatedAddr;
       }
       this.saveOrders(list, { action: 'status_updated', orderId, order, prevStatus, source, timestamp: Date.now() });
 
@@ -8847,6 +9020,18 @@ class QuickBiteDataService {
             delete order.pendingStatusSync;
             if (res.order && typeof res.order === 'object') {
               Object.assign(order, res.order);
+              if (res.order.address_details && typeof res.order.address_details === 'object') {
+                order.addressDetails = { ...(order.addressDetails || {}), ...res.order.address_details };
+                order.address_details = order.addressDetails;
+                if (res.order.address_details.refund_status) {
+                  order.refundStatus = res.order.address_details.refund_status;
+                } else {
+                  delete order.refundStatus;
+                }
+              }
+              if (res.order.cf_payment_status) {
+                order.cfPaymentStatus = res.order.cf_payment_status;
+              }
             }
             this.saveOrders(list);
             return order;
@@ -8869,6 +9054,7 @@ class QuickBiteDataService {
             order.stepIndex = resolvedState.stepIndex;
             delete order.cancellationReason;
             delete order.cancelledAt;
+            restoreCancelledMutations();
             this.saveOrders(list);
             this.syncOrdersFromSupabase(true).catch(() => {});
             throw gatewayErr;
@@ -8881,6 +9067,7 @@ class QuickBiteDataService {
             order.eta = prevEta;
             delete order.cancellationReason;
             delete order.cancelledAt;
+            restoreCancelledMutations();
             this.saveOrders(list);
             throw gatewayErr;
           }
@@ -9316,21 +9503,36 @@ class QuickBiteDataService {
       const isStaff = ['admin', 'owner', 'staff', 'system'].includes(updatedOrderData.source);
       const hasReason = Boolean(updatedOrderData.cancellationReason && String(updatedOrderData.cancellationReason).trim());
       const isReadyStaffCancel = isStaff && list[idx].status === 'ready_for_pickup' && hasReason;
+      const isCookingStaffCancel = isStaff && list[idx].status === 'cooking';
+      const isDispatchedStaffCancel = isStaff && list[idx].status === 'on_the_way' && hasReason;
 
-      if (['cooking', 'on_the_way', 'delivered', 'undelivered'].includes(list[idx].status) || (list[idx].status === 'ready_for_pickup' && !isReadyStaffCancel)) {
+      if (['delivered', 'undelivered'].includes(list[idx].status) ||
+          (list[idx].status === 'on_the_way' && !isDispatchedStaffCancel) ||
+          (list[idx].status === 'cooking' && !isCookingStaffCancel) ||
+          (list[idx].status === 'ready_for_pickup' && !isReadyStaffCancel)) {
         console.warn(`[DataService] Action blocked in updateOrder: Order ${orderId} cannot be cancelled once kitchen preparation has begun (current status: ${list[idx].status}).`);
         return null;
       }
-      if (list[idx].status === 'ready_for_pickup') {
+      if (list[idx].status === 'ready_for_pickup' || list[idx].status === 'cooking' || list[idx].status === 'on_the_way') {
         updatedOrderData.assignedRiderPin = null;
         updatedOrderData.assignedRiderName = null;
         updatedOrderData.assignedRiderPhone = null;
         updatedOrderData.assignedRiderVehicle = null;
         updatedOrderData.riderAssignedAt = null;
         updatedOrderData.riderPickupStage = null;
+        updatedOrderData.waitingStartedAt = null;
+        updatedOrderData.riderWaitingAtDoorstep = false;
         if (list[idx].addressDetails) {
           delete list[idx].addressDetails.riderPickupStage;
           delete list[idx].addressDetails.riderAssignedAt;
+          delete list[idx].addressDetails.waitingStartedAt;
+          list[idx].addressDetails.riderWaitingAtDoorstep = false;
+        }
+        if (list[idx].address_details && typeof list[idx].address_details === 'object') {
+          delete list[idx].address_details.riderPickupStage;
+          delete list[idx].address_details.riderAssignedAt;
+          delete list[idx].address_details.waitingStartedAt;
+          list[idx].address_details.riderWaitingAtDoorstep = false;
         }
       }
     } else if (updatedOrderData.status) {

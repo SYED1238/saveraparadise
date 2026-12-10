@@ -7484,6 +7484,11 @@ body.admin-body .kitchen-alarm-banner button:focus-visible {
   font-family: inherit;
 }
 
+.cancel-reason-pill[data-reason="Other Reason"] {
+  grid-column: 1 / -1;
+  text-align: center;
+}
+
 .cancel-reason-pill:hover {
   background: #FEF2F2;
   border-color: #FECACA;
@@ -8309,6 +8314,61 @@ html, body, .admin-body {
   border-color: #9CA3AF;
   color: #111827;
   transform: translateY(-1px);
+}
+
+.order-actions-secondary-row.has-cancel-action {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+
+.btn-card-cancel-order {
+  min-height: 44px;
+  background: #FEF2F2;
+  color: #DC2626;
+  border: 1.5px solid #FCA5A5;
+  border-radius: 12px;
+  padding: 8px 13px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.btn-card-cancel-order:hover {
+  background: #FEE2E2;
+  border-color: #F87171;
+  color: #B91C1C;
+  transform: translateY(-1px);
+}
+
+body.admin-body .compact-order-actions .compact-primary-action-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+body.admin-body .btn-card-cancel-order.btn-compact-cancel {
+  flex: 0 0 auto;
+  width: auto !important;
+  min-height: 39px;
+  padding: 8px 11px !important;
+  font-size: 0.78rem !important;
+  border-radius: 11px !important;
+  gap: 5px;
+}
+
+@media (max-width: 400px) {
+  .order-actions-secondary-row.has-cancel-action .btn-manage-order,
+  .order-actions-secondary-row.has-cancel-action .btn-quick-kot,
+  .order-actions-secondary-row.has-cancel-action .btn-card-cancel-order {
+    padding: 8px 8px;
+    font-size: 0.78rem;
+    gap: 4px;
+  }
 }
 
 .order-actions-primary-row {

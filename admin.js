@@ -251,6 +251,9 @@ const initAdminApp = () => {
         dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
       }
       syncAdminCorners();
+      if (typeof modalDishBackdrop !== 'undefined' && modalDishBackdrop?.classList.contains('open') && typeof renderPresetGalleryStrip === 'function') {
+        renderPresetGalleryStrip(dishImageUrl?.value || dishPreviewImg?.src || '').catch(() => {});
+      }
     }
   });
 
@@ -422,6 +425,13 @@ const initAdminApp = () => {
     window.addEventListener(evt, resetIdleLockTimer, { passive: true });
   });
   resetIdleLockTimer();
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (isStaffSessionActive('admin') || isStaffSessionActive('owner'))) {
+        ensureAdminToken('admin').catch(() => null);
+      }
+    });
+  }
 
   const btnClearDemo = document.getElementById('btn-clear-demo');
   if (btnClearDemo) {
@@ -2450,13 +2460,16 @@ const initAdminApp = () => {
               updateCatModalImagePreview(finalImg);
               showToast('✓ Category photo uploaded! Click Save Category to publish.', 'success');
             } else {
-              showToast('⚠️ Could not save photo to cloud. Please retry.', 'error');
+              updateCatModalImagePreview(catImageInput?.value || '');
+              if (!r2Res?.authExpired) {
+                showToast(`⚠️ ${r2Res?.error || 'Could not save photo to cloud. Please retry.'}`, 'error');
+              }
             }
           }
         } catch (r2Err) {
           console.warn('[CategoryUpload] R2 storage note:', r2Err);
           if (modalCategoryBackdrop?.classList.contains('open')) {
-            showToast('⚠️ Photo upload error. Please retry.', 'error');
+            showToast(`⚠️ ${r2Err?.message || 'Photo upload error. Please retry.'}`, 'error');
           }
         }
       } catch (err) {
@@ -4113,6 +4126,10 @@ const initAdminApp = () => {
   // Compress image file: preserve alpha transparency (PNG/WebP) with empty margin trim so transparent category/corner icons never turn black, strip accidental black corners on circular icons, while compressing opaque photos to lightweight JPEG
   function compressImageFile(file, maxWidth = 640, quality = 0.72, options = {}) {
     return new Promise((resolve) => {
+      if (!file || (typeof file.size === 'number' && file.size === 0)) {
+        resolve('');
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (e) => {
         const rawResult = e?.target?.result || '';
@@ -4245,7 +4262,7 @@ const initAdminApp = () => {
         ctx.restore();
         resolve(canvas.toDataURL('image/jpeg', quality));
       };
-      img.onerror = () => resolve(rawResult);
+      img.onerror = () => resolve(typeof rawResult === 'string' ? rawResult.replace(/^data:image\/jpg;/i, 'data:image/jpeg;') : rawResult);
       img.src = rawResult;
     });
   }
@@ -4275,13 +4292,18 @@ const initAdminApp = () => {
     try {
       let firstUploadedUrl = null;
       let successCount = 0;
+      let lastUploadErrorMsg = '';
+      let lastUploadAuthExpired = false;
 
       for (const file of files) {
         try {
           const safeFileName = file.name || `pasted_dish_${Date.now()}.png`;
           // 1. Immediately compress & render image preview locally (optimized 640px, 0.72 ~35KB)
           const compressedDataUrl = await compressImageFile(file, 640, 0.72);
-          if (!compressedDataUrl) continue;
+          if (!compressedDataUrl) {
+            lastUploadErrorMsg = 'Could not read that image file. Please try a JPG, PNG, WebP, or GIF image.';
+            continue;
+          }
 
           let finalUrl = compressedDataUrl;
           let finalFileId = '';
@@ -4297,9 +4319,26 @@ const initAdminApp = () => {
 
           // 3. Cloud photo upload
           let uploadSucceeded = false;
+          const uploadController = typeof AbortController === 'function' ? new AbortController() : null;
+          let timeoutId = null;
           try {
-            const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000));
-            const r2Res = await Promise.race([cloudflareR2Service.uploadImage(compressedDataUrl || file, safeFileName), timeoutPromise]);
+            const timeoutPromise = new Promise((_, reject) => {
+              timeoutId = setTimeout(() => {
+                if (uploadController) {
+                  try { uploadController.abort(); } catch {}
+                }
+                reject(new Error('TIMEOUT'));
+              }, 25000);
+            });
+            const r2Res = await Promise.race([
+              cloudflareR2Service.uploadImage(
+                compressedDataUrl || file,
+                safeFileName,
+                'dishes',
+                uploadController ? { signal: uploadController.signal } : {}
+              ),
+              timeoutPromise
+            ]);
             if (!modalDishBackdrop?.classList.contains('open')) {
               if (r2Res?.key && typeof cloudflareR2Service.deleteImage === 'function') {
                 cloudflareR2Service.deleteImage(r2Res.key).catch(() => {});
@@ -4321,19 +4360,28 @@ const initAdminApp = () => {
               uploadSucceeded = true;
               successCount++;
             } else {
-              fileChosenText.textContent = `⚠️ Photo upload issue. Please retry.`;
+              lastUploadErrorMsg = r2Res?.error || 'Cloud photo upload could not be completed. Please retry.';
+              lastUploadAuthExpired = Boolean(r2Res?.authExpired || r2Res?.status === 401);
+              fileChosenText.textContent = `⚠️ ${lastUploadErrorMsg}`;
             }
           } catch (r2Err) {
             console.warn('[Upload] Photo storage notice:', r2Err?.message || r2Err);
-            fileChosenText.textContent = `⚠️ Photo upload issue. Please retry.`;
+            lastUploadErrorMsg = r2Err?.message === 'TIMEOUT'
+              ? 'Image upload timed out. Please verify connection and retry.'
+              : (r2Err?.message || 'Photo upload issue. Please retry.');
+            fileChosenText.textContent = `⚠️ ${lastUploadErrorMsg}`;
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
           }
 
           if (!uploadSucceeded) {
             dishPreviewImg.src = dishImageUrl.value || '/images/crispy-chicken.jpg';
-            showToast('⚠️ Cloud photo upload could not be completed. Please ensure admin session is active and retry.', 'warning');
           }
         } catch (err) {
           console.error('Error processing upload file:', file?.name, err);
+          if (!lastUploadErrorMsg) {
+            lastUploadErrorMsg = err?.message || 'Could not process the selected image file.';
+          }
         }
       }
 
@@ -4346,7 +4394,9 @@ const initAdminApp = () => {
           'success'
         );
       } else if (files.length > 0 && successCount === 0) {
-        showToast('⚠️ Image upload failed. Please verify connection and retry.', 'error');
+        if (!lastUploadAuthExpired) {
+          showToast(`⚠️ ${lastUploadErrorMsg || 'Image upload failed. Please verify connection and retry.'}`, 'error');
+        }
       }
     } finally {
       isUploadingDishPhoto = false;
@@ -5497,6 +5547,15 @@ const initAdminApp = () => {
         nextActionBtn = `<button class="btn-advance-status" style="background:#10B981;" disabled>✓ Delivered</button>`;
       }
 
+      const canKitchenCancel = ['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(order.status);
+      const hasCornerRejectCancelBtn = rejectedCornerSlots.length > 0 && ['pending', 'accepted', 'cooking'].includes(order.status);
+      const cardCancelBtnHtml = (canKitchenCancel && !hasCornerRejectCancelBtn)
+        ? `<button type="button" class="btn-card-cancel-order" data-id="${safeOrderId}" title="Cancel Order &amp; Refund (if paid)"><i class="fa-solid fa-xmark"></i> Cancel</button>`
+        : '';
+      const compactCancelBtnHtml = (canKitchenCancel && !hasCornerRejectCancelBtn)
+        ? `<button type="button" class="btn-card-cancel-order btn-compact-cancel" data-id="${safeOrderId}" title="Cancel Order"><i class="fa-solid fa-xmark"></i> Cancel</button>`
+        : '';
+
       // Items list
       let itemsHtml = '';
       if (Array.isArray(order.items) && order.items.length > 0) {
@@ -5856,6 +5915,7 @@ const initAdminApp = () => {
                 <button type="button" class="btn-quick-kot btn-compact-kot" data-id="${safeOrderId}" title="Print Kitchen Order Ticket (KOT)">
                   <i class="fa-solid fa-print"></i> KOT
                 </button>
+                ${compactCancelBtnHtml}
                 <div class="compact-primary-action-wrap">
                   ${nextActionBtn}
                 </div>
@@ -5940,13 +6000,14 @@ const initAdminApp = () => {
           </div>
 
           <div class="order-card-actions-bar">
-            <div class="order-actions-secondary-row">
+            <div class="order-actions-secondary-row${cardCancelBtnHtml ? ' has-cancel-action' : ''}">
               <button type="button" class="btn-manage-order" data-id="${safeOrderId}">
                 <i class="fa-solid fa-receipt"></i> View Order
               </button>
               <button type="button" class="btn-quick-kot" data-id="${safeOrderId}" title="Quick Print Kitchen Order Ticket (KOT)">
                 <i class="fa-solid fa-print"></i> Print KOT
               </button>
+              ${cardCancelBtnHtml}
             </div>
             <div class="order-actions-primary-row">
               ${returnKitchenBtnHtml}
@@ -6067,6 +6128,14 @@ const initAdminApp = () => {
         e.stopPropagation();
         const cancelId = btn.getAttribute('data-cancel-id');
         if (cancelId) openCancelOrderModal(cancelId);
+      });
+    });
+
+    ordersContainer.querySelectorAll('.btn-card-cancel-order').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (id) openCancelOrderModal(id);
       });
     });
 
@@ -6475,7 +6544,7 @@ const initAdminApp = () => {
         btnModalAdvanceStatus.style.color = '';
         btnModalAdvanceStatus.style.border = '';
         if (btnModalRejectOrder) {
-          btnModalRejectOrder.style.display = (status === 'accepted' || status === 'pending' || status === 'ready_for_pickup') ? 'inline-flex' : 'none';
+          btnModalRejectOrder.style.display = (status === 'accepted' || status === 'pending' || status === 'cooking' || status === 'ready_for_pickup' || status === 'on_the_way') ? 'inline-flex' : 'none';
         }
         if (btnModalReturnKitchen) {
           btnModalReturnKitchen.style.display = status === 'on_the_way' ? 'inline-flex' : 'none';
@@ -6831,15 +6900,82 @@ const initAdminApp = () => {
   const btnConfirmCancelOrder = document.getElementById('btn-confirm-cancel-order');
   const cancelOrderIdLabel = document.getElementById('cancel-order-id-label');
   const cancelOrderNote = document.getElementById('cancel-order-note');
+  const CANCEL_REASONS_BY_STATUS = {
+    pending: {
+      subtitle: 'New order — choose why you are rejecting it. The customer will be alerted immediately.',
+      reasons: [
+        { reason: 'Item(s) Out of Stock', label: '🍲 Item(s) Out of Stock' },
+        { reason: 'Kitchen Rush / Overloaded', label: '🔥 Kitchen Rush / Overloaded' },
+        { reason: 'Store Closing Early', label: '🌙 Store Closing Early' },
+        { reason: 'Delivery Address Out of Reach', label: '📍 Address Out of Reach' },
+        { reason: 'Customer Requested Cancellation', label: '📞 Customer Requested' },
+        { reason: 'Suspicious / Unverified Order', label: '🛡️ Unverified / Duplicate Order' },
+        { reason: 'Other Reason', label: '✏️ Other Reason' }
+      ]
+    },
+    accepted: {
+      subtitle: 'Accepted order — select a reason to cancel before kitchen preparation starts.',
+      reasons: [
+        { reason: 'Item(s) Out of Stock', label: '🍲 Item(s) Out of Stock' },
+        { reason: 'Kitchen Rush / Overloaded', label: '🔥 Kitchen Rush / Overloaded' },
+        { reason: 'Kitchen Closing', label: '🕒 Kitchen Closing' },
+        { reason: 'Customer Requested Cancellation', label: '📞 Customer Requested' },
+        { reason: 'Delivery Address Out of Reach', label: '📍 Address Out of Reach' },
+        { reason: 'Store Closing Early', label: '🌙 Store Closing Early' },
+        { reason: 'Other Reason', label: '✏️ Other Reason' }
+      ]
+    },
+    cooking: {
+      subtitle: 'Order is Preparing — select a kitchen prep reason. Any paid amount will be refunded.',
+      reasons: [
+        { reason: 'Ingredient / Dish Ran Out Mid-Prep', label: '🥘 Ingredient Ran Out Mid-Prep' },
+        { reason: 'Kitchen Equipment / Prep Issue', label: '🍳 Equipment / Prep Issue' },
+        { reason: 'Kitchen Rush / Too Delayed', label: '⏱️ Kitchen Overloaded / Delayed' },
+        { reason: 'Outside Corner Item Rejected', label: '🍽️ Corner Item Rejected' },
+        { reason: 'Customer Requested Cancellation', label: '📞 Customer Requested' },
+        { reason: 'Kitchen Closing', label: '🕒 Kitchen Closing' },
+        { reason: 'Other Reason', label: '✏️ Other Reason' }
+      ]
+    },
+    ready_for_pickup: {
+      subtitle: 'Order is Ready to Dispatch — select a dispatch reason. Assigned rider will be released.',
+      reasons: [
+        { reason: 'Rider No-Show', label: '🛵 Rider No-Show' },
+        { reason: 'Order Waited Too Long / Food Cold', label: '🧊 Food Cold / Spoiled on Shelf' },
+        { reason: 'Customer Requested Cancellation', label: '📞 Customer Requested' },
+        { reason: 'Delivery Address Out of Reach', label: '📍 Address Out of Reach' },
+        { reason: 'Kitchen Closing', label: '🕒 Kitchen Closing' },
+        { reason: 'Wrong / Incomplete Order Packed', label: '📦 Wrong / Incomplete Pack' },
+        { reason: 'Other Reason', label: '✏️ Other Reason' }
+      ]
+    },
+    on_the_way: {
+      subtitle: 'Order is Out for Delivery — select a transit/doorstep reason. Rider will be alerted & released.',
+      reasons: [
+        { reason: 'Customer Requested Cancellation', label: '📞 Customer Requested' },
+        { reason: 'Customer Refused Delivery', label: '🚫 Customer Refused Delivery' },
+        { reason: 'Customer Unreachable / No Answer', label: '📵 Customer Unreachable' },
+        { reason: 'Delivery Address Unreachable / Wrong PIN', label: '📍 Address Wrong / Unreachable' },
+        { reason: 'Rider Vehicle / Emergency Issue', label: '🛵 Rider Breakdown / Emergency' },
+        { reason: 'Order Damaged / Spilled in Transit', label: '💥 Food Spilled in Transit' },
+        { reason: 'Other Reason', label: '✏️ Other Reason' }
+      ]
+    }
+  };
+
   let selectedCancelReason = 'Item(s) Out of Stock';
   let activeCancellingOrderId = null;
 
   const cancelReasonPills = document.querySelectorAll('.cancel-reason-pill');
+  const cancelModalSubtitle = document.getElementById('cancel-modal-subtitle');
   cancelReasonPills.forEach(pill => {
     pill.addEventListener('click', () => {
       cancelReasonPills.forEach(p => p.classList.remove('active'));
       pill.classList.add('active');
       selectedCancelReason = pill.getAttribute('data-reason') || 'Cancelled by Kitchen';
+      if (selectedCancelReason === 'Other Reason' && cancelOrderNote) {
+        cancelOrderNote.focus();
+      }
     });
   });
 
@@ -6849,28 +6985,66 @@ const initAdminApp = () => {
     if (orderEditId && orderId) orderEditId.value = orderId;
     if (cancelOrderIdLabel) cancelOrderIdLabel.textContent = formatDisplayOrderId(orderId);
     if (cancelOrderNote) cancelOrderNote.value = '';
-    selectedCancelReason = 'Item(s) Out of Stock';
+
+    const cancelPrepaidWarning = document.getElementById('cancel-prepaid-warning');
+    const cancelPrepaidConfirmCheck = document.getElementById('cancel-prepaid-confirm-check');
+    const normTargetId = String(orderId || '').trim().replace(/^#/, '');
+    const order = (typeof dataService.getOrderById === 'function' ? dataService.getOrderById(orderId) : null) ||
+      (dataService.getOrders() || []).find(o => o && (o.id === orderId || String(o.id || '').trim().replace(/^#/, '') === normTargetId));
+    const statusKey = String(order?.status || 'accepted').trim();
+    const statusConfig = CANCEL_REASONS_BY_STATUS[statusKey] || CANCEL_REASONS_BY_STATUS.accepted;
+    const hasRejectedCorner = Boolean(order && getOrderRejectedCornerSlots(order).length > 0);
+    let resolvedReasons = statusConfig.reasons;
+    if (hasRejectedCorner) {
+      const cornerFirst = { reason: 'Outside Corner Item Rejected', label: '🍽️ Corner Item Rejected' };
+      resolvedReasons = [
+        cornerFirst,
+        ...statusConfig.reasons.filter(r => r.reason !== cornerFirst.reason)
+      ].slice(0, cancelReasonPills.length);
+    }
+
+    if (cancelModalSubtitle && statusConfig.subtitle) {
+      cancelModalSubtitle.textContent = hasRejectedCorner
+        ? 'An outside corner rejected item(s) on this order. Select a reason to cancel & refund.'
+        : statusConfig.subtitle;
+    }
+
+    cancelReasonPills.forEach((p, idx) => {
+      const entry = resolvedReasons[idx];
+      if (entry) {
+        p.style.display = '';
+        p.setAttribute('data-reason', entry.reason);
+        p.textContent = entry.label;
+      } else {
+        p.style.display = 'none';
+        p.removeAttribute('data-reason');
+      }
+    });
+
+    selectedCancelReason = resolvedReasons[0]?.reason || 'Item(s) Out of Stock';
     cancelReasonPills.forEach((p, idx) => {
       if (idx === 0) {
         p.classList.add('active');
-        selectedCancelReason = p.getAttribute('data-reason') || 'Item(s) Out of Stock';
+        selectedCancelReason = p.getAttribute('data-reason') || selectedCancelReason;
       } else {
         p.classList.remove('active');
       }
     });
 
-    const cancelPrepaidWarning = document.getElementById('cancel-prepaid-warning');
-    const cancelPrepaidConfirmCheck = document.getElementById('cancel-prepaid-confirm-check');
-    const order = (typeof dataService.getOrderById === 'function' ? dataService.getOrderById(orderId) : null) || (dataService.getOrders() || []).find(o => o.id === orderId);
-
+    const payMethodStr = String(order?.paymentMethod || order?.payment_method || '').toLowerCase();
     const isPrepaid = Boolean(
       order && (
         order.isPaidOnline ||
         order.is_paid_online ||
-        String(order.paymentMethod || order.payment_method || '').toLowerCase() === 'online' ||
+        payMethodStr === 'online' ||
+        payMethodStr.includes('cashfree') ||
+        (payMethodStr.includes('online') && !payMethodStr.includes('doorstep')) ||
         String(order.paymentStatus || order.payment_status || '').toLowerCase() === 'paid' ||
         order.cf_payment_id ||
-        order.cfPaymentId
+        order.cfPaymentId ||
+        String(order.cf_payment_status || order.cfPaymentStatus || '').toUpperCase() === 'SUCCESS' ||
+        order.addressDetails?.paidMidDelivery ||
+        order.address_details?.paidMidDelivery
       )
     );
 
@@ -6954,7 +7128,7 @@ const initAdminApp = () => {
 
       const updated = dataService.updateOrderStatus(orderId, 'cancelled', 'admin', { cancellationReason: fullReason });
       if (!updated) {
-        showToast(`⚠️ Order ${orderId} cannot be cancelled because kitchen preparation has already begun or it is out for delivery.`, 'warning');
+        showToast(`⚠️ Order ${formatDisplayOrderId(orderId)} cannot be cancelled because it is already delivered or finalized.`, 'warning');
         closeCancelOrderModal();
         return;
       }
@@ -6970,6 +7144,7 @@ const initAdminApp = () => {
       if (updated && updated.serverPromise) {
         try {
           await updated.serverPromise;
+          renderOrders();
         } catch (err) {
           console.error('[Admin] Order cancellation rejected by server:', err);
           showToast(`⚠️ Order cancellation failed on server: ${err?.message || 'Error'}`, 'warning');
@@ -12027,12 +12202,14 @@ const initAdminApp = () => {
           showToast('✓ Corner photo uploaded to R2! Click Save Corner to publish.', 'success');
         } else {
           updateCornerModalImagePreview(prevPreviewVal);
-          showToast('⚠️ R2 upload failed. Please retry or check R2 configuration.', 'error');
+          if (!r2Res?.authExpired) {
+            showToast(`⚠️ ${r2Res?.error || 'R2 upload failed. Please retry or check R2 configuration.'}`, 'error');
+          }
         }
       } catch (err) {
         updateCornerModalImagePreview(prevPreviewVal);
         console.warn('[CornerUpload] error:', err);
-        showToast('⚠️ Failed to upload corner image.', 'error');
+        showToast(`⚠️ ${err?.message || 'Failed to upload corner image.'}`, 'error');
       } finally {
         if (cornerUploadStatus) cornerUploadStatus.style.display = 'none';
         isUploadingCornerPhoto = false;
@@ -12068,7 +12245,9 @@ const initAdminApp = () => {
           }
           showToast('✓ Savera Main cover image uploaded to R2 & saved!', 'success');
         } else {
-          showToast('⚠️ Failed to upload Savera Main image to R2.', 'error');
+          if (!r2Res?.authExpired) {
+            showToast(`⚠️ ${r2Res?.error || 'Failed to upload Savera Main image to R2.'}`, 'error');
+          }
         }
       } catch (err) {
         showToast(`⚠️ Savera Main image upload error: ${err?.message || err}`, 'error');

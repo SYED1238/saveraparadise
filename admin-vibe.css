@@ -424,36 +424,48 @@ body.admin-body #view-orders .revenue-overview-value {
 
 body.admin-body #view-orders .btn-all-orders-pill,
 body.admin-body #view-orders .btn-refresh-orders {
-  background: rgba(14, 14, 15, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: rgba(14, 14, 15, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.26);
   color: #FFFFFF;
   border-radius: 9999px;
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: 0 6px 16px rgba(10, 11, 8, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 body.admin-body #view-orders .btn-all-orders-pill:hover,
 body.admin-body #view-orders .btn-refresh-orders:hover {
-  background: rgba(14, 14, 15, 0.72);
-  border-color: rgba(255, 255, 255, 0.4);
+  background: rgba(14, 14, 15, 0.68);
+  border-color: rgba(255, 255, 255, 0.44);
+  transform: translateY(-1px);
+}
+
+body.admin-body #view-orders .btn-all-orders-pill:active,
+body.admin-body #view-orders .btn-refresh-orders:active {
+  transform: scale(0.96);
 }
 
 body.admin-body #view-orders .btn-all-orders-pill.active {
-  background: var(--kv-lime) !important;
-  border-color: var(--kv-lime) !important;
+  background: linear-gradient(135deg, #D9F93B 0%, #C6EE2B 100%) !important;
+  border-color: rgba(255, 255, 255, 0.72) !important;
   color: var(--kv-obsidian) !important;
-  box-shadow: 0 8px 20px rgba(217, 249, 59, 0.34);
+  box-shadow: 0 8px 20px rgba(217, 249, 59, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 /* Search Pill Capsule (Matching Image 1 Quick Search) */
 body.admin-body #view-orders .orders-search-input-wrap {
-  background: var(--kv-glass-strong);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--kv-glass-border);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.62) 100%);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.90);
   border-radius: 9999px;
   min-height: 46px;
   padding: 0 12px 0 42px;
-  box-shadow: 0 8px 22px rgba(20, 20, 19, 0.04);
+  box-shadow: 0 8px 22px rgba(20, 20, 19, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 
 body.admin-body #view-orders .orders-search-input-wrap > i {
@@ -462,136 +474,578 @@ body.admin-body #view-orders .orders-search-input-wrap > i {
 }
 
 body.admin-body #view-orders .orders-search-input-wrap:focus-within {
-  border-color: var(--kv-ink);
-  box-shadow: 0 0 0 3px rgba(20, 20, 19, 0.08);
-  background: #FFFFFF;
+  border-color: rgba(20, 20, 19, 0.36);
+  box-shadow: 0 0 0 3px rgba(20, 20, 19, 0.07), 0 10px 26px rgba(20, 20, 19, 0.06);
+  background: rgba(255, 255, 255, 0.92);
 }
 
-/* Live Order Cards (Frosted Porcelain Surfaces) */
+body.admin-body #view-orders .btn-clear-search {
+  background: rgba(20, 20, 19, 0.08);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.18s ease, color 0.18s ease;
+}
+
+body.admin-body #view-orders .btn-clear-search:active {
+  transform: scale(0.90);
+}
+
+/* Shared Liquid Glass Specular Sheen Sweep & Tactile Spring Physics for Orders */
+body.admin-body #view-orders .btn-speak-order,
+body.admin-body #view-orders .btn-toggle-order-expand,
+body.admin-body #view-orders .btn-admin-call,
+body.admin-body #view-orders .btn-terminal-call,
+body.admin-body #view-orders .btn-admin-wa,
+body.admin-body #view-orders .btn-admin-cod-block,
+body.admin-body #view-orders .btn-release-rider,
+body.admin-body #view-orders .btn-compact-release,
+body.admin-body #view-orders .btn-return-kitchen,
+body.admin-body #view-orders .btn-manage-order,
+body.admin-body #view-orders .btn-quick-kot,
+body.admin-body #view-orders .btn-compact-kot,
+body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill),
+body.admin-body #view-orders .btn-overdue-action-accept,
+body.admin-body #view-orders .btn-overdue-action-view,
+body.admin-body #view-orders .btn-stale-orders-filter,
+body.admin-body #view-orders .btn-cod-banner-enable {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  transition:
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    color 0.2s ease;
+}
+
+body.admin-body #view-orders .btn-speak-order::after,
+body.admin-body #view-orders .btn-toggle-order-expand::after,
+body.admin-body #view-orders .btn-admin-call::after,
+body.admin-body #view-orders .btn-terminal-call::after,
+body.admin-body #view-orders .btn-admin-wa::after,
+body.admin-body #view-orders .btn-admin-cod-block::after,
+body.admin-body #view-orders .btn-release-rider::after,
+body.admin-body #view-orders .btn-compact-release::after,
+body.admin-body #view-orders .btn-return-kitchen::after,
+body.admin-body #view-orders .btn-manage-order::after,
+body.admin-body #view-orders .btn-quick-kot::after,
+body.admin-body #view-orders .btn-compact-kot::after,
+body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill)::after,
+body.admin-body #view-orders .btn-all-orders-pill::after,
+body.admin-body #view-orders .btn-refresh-orders::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(
+    115deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.42) 50%,
+    transparent 76%
+  );
+  transform: translateX(-135%) skewX(-18deg);
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 1;
+}
+
+body.admin-body #view-orders .btn-speak-order:hover::after,
+body.admin-body #view-orders .btn-toggle-order-expand:hover::after,
+body.admin-body #view-orders .btn-admin-call:hover::after,
+body.admin-body #view-orders .btn-terminal-call:hover::after,
+body.admin-body #view-orders .btn-admin-wa:hover::after,
+body.admin-body #view-orders .btn-admin-cod-block:hover::after,
+body.admin-body #view-orders .btn-release-rider:hover::after,
+body.admin-body #view-orders .btn-compact-release:hover::after,
+body.admin-body #view-orders .btn-return-kitchen:hover::after,
+body.admin-body #view-orders .btn-manage-order:hover::after,
+body.admin-body #view-orders .btn-quick-kot:hover::after,
+body.admin-body #view-orders .btn-compact-kot:hover::after,
+body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):hover::after,
+body.admin-body #view-orders .btn-all-orders-pill:hover::after,
+body.admin-body #view-orders .btn-refresh-orders:hover::after,
+body.admin-body #view-orders .btn-speak-order:focus-visible::after,
+body.admin-body #view-orders .btn-toggle-order-expand:focus-visible::after,
+body.admin-body #view-orders .btn-manage-order:focus-visible::after,
+body.admin-body #view-orders .btn-quick-kot:focus-visible::after,
+body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):focus-visible::after {
+  transform: translateX(135%) skewX(-18deg);
+}
+
+/* Live Order Cards (Adaptive Warm Frosted Glass Surfaces) */
 body.admin-body #view-orders .order-card-admin {
-  background: var(--kv-glass-strong);
-  backdrop-filter: blur(22px) saturate(145%);
-  -webkit-backdrop-filter: blur(22px) saturate(145%);
-  border: 1px solid var(--kv-glass-border);
+  background:
+    radial-gradient(240px 150px at 92% 6%, rgba(188, 210, 142, 0.24) 0%, transparent 72%),
+    radial-gradient(220px 150px at 8% 94%, rgba(236, 194, 162, 0.22) 0%, transparent 72%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.66) 0%, rgba(250, 247, 239, 0.54) 100%);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.88);
   border-radius: 26px;
-  box-shadow: var(--kv-shadow-glass);
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+  box-shadow:
+    0 14px 36px rgba(20, 20, 19, 0.065),
+    0 2px 6px rgba(20, 20, 19, 0.03),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(20, 20, 19, 0.035);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease, background 0.22s ease;
 }
 
 body.admin-body #view-orders .order-card-admin.is-collapsed {
-  border-radius: 22px;
+  border-radius: 24px;
 }
 
 body.admin-body #view-orders .order-card-admin.is-terminal-order {
-  background: rgba(255, 255, 255, 0.66);
+  background:
+    radial-gradient(200px 130px at 90% 8%, rgba(188, 210, 142, 0.14) 0%, transparent 72%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.56) 0%, rgba(248, 246, 240, 0.46) 100%);
+  border-color: rgba(255, 255, 255, 0.80);
 }
 
-body.admin-body #view-orders .order-card-admin:hover {
-  border-color: rgba(20, 20, 19, 0.14);
-  box-shadow: 0 18px 40px rgba(20, 20, 19, 0.08);
+body.admin-body #view-orders .order-card-admin:hover,
+body.admin-body #view-orders .order-card-admin.is-active-order.is-collapsed:hover {
+  border-color: rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 20px 44px rgba(20, 20, 19, 0.095),
+    0 4px 12px rgba(20, 20, 19, 0.04),
+    inset 0 1px 0 #FFFFFF;
   transform: translateY(-2px);
 }
 
 body.admin-body #view-orders .order-card-admin.order-card-overdue {
-  border-color: rgba(240, 100, 73, 0.55);
-  box-shadow: 0 14px 34px rgba(240, 100, 73, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  background:
+    radial-gradient(220px 140px at 92% 6%, rgba(240, 100, 73, 0.18) 0%, transparent 72%),
+    linear-gradient(155deg, rgba(255, 247, 246, 0.80) 0%, rgba(254, 238, 235, 0.68) 100%) !important;
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  border: 1.5px solid rgba(240, 100, 73, 0.60) !important;
+  box-shadow:
+    0 16px 36px rgba(240, 100, 73, 0.15),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
 }
 
 body.admin-body #view-orders .order-card-header {
-  border-bottom: 1px solid var(--kv-hairline);
+  border-bottom: 1px solid rgba(20, 20, 19, 0.075);
 }
 
 body.admin-body #view-orders .order-id-label {
-  background: var(--kv-obsidian);
+  background: linear-gradient(135deg, #161814 0%, #2B3124 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: #FFFFFF;
   border-radius: 9999px;
   padding: 4px 11px;
   font-weight: 700;
+  box-shadow: 0 4px 12px rgba(14, 14, 15, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+body.admin-body #view-orders .order-status-badge {
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  border-radius: 9999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 8px rgba(20, 20, 19, 0.04);
+}
+
+body.admin-body #view-orders .order-status-badge.status-pending,
+body.admin-body #view-orders .order-status-badge.status-accepted {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(217, 119, 6, 0.24);
+  color: #9A5513;
+}
+
+body.admin-body #view-orders .order-status-badge.status-cooking {
+  background: rgba(249, 115, 22, 0.15);
+  border: 1px solid rgba(234, 88, 12, 0.22);
+  color: #B45309;
+}
+
+body.admin-body #view-orders .order-status-badge.status-ready_for_pickup {
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.24);
+  color: #1D4ED8;
+}
+
+body.admin-body #view-orders .order-status-badge.status-on_the_way {
+  background: rgba(255, 90, 38, 0.14);
+  border: 1px solid rgba(255, 90, 38, 0.26);
+  color: #C2410C;
+}
+
+body.admin-body #view-orders .order-status-badge.status-delivered {
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.26);
+  color: #065F46;
+}
+
+body.admin-body #view-orders .order-status-badge.status-cancelled {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(220, 38, 38, 0.24);
+  color: #B91C1C;
 }
 
 body.admin-body #view-orders .order-pickup-code-badge {
-  background: rgba(217, 249, 59, 0.26);
-  border: 1px solid rgba(114, 138, 12, 0.28);
+  background: rgba(217, 249, 59, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(114, 138, 12, 0.26);
   color: #2B3314;
   border-radius: 9999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
 }
 
+/* Frosted Inner Wells + Grouped Hairline Dividers (Inspired by Frosted Glass Menu) */
 body.admin-body #view-orders .order-customer-box,
 body.admin-body #view-orders .order-items-scroll-box,
 body.admin-body #view-orders .order-total-row,
 body.admin-body #view-orders .order-item-combo-breakdown {
-  background: rgba(243, 242, 238, 0.72);
-  border: 1px solid rgba(20, 20, 19, 0.06);
+  background: rgba(255, 255, 255, 0.44);
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
   border-radius: 18px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 8px rgba(20, 20, 19, 0.025);
+}
+
+body.admin-body #view-orders .order-total-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.78);
+}
+
+body.admin-body #view-orders .order-items-scroll-box .order-item-block + .order-item-block {
+  padding-top: 7px;
+  border-top: 1px solid rgba(20, 20, 19, 0.065);
 }
 
 body.admin-body #view-orders .order-terminal-summary-line {
-  border-top: 1px dashed rgba(20, 20, 19, 0.10);
+  border-top: 1px solid rgba(20, 20, 19, 0.075);
 }
 
-/* Circular Porcelain / Obsidian Utility Buttons (Matching Image 1 Top-Right Circles) */
+body.admin-body #view-orders .compact-meta-pill,
+body.admin-body #view-orders .cust-distance-chip,
+body.admin-body #view-orders .order-payment-pill,
+body.admin-body #view-orders .rider-assigned-chip,
+body.admin-body #view-orders .rider-unassigned-chip {
+  border-radius: 9999px;
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 6px rgba(20, 20, 19, 0.03);
+}
+
+body.admin-body #view-orders .compact-meta-pill {
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(20, 20, 19, 0.09);
+  padding: 3px 9px;
+}
+
+body.admin-body #view-orders .compact-meta-pill.is-online {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #065F46;
+}
+
+body.admin-body #view-orders .compact-meta-pill.is-doorstep-upi {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(217, 119, 6, 0.28);
+  color: #9A5513;
+}
+
+body.admin-body #view-orders .cust-distance-chip {
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(20, 20, 19, 0.09);
+  padding: 2px 8px;
+}
+
+body.admin-body #view-orders .order-payment-pill.is-online {
+  background: rgba(16, 185, 129, 0.13);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+body.admin-body #view-orders .order-payment-pill.is-cod {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(217, 119, 6, 0.30);
+}
+
+body.admin-body #view-orders .order-payment-pill.is-doorstep-upi {
+  background: rgba(59, 130, 246, 0.13);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+}
+
+body.admin-body #view-orders .rider-unassigned-chip.kitchen-cooking {
+  background: rgba(245, 158, 11, 0.15) !important;
+  border: 1px solid rgba(217, 119, 6, 0.28) !important;
+  color: #9A5513 !important;
+}
+
+body.admin-body #view-orders .rider-unassigned-chip.order-accepted {
+  background: rgba(59, 130, 246, 0.14) !important;
+  border: 1px solid rgba(59, 130, 246, 0.28) !important;
+  color: #1D4ED8 !important;
+}
+
+body.admin-body #view-orders .rider-unassigned-chip.order-cancelled {
+  background: rgba(239, 68, 68, 0.13) !important;
+  border: 1px solid rgba(220, 38, 38, 0.28) !important;
+  color: #B91C1C !important;
+}
+
+body.admin-body #view-orders .rider-unassigned-chip.order-undelivered {
+  background: rgba(249, 115, 22, 0.14) !important;
+  border: 1px solid rgba(234, 88, 12, 0.28) !important;
+  color: #C2410C !important;
+}
+
+body.admin-body #view-orders .compact-rider-row,
+body.admin-body #view-orders .compact-chef-note,
+body.admin-body #view-orders .order-chef-note-box {
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+/* Circular Frosted Glass Utility Buttons (Matching Top-Left Glass Circle) */
 body.admin-body #view-orders .btn-toggle-order-expand,
 body.admin-body #view-orders .btn-speak-order {
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid var(--kv-hairline);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.48) 100%);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.90);
   color: var(--kv-ink);
-  box-shadow: 0 4px 12px rgba(20, 20, 19, 0.05);
+  box-shadow:
+    0 6px 16px rgba(20, 20, 19, 0.065),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 
 body.admin-body #view-orders .btn-toggle-order-expand:hover,
 body.admin-body #view-orders .btn-speak-order:hover {
-  background: var(--kv-obsidian);
-  border-color: var(--kv-obsidian);
+  background: linear-gradient(145deg, #161913 0%, #2E3624 100%);
+  border-color: rgba(255, 255, 255, 0.24);
   color: #FFFFFF;
+  transform: translateY(-1px) scale(1.04);
+  box-shadow: 0 10px 22px rgba(14, 14, 15, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+body.admin-body #view-orders .btn-toggle-order-expand:active,
+body.admin-body #view-orders .btn-speak-order:active {
+  transform: scale(0.91) !important;
 }
 
 body.admin-body #view-orders .btn-speak-order.is-speaking {
-  background: var(--kv-obsidian);
+  background: linear-gradient(145deg, #12150F 0%, #2C3620 100%);
   border-color: var(--kv-lime);
   color: var(--kv-lime);
-  box-shadow: 0 0 0 3px rgba(217, 249, 59, 0.28);
+  box-shadow: 0 0 0 3px rgba(217, 249, 59, 0.30), 0 8px 20px rgba(14, 14, 15, 0.24);
 }
 
-/* Order Card Primary & Secondary Pill Actions */
+/* Order Card Secondary Frosted Glass Pill Actions (View Order, Print KOT, Compact KOT) */
 body.admin-body #view-orders .btn-manage-order,
-body.admin-body #view-orders .btn-quick-kot {
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid var(--kv-hairline);
+body.admin-body #view-orders .btn-quick-kot,
+body.admin-body #view-orders .btn-compact-kot {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.46) 100%);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.90);
   color: var(--kv-ink);
-  border-radius: 9999px;
+  border-radius: 9999px !important;
+  box-shadow:
+    0 6px 16px rgba(20, 20, 19, 0.055),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 
 body.admin-body #view-orders .btn-manage-order:hover,
-body.admin-body #view-orders .btn-quick-kot:hover {
-  background: #FFFFFF;
-  border-color: var(--kv-ink);
-  color: var(--kv-ink);
+body.admin-body #view-orders .btn-quick-kot:hover,
+body.admin-body #view-orders .btn-compact-kot:hover {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(250, 249, 244, 0.78) 100%);
+  border-color: rgba(20, 20, 19, 0.22);
+  color: var(--kv-obsidian);
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 24px rgba(20, 20, 19, 0.09),
+    inset 0 1px 0 #FFFFFF;
 }
 
+body.admin-body #view-orders .btn-manage-order:active,
+body.admin-body #view-orders .btn-quick-kot:active,
+body.admin-body #view-orders .btn-compact-kot:active {
+  transform: scale(0.96) !important;
+}
+
+/* Order Card Primary Liquid-Glass Pill CTA (Pack & Ready, Accept, Start Preparing) */
 body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept) {
-  background: linear-gradient(145deg, #111210 0%, #272D20 100%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(135deg, rgba(16, 18, 14, 0.92) 0%, rgba(42, 52, 30, 0.90) 60%, rgba(86, 68, 52, 0.88) 100%);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   color: #FFFFFF !important;
   border-radius: 9999px !important;
-  box-shadow: 0 10px 22px rgba(14, 14, 15, 0.22);
+  box-shadow:
+    0 10px 24px rgba(14, 14, 15, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept):hover {
-  background: linear-gradient(145deg, #1E211A 0%, #384329 100%);
+  background: linear-gradient(135deg, rgba(24, 27, 20, 0.96) 0%, rgba(56, 68, 40, 0.94) 60%, rgba(104, 82, 62, 0.92) 100%);
+  border-color: rgba(255, 255, 255, 0.36);
   transform: translateY(-1px);
-  box-shadow: 0 14px 28px rgba(14, 14, 15, 0.28);
+  box-shadow:
+    0 14px 30px rgba(14, 14, 15, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+
+body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept):active {
+  transform: scale(0.97) !important;
+}
+
+body.admin-body #view-orders .btn-advance-status.rider-only-pill,
+body.admin-body #view-orders .btn-advance-status:disabled,
+body.admin-body #view-orders span.btn-advance-status {
+  border-radius: 9999px !important;
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
 }
 
 body.admin-body #view-orders .btn-advance-status.rider-only-pill {
   background: rgba(243, 179, 79, 0.16);
-  border: 1px solid rgba(180, 83, 9, 0.24);
+  border: 1px solid rgba(180, 83, 9, 0.26);
   color: #7C3D12 !important;
-  border-radius: 9999px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 
+body.admin-body #view-orders .btn-advance-status[style*="background:#FEE2E2"] {
+  background: rgba(239, 68, 68, 0.13) !important;
+  border: 1px solid rgba(220, 38, 38, 0.26) !important;
+  color: #B91C1C !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68);
+}
+
+body.admin-body #view-orders .btn-advance-status[style*="background:#FFF7ED"] {
+  background: rgba(249, 115, 22, 0.14) !important;
+  border: 1px solid rgba(234, 88, 12, 0.28) !important;
+  color: #C2410C !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68);
+}
+
+body.admin-body #view-orders .btn-advance-status[style*="background:#10B981"] {
+  background: rgba(16, 185, 129, 0.16) !important;
+  border: 1px solid rgba(16, 185, 129, 0.34) !important;
+  color: #065F46 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+/* Semantic Frosted Glass Contact & Utility Pills (Call, Chat, Block COD, Release, Return) */
 body.admin-body #view-orders .btn-admin-call,
+body.admin-body #view-orders .btn-terminal-call {
+  background: rgba(16, 185, 129, 0.14);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid rgba(16, 185, 129, 0.30);
+  color: #047857 !important;
+  border-radius: 9999px !important;
+  box-shadow:
+    0 4px 12px rgba(16, 185, 129, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.76);
+}
+
+body.admin-body #view-orders .btn-admin-call:hover,
+body.admin-body #view-orders .btn-terminal-call:hover {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(5, 150, 105, 0.45);
+  color: #065F46 !important;
+  transform: translateY(-1px);
+  box-shadow:
+    0 8px 18px rgba(16, 185, 129, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+
 body.admin-body #view-orders .btn-admin-wa {
-  border-radius: 9999px;
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.86) 0%, rgba(16, 185, 129, 0.80) 100%);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  color: #FFFFFF !important;
+  border-radius: 9999px !important;
+  box-shadow:
+    0 6px 16px rgba(22, 163, 74, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.46);
+}
+
+body.admin-body #view-orders .btn-admin-wa:hover {
+  background: linear-gradient(135deg, rgba(21, 128, 61, 0.92) 0%, rgba(5, 150, 105, 0.88) 100%);
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 22px rgba(22, 163, 74, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.56);
+}
+
+body.admin-body #view-orders .btn-admin-cod-block {
+  background: rgba(239, 68, 68, 0.10);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid rgba(220, 38, 38, 0.24);
+  color: #B91C1C;
+  border-radius: 9999px !important;
+  box-shadow:
+    0 4px 12px rgba(220, 38, 38, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+body.admin-body #view-orders .btn-admin-cod-block:hover {
+  background: rgba(239, 68, 68, 0.17);
+  border-color: rgba(220, 38, 38, 0.42);
+  transform: translateY(-1px);
+}
+
+body.admin-body #view-orders .btn-admin-cod-block.is-blocked {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(5, 150, 105, 0.32);
+  color: #047857;
+}
+
+body.admin-body #view-orders .btn-admin-cod-block.is-blocked:hover {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(5, 150, 105, 0.48);
+}
+
+body.admin-body #view-orders .btn-release-rider,
+body.admin-body #view-orders .btn-compact-release,
+body.admin-body #view-orders .btn-card-cancel-order,
+body.admin-body #view-orders .btn-compact-cancel {
+  background: rgba(239, 68, 68, 0.13);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  color: #B91C1C;
+  border-radius: 9999px !important;
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+body.admin-body #view-orders .btn-card-cancel-order:hover,
+body.admin-body #view-orders .btn-compact-cancel:hover {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(220, 38, 38, 0.45);
+  color: #991B1B;
+  transform: translateY(-1px);
+}
+
+body.admin-body #view-orders .btn-return-kitchen {
+  background: rgba(245, 158, 11, 0.16);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid rgba(217, 119, 6, 0.34);
+  color: #92400E;
+  border-radius: 9999px !important;
+  box-shadow: 0 4px 12px rgba(217, 119, 6, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+body.admin-body #view-orders .btn-admin-call:active,
+body.admin-body #view-orders .btn-terminal-call:active,
+body.admin-body #view-orders .btn-admin-wa:active,
+body.admin-body #view-orders .btn-admin-cod-block:active,
+body.admin-body #view-orders .btn-release-rider:active,
+body.admin-body #view-orders .btn-compact-release:active,
+body.admin-body #view-orders .btn-card-cancel-order:active,
+body.admin-body #view-orders .btn-compact-cancel:active,
+body.admin-body #view-orders .btn-return-kitchen:active {
+  transform: scale(0.95) !important;
 }
 
 body.admin-body #view-orders .pending-overdue-alert-banner,
@@ -607,6 +1061,13 @@ body.admin-body #view-orders .admin-pagination-bar {
   backdrop-filter: blur(18px);
   border: 1px solid var(--kv-glass-border);
   border-radius: 20px;
+}
+
+body.admin-body #view-orders .btn-admin-prev,
+body.admin-body #view-orders .btn-admin-next {
+  border-radius: 9999px !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 /* ==========================================================================
@@ -664,12 +1125,12 @@ body.admin-body #view-delivery .radius-preset-btn.active {
 
 /* ==========================================================================
    8. SMOKED OLIVE-BRONZE GLASS ORDER DETAIL SHEET (#modal-order-backdrop)
-   Directly inspired by Image 2 floating smoked translucent detail sheet
+   Directly inspired by floating smoked translucent glass sheet & pills
    ========================================================================== */
 body.admin-body #modal-order-backdrop.admin-modal-backdrop {
-  background: rgba(16, 17, 14, 0.42);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(16, 17, 14, 0.46);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 body.admin-body #modal-order-backdrop .order-modal-card {
@@ -685,6 +1146,12 @@ body.admin-body #modal-order-backdrop .order-modal-card {
   color: #F7F6F2 !important;
 }
 
+/* Remove inherited white background bar from style.css .sheet-drag-handle-bar */
+body.admin-body #modal-order-backdrop .sheet-drag-handle-bar {
+  background: transparent !important;
+  padding: 10px 0 4px !important;
+}
+
 body.admin-body #modal-order-backdrop .sheet-drag-pill {
   background: rgba(255, 255, 255, 0.32);
 }
@@ -692,12 +1159,26 @@ body.admin-body #modal-order-backdrop .sheet-drag-pill {
 body.admin-body #modal-order-backdrop .order-modal-card .modal-card-header {
   background: transparent !important;
   border-bottom: 1px solid rgba(255, 255, 255, 0.14) !important;
+  padding: 20px 68px 16px 24px !important;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-card .modal-card-header > div {
+  min-width: 0;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-header-top {
+  gap: 8px 12px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 body.admin-body #modal-order-backdrop .modal-header-icon {
   background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.24);
   color: #FFFFFF;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
 body.admin-body #modal-order-backdrop .modal-card-title {
@@ -707,20 +1188,100 @@ body.admin-body #modal-order-backdrop .modal-card-title {
 }
 
 body.admin-body #modal-order-backdrop .modal-card-sub {
-  color: rgba(247, 246, 242, 0.72);
+  color: rgba(247, 246, 242, 0.76);
 }
 
+/* Smoked Glass Status Badge in Modal Header */
+body.admin-body #modal-order-backdrop .order-modal-status-badge {
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #F8FAFC;
+  border-radius: 9999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-cooking {
+  background: rgba(249, 115, 22, 0.22);
+  border-color: rgba(251, 146, 60, 0.44);
+  color: #FED7AA;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-accepted,
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-pending {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.44);
+  color: #FDE68A;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-ready_for_pickup {
+  background: rgba(56, 189, 248, 0.20);
+  border-color: rgba(125, 211, 252, 0.44);
+  color: #BAE6FD;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-on_the_way {
+  background: rgba(255, 90, 38, 0.22);
+  border-color: rgba(251, 146, 60, 0.46);
+  color: #FDBA74;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-delivered {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.44);
+  color: #A7F3D0;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-cancelled,
+body.admin-body #modal-order-backdrop .order-modal-status-badge.status-undelivered {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.44);
+  color: #FECACA;
+}
+
+/* Circular Frosted Glass Close Button (Matching Reference Circle Button) */
 body.admin-body #modal-order-backdrop #modal-order-close {
-  background: #0F100E;
+  z-index: 25;
+  top: 18px;
+  right: 18px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   color: #FFFFFF;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 50%;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.30);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 }
 
 body.admin-body #modal-order-backdrop #modal-order-close:hover {
-  background: #FFFFFF;
+  background: rgba(255, 255, 255, 0.92);
+  border-color: #FFFFFF;
   color: #0F100E;
+  transform: scale(1.06);
+}
+
+body.admin-body #modal-order-backdrop #modal-order-close:active {
+  transform: scale(0.91) !important;
+}
+
+body.admin-body #modal-order-backdrop .admin-order-details-body {
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent !important;
+}
+
+body.admin-body #modal-order-backdrop .admin-order-details-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24) !important;
+}
+
+body.admin-body #modal-order-backdrop .admin-order-details-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.40) !important;
 }
 
 body.admin-body #modal-order-backdrop .detail-section-label {
@@ -728,44 +1289,71 @@ body.admin-body #modal-order-backdrop .detail-section-label {
 }
 
 body.admin-body #modal-order-backdrop .order-status-step-pill {
+  position: relative;
+  overflow: hidden;
   background: rgba(255, 255, 255, 0.09);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 16px;
-  color: rgba(247, 246, 242, 0.85);
+  color: rgba(247, 246, 242, 0.88);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 body.admin-body #modal-order-backdrop .order-status-step-pill:hover {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.17);
+  border-color: rgba(255, 255, 255, 0.34);
   color: #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop .order-status-step-pill:active {
+  transform: scale(0.96);
 }
 
 body.admin-body #modal-order-backdrop .order-status-step-pill.active {
   background: rgba(217, 249, 59, 0.20) !important;
   border-color: var(--kv-lime) !important;
   color: var(--kv-lime) !important;
-  box-shadow: 0 6px 18px rgba(217, 249, 59, 0.22);
+  box-shadow: 0 8px 20px rgba(217, 249, 59, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.30);
 }
 
 body.admin-body #modal-order-backdrop .order-status-step-pill.status-passed-locked {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border-color: rgba(255, 255, 255, 0.10) !important;
-  color: rgba(255, 255, 255, 0.55) !important;
+  filter: none !important;
+  opacity: 0.72 !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: rgba(255, 255, 255, 0.64) !important;
+  gap: 3px;
+  padding: 9px 6px;
 }
 
 body.admin-body #modal-order-backdrop .order-status-step-pill.status-passed-locked::after {
   color: var(--kv-lime);
+  font-size: 0.62rem;
+  line-height: 1.1;
+  margin-top: 1px;
+}
+
+body.admin-body #modal-order-backdrop .order-status-step-pill.pill-delivered-rider .pill-rider-badge {
+  background: rgba(249, 115, 22, 0.20);
+  border: 1px solid rgba(251, 146, 60, 0.34);
+  color: #FDBA74;
+  border-radius: 9999px;
 }
 
 body.admin-body #modal-order-backdrop .order-readonly-card,
 body.admin-body #modal-order-backdrop .order-items-readonly-list {
   background: rgba(255, 255, 255, 0.09);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 20px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 body.admin-body #modal-order-backdrop .readonly-card-label {
-  color: rgba(247, 246, 242, 0.66);
+  color: rgba(247, 246, 242, 0.68);
 }
 
 body.admin-body #modal-order-backdrop .readonly-card-label i {
@@ -778,10 +1366,126 @@ body.admin-body #modal-order-backdrop .item-readonly-subtotal {
   color: #FFFFFF;
 }
 
+/* Smoked Glass Contact & COD Action Pills Inside Order Receipt Modal */
+body.admin-body #modal-order-backdrop .order-detail-phone-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-call-customer,
+body.admin-body #modal-order-backdrop #btn-modal-wa-customer,
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block,
+body.admin-body #modal-order-backdrop .order-modal-actions .btn {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 9999px !important;
+  transition:
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    color 0.2s ease;
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-call-customer::after,
+body.admin-body #modal-order-backdrop #btn-modal-wa-customer::after,
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block::after,
+body.admin-body #modal-order-backdrop .order-modal-actions .btn:not(:disabled)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(
+    115deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.40) 50%,
+    transparent 76%
+  );
+  transform: translateX(-135%) skewX(-18deg);
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 1;
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-call-customer:hover::after,
+body.admin-body #modal-order-backdrop #btn-modal-wa-customer:hover::after,
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block:hover::after,
+body.admin-body #modal-order-backdrop .order-modal-actions .btn:not(:disabled):hover::after {
+  transform: translateX(135%) skewX(-18deg);
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-call-customer {
+  background: rgba(16, 185, 129, 0.22);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid rgba(110, 231, 183, 0.42);
+  color: #ECFDF5 !important;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.30);
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-call-customer:hover {
+  background: rgba(16, 185, 129, 0.34);
+  border-color: rgba(110, 231, 183, 0.68);
+  color: #FFFFFF !important;
+  transform: translateY(-1px);
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-wa-customer {
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.80) 0%, rgba(16, 185, 129, 0.72) 100%);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  color: #FFFFFF !important;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-wa-customer:hover {
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.92) 0%, rgba(16, 185, 129, 0.86) 100%);
+  transform: translateY(-1px);
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block {
+  background: rgba(239, 68, 68, 0.20);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid rgba(252, 165, 165, 0.40);
+  color: #FECACA;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block:hover {
+  background: rgba(239, 68, 68, 0.32);
+  border-color: rgba(252, 165, 165, 0.64);
+  color: #FFFFFF;
+  transform: translateY(-1px);
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block.is-blocked {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(110, 231, 183, 0.44);
+  color: #A7F3D0;
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block.is-blocked:hover {
+  background: rgba(16, 185, 129, 0.34);
+  color: #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop #btn-modal-call-customer:active,
+body.admin-body #modal-order-backdrop #btn-modal-wa-customer:active,
+body.admin-body #modal-order-backdrop #btn-modal-toggle-cod-block:active,
+body.admin-body #modal-order-backdrop .order-modal-actions .btn:not(:disabled):active {
+  transform: scale(0.96) !important;
+}
+
 body.admin-body #modal-order-backdrop .item-readonly-unit-price,
 body.admin-body #modal-order-backdrop .order-items-count-tag {
   color: rgba(247, 246, 242, 0.78);
   background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
 }
 
 body.admin-body #modal-order-backdrop .order-item-readonly-row {
@@ -792,12 +1496,16 @@ body.admin-body #modal-order-backdrop .item-readonly-qty-badge {
   background: rgba(217, 249, 59, 0.18);
   border-color: rgba(217, 249, 59, 0.42);
   color: var(--kv-lime);
+  border-radius: 9999px;
 }
 
 body.admin-body #modal-order-backdrop .order-readonly-total-box {
   background: rgba(12, 13, 10, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 22px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 body.admin-body #modal-order-backdrop .readonly-payment-tag {
@@ -812,51 +1520,109 @@ body.admin-body #modal-order-backdrop .readonly-total-val {
 
 /* Smoked Glass Action Dock inside Order Details Modal */
 body.admin-body #modal-order-backdrop .order-modal-actions {
-  background: rgba(18, 20, 15, 0.56) !important;
-  backdrop-filter: blur(22px) !important;
-  -webkit-backdrop-filter: blur(22px) !important;
+  background: rgba(14, 16, 12, 0.58) !important;
+  backdrop-filter: blur(26px) saturate(170%) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(170%) !important;
   border-top: 1px solid rgba(255, 255, 255, 0.16) !important;
-  box-shadow: none !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
 }
 
 body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-cancel,
 body.admin-body #modal-order-backdrop .order-modal-actions .btn-print-kot {
   background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   color: #FFFFFF;
   border-radius: 9999px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 
 body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-cancel:hover,
 body.admin-body #modal-order-backdrop .order-modal-actions .btn-print-kot:hover {
   background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.42);
+  transform: translateY(-1px);
 }
 
 body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-reject {
   background: rgba(220, 38, 38, 0.22);
-  border: 1px solid rgba(248, 113, 113, 0.48);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(248, 113, 113, 0.46);
   color: #FECACA;
   border-radius: 9999px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.20);
 }
 
 body.admin-body #modal-order-backdrop .order-modal-actions .btn-modal-reject:hover {
   background: rgba(220, 38, 38, 0.36);
   color: #FFFFFF;
+  transform: translateY(-1px);
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-return-kitchen-modal {
+  background: rgba(245, 158, 11, 0.22);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(251, 191, 36, 0.46);
+  color: #FDE68A;
+  border-radius: 9999px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions .btn-return-kitchen-modal:hover {
+  background: rgba(245, 158, 11, 0.34);
+  color: #FFFFFF;
+  transform: translateY(-1px);
 }
 
 body.admin-body #modal-order-backdrop .order-modal-actions #btn-modal-advance-status {
-  background: #FFFFFF !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(242, 240, 232, 0.88) 100%) !important;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   color: var(--kv-obsidian) !important;
-  border: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.96) !important;
   border-radius: 9999px !important;
   font-weight: 800;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.30), inset 0 1px 0 #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions #btn-modal-advance-status:not(:disabled):hover {
+  background: linear-gradient(180deg, #FFFFFF 0%, rgba(248, 247, 242, 0.96) 100%) !important;
+  transform: translateY(-1px);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.36), inset 0 1px 0 #FFFFFF;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions #btn-modal-advance-status:disabled {
+  background: rgba(255, 255, 255, 0.14) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: rgba(255, 255, 255, 0.88) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
+}
+
+body.admin-body #modal-order-backdrop .order-modal-actions #btn-modal-advance-status[style*="254, 226, 226"],
+body.admin-body #modal-order-backdrop .order-modal-actions #btn-modal-advance-status[style*="FEE2E2"] {
+  background: rgba(239, 68, 68, 0.24) !important;
+  border: 1px solid rgba(248, 113, 113, 0.44) !important;
+  color: #FECACA !important;
 }
 
 @media (max-width: 640px) {
   body.admin-body #modal-order-backdrop .order-modal-card {
     border-radius: 28px 28px 0 0 !important;
     border-bottom: none !important;
+  }
+
+  body.admin-body #modal-order-backdrop .order-modal-card .modal-card-header {
+    padding: 14px 58px 12px 18px !important;
+  }
+
+  body.admin-body #modal-order-backdrop #modal-order-close {
+    top: 14px;
+    right: 14px;
+    width: 32px;
+    height: 32px;
   }
 }
 
@@ -1768,7 +2534,10 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-card-ad
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-card-admin.order-card-overdue {
-  border-color: rgba(248, 113, 113, 0.58) !important;
+  background:
+    radial-gradient(240px 140px at 92% 6%, rgba(239, 68, 68, 0.22) 0%, transparent 72%),
+    rgba(28, 15, 20, 0.78) !important;
+  border: 1.5px solid rgba(248, 113, 113, 0.58) !important;
   box-shadow:
     0 18px 42px rgba(0, 0, 0, 0.72),
     0 0 34px rgba(239, 68, 68, 0.21),
@@ -1776,19 +2545,38 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-card-ad
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-card-header {
-  border-bottom-color: rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-id-label {
   background: rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #F8FAFC;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-status-badge,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .compact-meta-pill,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .cust-distance-chip,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-payment-pill,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .rider-assigned-chip,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .rider-unassigned-chip {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .cust-distance-chip {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #E2E8F0;
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-pickup-code-badge {
   background: rgba(217, 249, 59, 0.16);
   border: 1px solid rgba(217, 249, 59, 0.36);
   color: var(--kv-lime);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-pickup-code-badge.is-terminal-bag {
@@ -1820,8 +2608,15 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-custome
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-items-scroll-box,
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-total-row,
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-item-combo-breakdown {
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.055);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-items-scroll-box .order-item-block + .order-item-block {
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-item-combo-breakdown {
@@ -1839,7 +2634,7 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .combo-breakdo
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-terminal-summary-line {
-  border-top-color: rgba(255, 255, 255, 0.11);
+  border-top: 1px solid rgba(255, 255, 255, 0.10);
   color: #9BA5B8;
 }
 
@@ -1897,10 +2692,20 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .compact-rider
   color: #FDE68A;
 }
 
-html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .compact-chef-note {
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .compact-chef-note,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-chef-note-box {
   background: rgba(245, 158, 11, 0.14);
   border-color: rgba(251, 191, 36, 0.32);
   color: #FDE68A;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-chef-note-box .chef-note-title {
+  color: #FCD34D;
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-chef-note-box .chef-note-text {
+  color: #FEF3C7;
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .rider-unassigned-chip.kitchen-cooking {
@@ -1941,10 +2746,12 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .badge-undeliv
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-toggle-order-expand,
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-speak-order {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #F8FAFC;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-toggle-order-expand:hover,
@@ -1962,16 +2769,21 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-speak-ord
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-manage-order,
-html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-quick-kot {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.16);
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-quick-kot,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-compact-kot {
+  background: rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #F1F5F9;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-manage-order:hover,
-html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-quick-kot:hover {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(217, 249, 59, 0.42);
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-quick-kot:hover,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-compact-kot:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(217, 249, 59, 0.45);
   color: #FFFFFF;
 }
 
@@ -1981,7 +2793,8 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-advance-s
   color: #F8FFE0 !important;
   box-shadow:
     0 10px 24px rgba(0, 0, 0, 0.56),
-    0 0 22px rgba(217, 249, 59, 0.17);
+    0 0 22px rgba(217, 249, 59, 0.17),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-advance-status:not(:disabled):not(.rider-only-pill):not(.btn-urgent-accept):hover {
@@ -1989,24 +2802,40 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-advance-s
   border-color: rgba(217, 249, 59, 0.65);
   box-shadow:
     0 14px 30px rgba(0, 0, 0, 0.68),
-    0 0 28px rgba(217, 249, 59, 0.25);
+    0 0 28px rgba(217, 249, 59, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-advance-status.rider-only-pill {
   background: rgba(245, 158, 11, 0.15);
   border: 1px solid rgba(251, 191, 36, 0.36);
   color: #FDE68A !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-admin-call {
-  background: rgba(16, 185, 129, 0.16);
-  border-color: rgba(52, 211, 153, 0.36);
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-admin-call,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-terminal-call {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.38);
   color: #6EE7B7 !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
-html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-admin-call:hover {
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-admin-call:hover,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-terminal-call:hover {
   background: rgba(16, 185, 129, 0.28);
   color: #A7F3D0 !important;
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-admin-wa {
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.72) 0%, rgba(16, 185, 129, 0.64) 100%);
+  border: 1px solid rgba(110, 231, 183, 0.42);
+  color: #FFFFFF !important;
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-admin-wa:hover {
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.88) 0%, rgba(16, 185, 129, 0.82) 100%);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-release-rider,
@@ -2014,6 +2843,7 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-compact-r
   background: rgba(239, 68, 68, 0.18);
   border-color: rgba(248, 113, 113, 0.42);
   color: #FCA5A5;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-release-rider:hover,
@@ -2553,6 +3383,10 @@ html[data-kitchen-theme="dim-black"] body.admin-body #modal-order-backdrop .orde
     inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
 }
 
+html[data-kitchen-theme="dim-black"] body.admin-body .sheet-drag-handle-bar {
+  background: transparent !important;
+}
+
 html[data-kitchen-theme="dim-black"] body.admin-body .sheet-drag-pill {
   background: rgba(255, 255, 255, 0.28);
 }
@@ -2824,8 +3658,12 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-card-ad
 
 html[data-kitchen-theme="dim-black"] body.admin-body .btn-admin-cod-block {
   background: rgba(239, 68, 68, 0.16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-color: rgba(248, 113, 113, 0.36);
   color: #FCA5A5;
+  border-radius: 9999px !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body .btn-admin-cod-block.is-blocked {
@@ -2837,13 +3675,35 @@ html[data-kitchen-theme="dim-black"] body.admin-body .btn-admin-cod-block.is-blo
 html[data-kitchen-theme="dim-black"] body.admin-body .btn-return-kitchen,
 html[data-kitchen-theme="dim-black"] body.admin-body .btn-return-kitchen-modal {
   background: rgba(245, 158, 11, 0.16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-color: rgba(251, 191, 36, 0.38);
   color: #FDE68A;
+  border-radius: 9999px !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 html[data-kitchen-theme="dim-black"] body.admin-body .btn-return-kitchen:hover,
 html[data-kitchen-theme="dim-black"] body.admin-body .btn-return-kitchen-modal:hover {
   background: rgba(245, 158, 11, 0.26);
+  color: #FFFFFF;
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-card-cancel-order,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-compact-cancel {
+  background: rgba(239, 68, 68, 0.18);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(248, 113, 113, 0.40);
+  color: #FCA5A5;
+  border-radius: 9999px !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-card-cancel-order:hover,
+html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-compact-cancel:hover {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: rgba(248, 113, 113, 0.62);
   color: #FFFFFF;
 }
 
@@ -3011,10 +3871,59 @@ html[data-kitchen-theme="dim-black"] body.admin-body .kitchen-toast {
   html[data-kitchen-theme="dim-black"] body.admin-body .kpi-orb {
     animation: none !important;
   }
+
+  body.admin-body #view-orders *::after,
+  body.admin-body #modal-order-backdrop *::after {
+    transition: none !important;
+    transform: none !important;
+  }
+
+  body.admin-body #view-orders .order-card-admin,
+  body.admin-body #view-orders button,
+  body.admin-body #view-orders a,
+  body.admin-body #modal-order-backdrop button,
+  body.admin-body #modal-order-backdrop a {
+    transition: none !important;
+  }
 }
 
 html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body .kpi-orb {
   animation: none !important;
+}
+
+html.perf-tier-lite body.admin-body #view-orders .order-card-admin {
+  background: rgba(255, 255, 255, 0.94);
+}
+
+html.perf-tier-lite body.admin-body #view-orders .order-customer-box,
+html.perf-tier-lite body.admin-body #view-orders .order-items-scroll-box,
+html.perf-tier-lite body.admin-body #view-orders .order-total-row,
+html.perf-tier-lite body.admin-body #view-orders .btn-manage-order,
+html.perf-tier-lite body.admin-body #view-orders .btn-quick-kot,
+html.perf-tier-lite body.admin-body #view-orders .btn-compact-kot,
+html.perf-tier-lite body.admin-body #view-orders .btn-speak-order,
+html.perf-tier-lite body.admin-body #view-orders .btn-toggle-order-expand {
+  background: rgba(248, 247, 244, 0.95);
+}
+
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-card-admin {
+  background: rgba(16, 19, 29, 0.94);
+}
+
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-customer-box,
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-items-scroll-box,
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-total-row,
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-manage-order,
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-quick-kot,
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-compact-kot,
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-speak-order,
+html.perf-tier-lite[data-kitchen-theme="dim-black"] body.admin-body #view-orders .btn-toggle-order-expand {
+  background: rgba(26, 30, 44, 0.94);
+}
+
+html.perf-tier-lite body.admin-body #view-orders *::after,
+html.perf-tier-lite body.admin-body #modal-order-backdrop *::after {
+  display: none !important;
 }
 
 @media print {

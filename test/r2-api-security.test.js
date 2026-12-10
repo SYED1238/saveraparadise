@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createAdminToken, verifyAdminToken, verifyAdminPin } from '../api/_auth.js';
 import adminAuthHandler from '../api/admin-auth.js';
 import r2UploadHandler from '../api/r2-upload.js';
@@ -399,5 +401,137 @@ test('STAGE 2: Permanent R2 Image Proxy & 7-Day Expiry Prevention Suite', async 
     await r2UploadHandler(req, res);
     assert.strictEqual(res.statusCode, 503);
     assert.ok(res.data.error.includes('credentials') || res.data.error.includes('Storage credentials not configured'));
+  });
+});
+
+test('STAGE 3: Client R2 Upload Error Surfacing, Magic-Byte MIME Normalization & Auth Expiry Suite', async (t) => {
+  await t.test('uploadImage dispatches quickbite:auth-expired and returns authExpired: true when session is missing/unrefreshable', async () => {
+    const origWindow = globalThis.window;
+    const origSessionStorage = globalThis.sessionStorage;
+    const origFetch = globalThis.fetch;
+    const origCustomEvent = globalThis.CustomEvent;
+
+    const dispatchedEvents = [];
+    const store = new Map([
+      ['quickbite_admin_session_auth', 'qb_sess_0123456789abcdef0123456789abcdef'],
+      ['quickbite_admin_token', 'expired.token']
+    ]);
+
+    globalThis.CustomEvent = class MockCustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    };
+    globalThis.sessionStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k)
+    };
+    globalThis.window = {
+      dispatchEvent: (ev) => {
+        dispatchedEvents.push(ev);
+        return true;
+      }
+    };
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/api/admin-auth')) {
+        return new Response(JSON.stringify({ error: 'Invalid or expired session. Please re-authenticate.' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({ error: 'Session token has expired' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    try {
+      const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+      const result = await cloudflareR2Service.uploadImage(pngDataUrl, 'lassi.png', 'dishes');
+      assert.strictEqual(result.success, false);
+      assert.strictEqual(result.status, 401);
+      assert.strictEqual(result.authExpired, true);
+      assert.match(result.error, /session expired/i);
+      assert.ok(dispatchedEvents.some(e => e.type === 'quickbite:auth-expired' && e.detail?.action === 'r2_upload'));
+    } finally {
+      globalThis.window = origWindow;
+      globalThis.sessionStorage = origSessionStorage;
+      globalThis.fetch = origFetch;
+      globalThis.CustomEvent = origCustomEvent;
+    }
+  });
+
+  await t.test('uploadImage normalizes image/jpg and detects actual magic-byte MIME for mismatched files, while surfacing server errors', async () => {
+    const origWindow = globalThis.window;
+    const origSessionStorage = globalThis.sessionStorage;
+    const origFetch = globalThis.fetch;
+
+    const validExp = Date.now() + 60 * 60 * 1000;
+    const payloadB64 = Buffer.from(JSON.stringify({ role: 'admin', exp: validExp })).toString('base64url');
+    const mockToken = `${payloadB64}.fakesig`;
+    const store = new Map([
+      ['quickbite_admin_session_auth', 'qb_sess_0123456789abcdef0123456789abcdef'],
+      ['quickbite_admin_token', mockToken]
+    ]);
+    let seenContentType = '';
+
+    globalThis.sessionStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k)
+    };
+    globalThis.window = { dispatchEvent: () => true };
+
+    try {
+      // 1. WebP bytes with image/jpg data URI header should send Content-Type: image/webp
+      const webpBytes = Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 ', 'binary');
+      const disguisedDataUrl = `data:image/jpg;base64,${webpBytes.toString('base64')}`;
+      globalThis.fetch = async (url, opts) => {
+        seenContentType = opts?.headers?.['Content-Type'] || '';
+        return new Response(JSON.stringify({ success: true, key: 'dishes/test.webp', url: '/api/r2-image?key=dishes/test.webp' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      };
+
+      const okRes = await cloudflareR2Service.uploadImage(disguisedDataUrl, 'renamed.jpg', 'dishes');
+      assert.strictEqual(okRes.success, true);
+      assert.strictEqual(seenContentType, 'image/webp');
+
+      // 2. Non-base64 data URI returns structured 415 without throwing
+      const badDataRes = await cloudflareR2Service.uploadImage('data:image/svg+xml;utf8,<svg></svg>', 'icon.svg', 'dishes');
+      assert.strictEqual(badDataRes.success, false);
+      assert.strictEqual(badDataRes.status, 415);
+      assert.match(badDataRes.error, /Unsupported or unreadable image/i);
+
+      // 3. Server 415 error message propagates cleanly
+      globalThis.fetch = async () => new Response(JSON.stringify({ error: 'Unsupported image format. Use JPEG, PNG, WEBP, or GIF.' }), {
+        status: 415,
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+      const errRes = await cloudflareR2Service.uploadImage(pngDataUrl, 'test.png', 'dishes');
+      assert.strictEqual(errRes.success, false);
+      assert.strictEqual(errRes.status, 415);
+      assert.strictEqual(errRes.error, 'Unsupported image format. Use JPEG, PNG, WEBP, or GIF.');
+    } finally {
+      globalThis.window = origWindow;
+      globalThis.sessionStorage = origSessionStorage;
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  await t.test('admin.js surfaces real upload failure reason without overwriting auth-expired lock prompt', () => {
+    const adminJs = fs.readFileSync(path.resolve(process.cwd(), 'admin.js'), 'utf8');
+    const uploadStart = adminJs.indexOf('async function processDishUploadFiles(');
+    const uploadEnd = adminJs.indexOf('function isAllowedRasterImageType(', uploadStart);
+    assert.ok(uploadStart !== -1 && uploadEnd > uploadStart, 'processDishUploadFiles must exist in admin.js');
+    const block = adminJs.slice(uploadStart, uploadEnd);
+
+    assert.match(block, /lastUploadErrorMsg\s*=\s*r2Res\?\.error/, 'Must capture server upload error message');
+    assert.match(block, /lastUploadAuthExpired\s*=\s*Boolean\(r2Res\?\.authExpired/, 'Must track authExpired state');
+    assert.match(block, /if\s*\(!lastUploadAuthExpired\)\s*\{\s*showToast\(`⚠️ \$\{lastUploadErrorMsg/, 'Must surface actual error message unless authExpired prompt already triggered');
   });
 });

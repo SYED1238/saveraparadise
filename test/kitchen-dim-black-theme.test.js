@@ -175,4 +175,54 @@ test('KITCHEN DIM BLACK GLASSMORPHIC & BACKLIT THEME SUITE', async (t) => {
       );
     }
   });
+
+  await t.test('5. Orders cards, action pills, and Order Receipt modal apply frosted liquid-glass surfaces, sheen physics, and drag-bar fix', () => {
+    // 1. #modal-order-backdrop strips inherited #FFFFFF .sheet-drag-handle-bar background
+    assert.match(
+      adminVibeCss,
+      /body\.admin-body\s+#modal-order-backdrop\s+\.sheet-drag-handle-bar\s*\{[^}]*background:\s*transparent\s*!important;/,
+      'Order Receipt modal drag handle bar must stay transparent over smoked glass'
+    );
+
+    // 2. Compact Call & KOT buttons override admin.css square radii with full 9999px frosted capsules
+    assert.match(
+      adminVibeCss,
+      /body\.admin-body\s+#view-orders\s+\.btn-admin-call,\s*body\.admin-body\s+#view-orders\s+\.btn-terminal-call\s*\{[^}]*border-radius:\s*9999px\s*!important;/,
+      'Order Call & terminal Call buttons must use 9999px frosted pills'
+    );
+    assert.match(
+      adminVibeCss,
+      /body\.admin-body\s+#view-orders\s+\.btn-manage-order,\s*body\.admin-body\s+#view-orders\s+\.btn-quick-kot,\s*body\.admin-body\s+#view-orders\s+\.btn-compact-kot\s*\{[^}]*border-radius:\s*9999px\s*!important;/,
+      'Order View & KOT buttons must use 9999px frosted pills'
+    );
+
+    // 3. Order Receipt modal customer contact & COD pills are frosted and single-line safe
+    assert.match(
+      adminVibeCss,
+      /body\.admin-body\s+#modal-order-backdrop\s+#btn-modal-call-customer\s*\{[^}]*backdrop-filter:\s*blur\([^)]+\)[^}]*white-space:\s*nowrap;/,
+      'Order Receipt Call Customer button must use frosted glass and prevent awkward line wrap'
+    );
+    assert.match(
+      adminVibeCss,
+      /body\.admin-body\s+#modal-order-backdrop\s+#btn-modal-toggle-cod-block\s*\{[^}]*backdrop-filter:\s*blur\(/,
+      'Order Receipt Block COD button must use smoked frosted glass'
+    );
+
+    // 4. Tactile sheen sweep & reduced-motion / perf-tier-lite guards exist
+    assert.match(adminVibeCss, /body\.admin-body\s+#view-orders\s+\.btn-advance-status:not\(:disabled\):not\(\.rider-only-pill\)::after/);
+    assert.match(adminVibeCss, /@media\s+\(prefers-reduced-motion:\s*reduce\)[\s\S]*?#view-orders\s+\*::after/);
+    assert.match(adminVibeCss, /html\.perf-tier-lite\s+body\.admin-body\s+#view-orders\s+\.order-card-admin/);
+
+    // 5. Order Receipt modal close button sits above header and header reserves right padding to prevent status badge overlap
+    assert.match(
+      adminVibeCss,
+      /body\.admin-body\s+#modal-order-backdrop\s+\.order-modal-card\s+\.modal-card-header\s*\{[^}]*padding:\s*20px\s+68px\s+16px\s+24px\s*!important;/,
+      'Order Receipt modal header must reserve 68px right padding to clear #modal-order-close'
+    );
+    assert.match(
+      adminVibeCss,
+      /body\.admin-body\s+#modal-order-backdrop\s+#modal-order-close\s*\{[^}]*z-index:\s*25;/,
+      'Order Receipt modal close button must sit above .modal-card-header stacking context'
+    );
+  });
 });

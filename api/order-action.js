@@ -751,16 +751,18 @@ async function triggerAutomaticRefundForCancelledOrder({ sb, order, claimedOrder
     order?.is_paid_online ||
     String(order?.payment_status || '').toLowerCase() === 'paid' ||
     order?.cf_payment_id ||
-    String(order?.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+    String(order?.cf_payment_status || '').toUpperCase() === 'SUCCESS' ||
+    order?.address_details?.paidMidDelivery
   );
   if (!isPaidOnlineOrder) return null;
 
   const orderTotalNum = parseFloat(String(order?.total || '0').replace(/[^0-9.]/g, '')) || 0;
+  const effectiveCfOrderId = order?.cf_order_id || order?.address_details?.midpayCfOrderId || null;
   let refundInfo = null;
-  if (order?.cf_order_id) {
+  if (effectiveCfOrderId) {
     try {
       const refundRes = await initiatePgOrderRefund({
-        cfOrderId: order.cf_order_id,
+        cfOrderId: effectiveCfOrderId,
         refundAmount: orderTotalNum > 0 ? orderTotalNum : undefined,
         refundNote: `Order #${cleanId} cancelled: ${cancellationReason}`,
         refundSpeed: 'INSTANT',
@@ -1241,11 +1243,16 @@ export default async function handler(req, res) {
       if (['delivered', 'cancelled'].includes(existing.status)) {
         return res.status(400).json({ error: `Cannot cancel an order that is already ${existing.status}` });
       }
+      if (existing.status === 'undelivered') {
+        return res.status(400).json({ error: `Cannot cancel an order that is already ${existing.status}` });
+      }
 
+      const isOwner = isStaff && auth?.payload?.role === 'owner';
       const isStaffReadyCancel = isStaff && existing.status === 'ready_for_pickup' && Boolean(reason && String(reason).trim());
-      const isOwner = auth?.authenticated && auth?.payload?.role === 'owner';
+      const isStaffCookingCancel = isStaff && existing.status === 'cooking';
+      const isStaffDispatchedCancel = isStaff && existing.status === 'on_the_way' && Boolean(reason && String(reason).trim());
       if (!isOwner && !['pending', 'accepted'].includes(existing.status)) {
-        if (!isStaffReadyCancel) {
+        if (!isStaffReadyCancel && !isStaffCookingCancel && !isStaffDispatchedCancel) {
           return res.status(400).json({ error: `Cannot cancel order once kitchen preparation has begun (${existing.status})` });
         }
       }
@@ -1265,7 +1272,8 @@ export default async function handler(req, res) {
         existing.is_paid_online ||
         String(existing.payment_status || '').toLowerCase() === 'paid' ||
         existing.cf_payment_id ||
-        String(existing.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+        String(existing.cf_payment_status || '').toUpperCase() === 'SUCCESS' ||
+        existing.address_details?.paidMidDelivery
       );
       let refundInfo = null;
       if (isPaidOnlineOrder) {
@@ -1292,7 +1300,7 @@ export default async function handler(req, res) {
           ...(refundInfo || {})
         }
       };
-      if (existing.status === 'ready_for_pickup') {
+      if (existing.status === 'ready_for_pickup' || existing.status === 'cooking' || existing.status === 'on_the_way') {
         updated.assigned_rider_pin = null;
         updated.assigned_rider_name = null;
         updated.assigned_rider_phone = null;
@@ -1301,6 +1309,8 @@ export default async function handler(req, res) {
         if (updated.address_details) {
           delete updated.address_details.riderPickupStage;
           delete updated.address_details.riderAssignedAt;
+          delete updated.address_details.waitingStartedAt;
+          delete updated.address_details.riderWaitingAtDoorstep;
         }
       }
       if (body.simulateOrders) {
@@ -4063,16 +4073,21 @@ export default async function handler(req, res) {
         if (['delivered', 'cancelled'].includes(order.status)) {
           return res.status(400).json({ error: `Cannot cancel an order that is already ${order.status}` });
         }
+        if (order.status === 'undelivered') {
+          return res.status(400).json({ error: `Cannot cancel an order that is already ${order.status}` });
+        }
 
         const isOwner = isStaff && auth.payload?.role === 'owner';
         const isStaffReadyCancel = isStaff && order.status === 'ready_for_pickup' && Boolean(reason && String(reason).trim());
+        const isStaffCookingCancel = isStaff && order.status === 'cooking';
+        const isStaffDispatchedCancel = isStaff && order.status === 'on_the_way' && Boolean(reason && String(reason).trim());
         const existingCornerStatuses = getEffectiveCornerStatuses(order) || {};
         const hasCornerRejection = Object.values(existingCornerStatuses).some(
           s => String(s?.status || '').toLowerCase() === 'rejected'
         );
         const isStaffCornerRejectedCancel = isStaff && hasCornerRejection && order.status === 'cooking';
         if (!isOwner && !['pending', 'accepted'].includes(order.status)) {
-          if (!isStaffReadyCancel && !isStaffCornerRejectedCancel) {
+          if (!isStaffReadyCancel && !isStaffCookingCancel && !isStaffDispatchedCancel && !isStaffCornerRejectedCancel) {
             return res.status(400).json({ error: `Cannot cancel order once kitchen preparation has begun (${order.status})` });
           }
         }
@@ -4094,6 +4109,8 @@ export default async function handler(req, res) {
         const cleanedAddr = { ...(order.address_details || {}) };
         delete cleanedAddr.riderPickupStage;
         delete cleanedAddr.riderAssignedAt;
+        delete cleanedAddr.waitingStartedAt;
+        delete cleanedAddr.riderWaitingAtDoorstep;
 
         const atomicCancelPayload = {
           status: 'cancelled',
@@ -4115,10 +4132,12 @@ export default async function handler(req, res) {
           .neq('status', 'delivered')
           .neq('status', 'undelivered');
 
-        if (!isOwner && !isStaffReadyCancel) {
-          cancelQuery = cancelQuery.in('status', isStaffCornerRejectedCancel ? ['pending', 'accepted', 'cooking'] : ['pending', 'accepted']);
+        if (!isOwner && !isStaffReadyCancel && !isStaffDispatchedCancel) {
+          cancelQuery = cancelQuery.in('status', isStaff ? ['pending', 'accepted', 'cooking'] : ['pending', 'accepted']);
         } else if (isStaffReadyCancel) {
           cancelQuery = cancelQuery.eq('status', 'ready_for_pickup');
+        } else if (isStaffDispatchedCancel) {
+          cancelQuery = cancelQuery.eq('status', 'on_the_way');
         }
 
         const { data: updatedRows, error: atomicCancelErr } = await cancelQuery.select();
@@ -4152,7 +4171,8 @@ export default async function handler(req, res) {
           order,
           claimedOrder,
           cleanId,
-          cancellationReason
+          cancellationReason,
+          env: req?.__testEnv
         });
 
         invalidateKitchenPollCache();
