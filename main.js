@@ -47,6 +47,110 @@ if (typeof window !== 'undefined') {
   window.showSamsungToast = showSamsungToast;
 }
 
+const SCROLL_LOCK_OVERLAY_SPECS = [
+  { ids: ['cat-viewall-modal'], bodyClass: null, rootClass: null },
+  { ids: ['food-detail-backdrop'], bodyClass: 'food-modal-open', rootClass: null },
+  { ids: ['cart-drawer', 'cart-drawer-backdrop'], bodyClass: 'cart-drawer-open', rootClass: 'cart-drawer-open' },
+  { ids: ['corners-modal-backdrop'], bodyClass: 'corners-modal-open', rootClass: null },
+  { ids: ['corner-page-view'], bodyClass: 'corner-page-open', rootClass: null },
+  { ids: ['offers-modal-backdrop'], bodyClass: null, rootClass: null },
+  { ids: ['order-modal-backdrop'], bodyClass: 'order-modal-open', rootClass: null },
+  { ids: ['modal-my-orders-backdrop'], bodyClass: 'my-orders-modal-open', rootClass: 'my-orders-modal-open' },
+  { ids: ['modal-checkout-backdrop'], bodyClass: 'checkout-modal-open', rootClass: null },
+  { ids: ['modal-address-backdrop'], bodyClass: null, rootClass: null },
+  { ids: ['auth-modal-backdrop'], bodyClass: 'auth-modal-open', rootClass: 'auth-modal-open' },
+  { ids: ['avatar-modal-backdrop'], bodyClass: 'avatar-modal-open', rootClass: 'avatar-modal-open' },
+  { ids: ['gender-prompt-backdrop'], bodyClass: 'gender-prompt-open', rootClass: 'gender-prompt-open' },
+  { ids: ['delete-account-modal-backdrop'], bodyClass: 'delete-account-modal-open', rootClass: 'delete-account-modal-open' },
+  { ids: ['pwa-install-modal-backdrop'], bodyClass: null, rootClass: null }
+];
+
+const STALE_SCROLL_LOCK_CLASSES = [
+  'auth-modal-open',
+  'my-orders-modal-open',
+  'cart-drawer-open',
+  'avatar-modal-open',
+  'delete-account-modal-open',
+  'gender-prompt-open',
+  'food-modal-open',
+  'corners-modal-open',
+  'corner-page-open',
+  'checkout-modal-open',
+  'order-modal-open'
+];
+
+function isOverlayElementOpen(el) {
+  if (!el) return false;
+  if (el.hidden === true) return false;
+  if (el.style && el.style.display === 'none') return false;
+  if (el.classList && el.classList.contains('open')) {
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && cs.display === 'none') return false;
+      } catch {}
+    }
+    return true;
+  }
+  return false;
+}
+
+export function syncPageScrollLock(doc = (typeof document !== 'undefined' ? document : null)) {
+  if (!doc) return false;
+  const body = doc.body;
+  const root = doc.documentElement;
+  let anyOverlayOpen = false;
+
+  for (const spec of SCROLL_LOCK_OVERLAY_SPECS) {
+    const isOpen = spec.ids.some((id) => isOverlayElementOpen(doc.getElementById(id)));
+    if (isOpen) anyOverlayOpen = true;
+    if (spec.bodyClass && body && body.classList) {
+      body.classList.toggle(spec.bodyClass, isOpen);
+    }
+    if (spec.rootClass && root && root.classList) {
+      root.classList.toggle(spec.rootClass, isOpen);
+    }
+  }
+
+  if (!anyOverlayOpen && typeof doc.querySelectorAll === 'function') {
+    try {
+      const genericOpen = doc.querySelectorAll('.modal-backdrop.open, [role="dialog"].open');
+      for (const el of genericOpen) {
+        if (isOverlayElementOpen(el)) {
+          anyOverlayOpen = true;
+          break;
+        }
+      }
+    } catch {}
+  }
+
+  if (anyOverlayOpen) {
+    if (body && body.style) body.style.overflow = 'hidden';
+    if (root && root.style) root.style.overflow = 'hidden';
+  } else {
+    if (body && body.style) body.style.overflow = '';
+    if (root && root.style) root.style.overflow = '';
+    for (const cls of STALE_SCROLL_LOCK_CLASSES) {
+      if (body && body.classList) body.classList.remove(cls);
+      if (root && root.classList) root.classList.remove(cls);
+    }
+    for (const target of [body, root]) {
+      if (target && target.classList) {
+        for (const cls of Array.from(target.classList)) {
+          if (cls === 'cart-drawer-open' || cls.endsWith('-modal-open')) {
+            target.classList.remove(cls);
+          }
+        }
+      }
+    }
+  }
+  return anyOverlayOpen;
+}
+
+if (typeof window !== 'undefined') {
+  window.syncPageScrollLock = syncPageScrollLock;
+}
+
 // Adaptive Performance Confetti Dispatcher
 export function triggerSafeConfetti(opts = {}) {
   if (typeof window !== 'undefined' && window.__perfTier === 'lite') {
@@ -146,20 +250,64 @@ function initStorefrontApp() {
     const selector = '.food-img, .recipe-img, .recent-order-img, .food-modal-img, .promo-food-img, .offers-modal-food-img, .dish-card-img, .cart-item-img';
     document.querySelectorAll(selector).forEach(setupImageSkeleton);
 
-    if (window.MutationObserver) {
+    if (window.MutationObserver && document.body) {
+      const pendingImages = new Set();
+      const pendingRoots = new Set();
+      let flushRafId = 0;
+
+      const flushPendingSkeletons = () => {
+        flushRafId = 0;
+        if (pendingImages.size > 0) {
+          pendingImages.forEach((img) => {
+            if (img && img.isConnected !== false) {
+              setupImageSkeleton(img);
+            }
+          });
+          pendingImages.clear();
+        }
+        if (pendingRoots.size > 0) {
+          pendingRoots.forEach((root) => {
+            if (!root || root.isConnected === false || !root.querySelectorAll) return;
+            // Skip subtrees without any <img> elements (e.g. countdown timers, badges, text nodes)
+            if (typeof root.getElementsByTagName === 'function' && root.getElementsByTagName('img').length === 0) {
+              return;
+            }
+            root.querySelectorAll(selector).forEach(setupImageSkeleton);
+          });
+          pendingRoots.clear();
+        }
+      };
+
+      const scheduleSkeletonFlush = () => {
+        if (flushRafId) return;
+        const raf = typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame.bind(window)
+          : (cb) => setTimeout(cb, 16);
+        flushRafId = raf(flushPendingSkeletons);
+      };
+
       const observer = new MutationObserver((mutations) => {
+        let queuedAny = false;
         for (const mut of mutations) {
-          if (mut.addedNodes && mut.addedNodes.length) {
-            mut.addedNodes.forEach(node => {
-              if (node.nodeType === 1) {
-                if (node.matches && node.matches(selector)) {
-                  setupImageSkeleton(node);
-                } else if (node.querySelectorAll) {
-                  node.querySelectorAll(selector).forEach(setupImageSkeleton);
-                }
+          if (mut.type !== 'childList' || !mut.addedNodes || !mut.addedNodes.length) continue;
+          for (let i = 0; i < mut.addedNodes.length; i++) {
+            const node = mut.addedNodes[i];
+            if (!node || node.nodeType !== 1) continue; // Ignore text/timer/comment nodes
+            if (node.tagName === 'IMG') {
+              if (node.matches && node.matches(selector)) {
+                pendingImages.add(node);
+                queuedAny = true;
               }
-            });
+            } else if (node.firstElementChild !== null) {
+              if (typeof node.getElementsByTagName !== 'function' || node.getElementsByTagName('img').length > 0) {
+                pendingRoots.add(node);
+                queuedAny = true;
+              }
+            }
           }
+        }
+        if (queuedAny) {
+          scheduleSkeletonFlush();
         }
       });
       observer.observe(document.body, { childList: true, subtree: true });
@@ -1714,10 +1862,11 @@ function initStorefrontApp() {
     openCategoryModal = function(triggerBackNav = true) {
       renderCategoryViewAllList();
       modal.hidden = false;
+      isModalOpen = true;
       requestAnimationFrame(() => {
+        if (!isModalOpen) return;
         modal.classList.add('open');
-        document.body.style.overflow = 'hidden';
-        isModalOpen = true;
+        syncPageScrollLock();
 
         const navCatBtn = document.getElementById('nav-btn-category') || document.getElementById('nav-btn-categories');
         if (navCatBtn) {
@@ -1739,13 +1888,14 @@ function initStorefrontApp() {
     };
 
     function closeCategoryModalInternal() {
-      if (!isModalOpen) return;
-      modal.classList.remove('open');
-      document.body.style.overflow = '';
+      if (!isModalOpen && !modal.classList.contains('open')) return;
       isModalOpen = false;
+      modal.classList.remove('open');
+      syncPageScrollLock();
       setTimeout(() => {
         if (!isModalOpen) {
           modal.hidden = true;
+          syncPageScrollLock();
         }
       }, 350);
       try { btnViewAll.focus(); } catch (_) {}
@@ -3693,8 +3843,7 @@ function initStorefrontApp() {
     if (foodDetailBackdrop) {
       if (foodModalBody) foodModalBody.scrollTop = 0;
       foodDetailBackdrop.classList.add('open');
-      document.body.classList.add('food-modal-open');
-      document.body.style.overflow = 'hidden';
+      syncPageScrollLock();
       backNav.pushStep('food-detail', () => closeFoodDetailInternal());
     }
   }
@@ -3702,13 +3851,7 @@ function initStorefrontApp() {
   function closeFoodDetailInternal() {
     if (foodDetailBackdrop) {
       foodDetailBackdrop.classList.remove('open');
-      document.body.classList.remove('food-modal-open');
-      if (
-        !(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) &&
-        !(cornerPageView && cornerPageView.classList.contains('open'))
-      ) {
-        document.body.style.overflow = '';
-      }
+      syncPageScrollLock();
     }
   }
 
@@ -4717,10 +4860,7 @@ function initStorefrontApp() {
   function openCartDrawerInternal() {
     if (cartDrawer) cartDrawer.classList.add('open');
     if (cartDrawerBackdrop) cartDrawerBackdrop.classList.add('open');
-    document.body.classList.add('cart-drawer-open');
-    document.documentElement.classList.add('cart-drawer-open');
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+    syncPageScrollLock();
     if (typeof prewarmTurnstile === 'function') prewarmTurnstile();
 
     // Auto-prefill active offer code only when basket has Main/store-promo-eligible items
@@ -4759,15 +4899,7 @@ function initStorefrontApp() {
   function closeCartDrawerInternal() {
     if (cartDrawer) cartDrawer.classList.remove('open');
     if (cartDrawerBackdrop) cartDrawerBackdrop.classList.remove('open');
-    document.body.classList.remove('cart-drawer-open');
-    document.documentElement.classList.remove('cart-drawer-open');
-    if (
-      !(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) &&
-      !(cornerPageView && cornerPageView.classList.contains('open'))
-    ) {
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
-    }
+    syncPageScrollLock();
   }
 
   function closeCartDrawer() {
@@ -5387,9 +5519,7 @@ function initStorefrontApp() {
 
     beginCornersModalAnimation(false);
     cornersModalBackdrop.classList.add('open');
-    document.body.classList.add('corners-modal-open');
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+    syncPageScrollLock();
     if (cornersModalScrollBody) cornersModalScrollBody.scrollTop = 0;
     if (navBtnCorners) setActiveCapsuleBtn(navBtnCorners);
 
@@ -5423,13 +5553,9 @@ function initStorefrontApp() {
     if (!cornersModalBackdrop) return;
     beginCornersModalAnimation(true);
     cornersModalBackdrop.classList.remove('open');
-    document.body.classList.remove('corners-modal-open');
     activeCornerModalId = null;
     activeCornerModalCategory = 'all';
-    if (!(cornerPageView && cornerPageView.classList.contains('open'))) {
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
-    }
+    syncPageScrollLock();
     syncCapsuleNavWithScroll();
   }
 
@@ -5536,6 +5662,26 @@ function initStorefrontApp() {
 
     cornersModalCard.addEventListener('touchend', finishSwipeGesture, { passive: true });
     cornersModalCard.addEventListener('touchcancel', finishSwipeGesture, { passive: true });
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', () => {
+        if (!swipeTracking && !swipeDragging) return;
+        swipeTracking = false;
+        swipeDragging = false;
+        swipeDragY = 0;
+        cornersModalCard.classList.remove('is-dragging');
+        cornersModalCard.style.transform = '';
+      });
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden || (!swipeTracking && !swipeDragging)) return;
+        swipeTracking = false;
+        swipeDragging = false;
+        swipeDragY = 0;
+        cornersModalCard.classList.remove('is-dragging');
+        cornersModalCard.style.transform = '';
+      });
+    }
   }
   if (btnCornersViewCart) {
     btnCornersViewCart.addEventListener('click', () => {
@@ -5987,10 +6133,7 @@ function initStorefrontApp() {
     if (btnCornerPageClearSearch) btnCornerPageClearSearch.style.display = 'none';
     if (cornerPageCartBar) cornerPageCartBar.style.display = 'none';
     updateCornerUrlHash('');
-    if (!(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open'))) {
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
-    }
+    syncPageScrollLock();
     syncCapsuleNavWithScroll();
   }
 
@@ -6050,9 +6193,7 @@ function initStorefrontApp() {
     renderCornerPage();
     cornerPageView.classList.add('open');
     cornerPageView.setAttribute('aria-hidden', 'false');
-    document.body.classList.add('corner-page-open');
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+    syncPageScrollLock();
     if (cornerPageScroll) cornerPageScroll.scrollTop = 0;
     if (navBtnCorners) setActiveCapsuleBtn(navBtnCorners);
 
@@ -6269,7 +6410,7 @@ function initStorefrontApp() {
     }
     if (offersModalBackdrop) {
       offersModalBackdrop.classList.add('open');
-      document.body.style.overflow = 'hidden';
+      syncPageScrollLock();
       setActiveCapsuleBtn(navBtnOffers);
       if (!skipPushStep) {
         backNav.pushStep('offers-modal', () => closeOffersModalInternal());
@@ -6280,7 +6421,7 @@ function initStorefrontApp() {
   function closeOffersModalInternal() {
     if (offersModalBackdrop) {
       offersModalBackdrop.classList.remove('open');
-      document.body.style.overflow = '';
+      syncPageScrollLock();
       syncCapsuleNavWithScroll();
     }
   }
@@ -6817,6 +6958,35 @@ function initStorefrontApp() {
       window.removeEventListener('touchcancel', onPointerUp);
       window.removeEventListener('mousemove', onPointerMove);
       window.removeEventListener('mouseup', onPointerUp);
+      window.removeEventListener('blur', onDragInterrupted);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityInterrupted);
+      }
+    }
+
+    function onDragInterrupted() {
+      if (!isDragging && !isCompleted) {
+        removeGlobalListeners();
+        return;
+      }
+      isDragging = false;
+      removeGlobalListeners();
+      trackEl.classList.remove('is-dragging');
+      if (!isCompleted) {
+        thumb.style.transition = 'transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275)';
+        fill.style.transition = 'width 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275)';
+        if (textEl) textEl.style.transition = 'opacity 0.2s ease';
+        thumb.style.transform = 'translateX(0px)';
+        fill.style.width = '0px';
+        if (textEl) textEl.style.opacity = '1';
+        currentX = 0;
+      }
+    }
+
+    function onVisibilityInterrupted() {
+      if (typeof document !== 'undefined' && document.hidden) {
+        onDragInterrupted();
+      }
     }
 
     function onPointerDown(e) {
@@ -6833,10 +7003,18 @@ function initStorefrontApp() {
       window.addEventListener('touchcancel', onPointerUp, { passive: true });
       window.addEventListener('mousemove', onPointerMove);
       window.addEventListener('mouseup', onPointerUp);
+      window.addEventListener('blur', onDragInterrupted);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisibilityInterrupted);
+      }
     }
 
     function onPointerMove(e) {
       if (!isDragging || isCompleted) return;
+      if (trackEl.isConnected === false) {
+        onDragInterrupted();
+        return;
+      }
       const clientX = e.type.includes('touch') ? e.touches[0].clientX : e.clientX;
       const deltaX = clientX - startX;
       const maxSlide = getMaxSlide();
@@ -8778,8 +8956,7 @@ function initStorefrontApp() {
       if (trackerActiveContent) trackerActiveContent.style.display = 'none';
       syncTrackerVideoBackground(null);
       orderModalBackdrop.classList.add('open');
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.overflow = 'hidden';
+      syncPageScrollLock();
       setActiveCapsuleBtn(navBtnTrack);
       if (!skipPushStep) {
         backNav.pushStep('order-modal', () => closeOrderModalInternal(), () => openOrderModal(orderIdToOpen, false));
@@ -8817,8 +8994,7 @@ function initStorefrontApp() {
     }
 
     orderModalBackdrop.classList.add('open');
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+    syncPageScrollLock();
     setActiveCapsuleBtn(navBtnTrack);
     if (!skipPushStep) {
       backNav.pushStep('order-modal', () => closeOrderModalInternal());
@@ -8843,9 +9019,8 @@ function initStorefrontApp() {
     orderModalBackdrop.classList.remove('open');
     const isParentModalInStack = backNav && typeof backNav.hasStep === 'function' &&
       (backNav.hasStep('auth-modal') || backNav.hasStep('my-orders-modal'));
+    syncPageScrollLock();
     if (!isParentModalInStack) {
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
       syncCapsuleNavWithScroll();
     }
     updateLiveOrderTrackPulse();
@@ -9256,10 +9431,7 @@ function initStorefrontApp() {
 
     if (modalMyOrdersBackdrop) {
       modalMyOrdersBackdrop.classList.add('open');
-      document.body.classList.add('my-orders-modal-open');
-      document.documentElement.classList.add('my-orders-modal-open');
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.overflow = 'hidden';
+      syncPageScrollLock();
       setActiveCapsuleBtn(navBtnTrack);
       if (!skipPushStep) {
         backNav.pushStep(
@@ -9274,15 +9446,12 @@ function initStorefrontApp() {
   function closeMyOrdersModalInternal() {
     if (modalMyOrdersBackdrop) {
       modalMyOrdersBackdrop.classList.remove('open');
-      document.body.classList.remove('my-orders-modal-open');
-      document.documentElement.classList.remove('my-orders-modal-open');
+      syncPageScrollLock();
       const isAuthStillOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
                               (backNav && typeof backNav.hasStep === 'function' && backNav.hasStep('auth-modal'));
       const isCornerOpen = (cornerPageView && cornerPageView.classList.contains('open')) ||
                            (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open'));
       if (!isAuthStillOpen && !isCornerOpen) {
-        document.body.style.overflow = '';
-        document.documentElement.style.overflow = '';
         syncCapsuleNavWithScroll();
       }
     }
@@ -9896,7 +10065,7 @@ function initStorefrontApp() {
     }
     if (modalCheckoutBackdrop) {
       modalCheckoutBackdrop.classList.add('open');
-      document.body.style.overflow = 'hidden';
+      syncPageScrollLock();
     }
     refreshCheckoutCodEligibility();
   }
@@ -9967,10 +10136,7 @@ function initStorefrontApp() {
   function closeCheckoutModalInternal() {
     if (modalCheckoutBackdrop) {
       modalCheckoutBackdrop.classList.remove('open');
-      if (!(cornerPageView && cornerPageView.classList.contains('open')) &&
-          !(cornersModalBackdrop && cornersModalBackdrop.classList.contains('open'))) {
-        document.body.style.overflow = '';
-      }
+      syncPageScrollLock();
     }
   }
 
@@ -13064,7 +13230,7 @@ function initStorefrontApp() {
 
     if (modalAddressBackdrop) {
       modalAddressBackdrop.classList.add('open');
-      document.body.style.overflow = 'hidden';
+      syncPageScrollLock();
       backNav.pushStep(
         'address-modal',
         () => closeAddressModalInternal(),
@@ -13078,7 +13244,7 @@ function initStorefrontApp() {
   function openAddressModalInternal() {
     if (modalAddressBackdrop) {
       modalAddressBackdrop.classList.add('open');
-      document.body.style.overflow = 'hidden';
+      syncPageScrollLock();
     }
   }
 
@@ -13101,15 +13267,7 @@ function initStorefrontApp() {
 
     if (modalAddressBackdrop) {
       modalAddressBackdrop.classList.remove('open');
-      const anyModalOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
-                           (deleteAccountModalBackdrop && deleteAccountModalBackdrop.classList.contains('open')) ||
-                           (cartDrawerBackdrop && cartDrawerBackdrop.classList.contains('open')) ||
-                           (cartDrawer && cartDrawer.classList.contains('open')) ||
-                           (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) ||
-                           (cornerPageView && cornerPageView.classList.contains('open'));
-      if (!anyModalOpen) {
-        document.body.style.overflow = '';
-      }
+      syncPageScrollLock();
     }
     activeEditingAddressId = null;
   }
@@ -14356,10 +14514,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   function openAuthModalInternal() {
     if (authModalBackdrop) {
       authModalBackdrop.classList.add('open');
-      document.body.classList.add('auth-modal-open');
-      document.documentElement.classList.add('auth-modal-open');
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.overflow = 'hidden';
+      syncPageScrollLock();
       updateProfileStats();
       if (typeof updateProfileHelpSupportUI === 'function') updateProfileHelpSupportUI();
     }
@@ -14397,20 +14552,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   function closeAuthModalInternal() {
     if (authModalBackdrop) {
       authModalBackdrop.classList.remove('open');
-      document.body.classList.remove('auth-modal-open');
-      document.documentElement.classList.remove('auth-modal-open');
-      const anyOtherModalOpen = (deleteAccountModalBackdrop && deleteAccountModalBackdrop.classList.contains('open')) ||
-                                (modalMyOrdersBackdrop && modalMyOrdersBackdrop.classList.contains('open')) ||
-                                (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) ||
-                                (modalAddressBackdrop && modalAddressBackdrop.classList.contains('open')) ||
-                                (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) ||
-                                (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) ||
-                                (cartDrawer && cartDrawer.classList.contains('open')) ||
-                                (cornerPageView && cornerPageView.classList.contains('open'));
-      if (!anyOtherModalOpen) {
-        document.body.style.overflow = '';
-        document.documentElement.style.overflow = '';
-      }
+      syncPageScrollLock();
     }
   }
 
@@ -14456,6 +14598,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
     // Prevent background scrolling when dragging outside the modal card
     backdropEl.addEventListener('touchmove', (e) => {
+      if (!backdropEl.classList.contains('open')) return;
       if (e.target === backdropEl) {
         e.preventDefault();
       }
@@ -14463,6 +14606,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
     // Prevent wheel overscroll chaining to window/body when hitting top or bottom boundary
     cardEl.addEventListener('wheel', (e) => {
+      if (!backdropEl.classList.contains('open')) return;
       const scrollTarget = resolveScrollTarget(e.target);
       const atTop = scrollTarget.scrollTop <= 0;
       const atBottom = Math.ceil(scrollTarget.scrollTop + scrollTarget.clientHeight) >= scrollTarget.scrollHeight - 1;
@@ -14474,12 +14618,14 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     // Prevent touch drag overscroll chaining to window/body when hitting boundaries
     let lastTouchY = 0;
     cardEl.addEventListener('touchstart', (e) => {
+      if (!backdropEl.classList.contains('open')) return;
       if (e.touches && e.touches.length > 0) {
         lastTouchY = e.touches[0].clientY;
       }
     }, { passive: true });
 
     cardEl.addEventListener('touchmove', (e) => {
+      if (!backdropEl.classList.contains('open')) return;
       if (!e.touches || e.touches.length === 0) return;
       const currentY = e.touches[0].clientY;
       const deltaY = currentY - lastTouchY;
@@ -15024,10 +15170,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       }
 
       avatarModalBackdrop.classList.add('open');
-      document.body.classList.add('avatar-modal-open');
-      document.documentElement.classList.add('avatar-modal-open');
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.overflow = 'hidden';
+      syncPageScrollLock();
     }
   }
 
@@ -15039,14 +15182,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   function closeAvatarModalInternal() {
     if (avatarModalBackdrop) {
       avatarModalBackdrop.classList.remove('open');
-      document.body.classList.remove('avatar-modal-open');
-      document.documentElement.classList.remove('avatar-modal-open');
-      const isAuthStillOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
-                              (backNav && typeof backNav.hasStep === 'function' && backNav.hasStep('auth-modal'));
-      if (!isAuthStillOpen) {
-        document.body.style.overflow = '';
-        document.documentElement.style.overflow = '';
-      }
+      syncPageScrollLock();
     }
   }
 
@@ -15130,10 +15266,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   function openGenderPromptModalInternal() {
     if (genderPromptBackdrop) {
       genderPromptBackdrop.classList.add('open');
-      document.body.classList.add('gender-prompt-open');
-      document.documentElement.classList.add('gender-prompt-open');
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.overflow = 'hidden';
+      syncPageScrollLock();
     }
   }
 
@@ -15147,14 +15280,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   function closeGenderPromptModalInternal() {
     if (genderPromptBackdrop) {
       genderPromptBackdrop.classList.remove('open');
-      document.body.classList.remove('gender-prompt-open');
-      document.documentElement.classList.remove('gender-prompt-open');
-      const isOtherModalOpen = (avatarModalBackdrop && avatarModalBackdrop.classList.contains('open')) ||
-                               (authModalBackdrop && authModalBackdrop.classList.contains('open'));
-      if (!isOtherModalOpen) {
-        document.body.style.overflow = '';
-        document.documentElement.style.overflow = '';
-      }
+      syncPageScrollLock();
     }
   }
 
@@ -15624,10 +15750,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     resetDeleteAccountModalState();
     deleteAccountModalBackdrop.classList.add('open');
     deleteAccountModalBackdrop.setAttribute('aria-hidden', 'false');
-    document.body.classList.add('delete-account-modal-open');
-    document.documentElement.classList.add('delete-account-modal-open');
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+    syncPageScrollLock();
   }
 
   function openDeleteAccountModal() {
@@ -15640,22 +15763,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     if (!deleteAccountModalBackdrop) return;
     deleteAccountModalBackdrop.classList.remove('open');
     deleteAccountModalBackdrop.setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('delete-account-modal-open');
-    document.documentElement.classList.remove('delete-account-modal-open');
-    const anyOtherModalOpen = (authModalBackdrop && authModalBackdrop.classList.contains('open')) ||
-                              (avatarModalBackdrop && avatarModalBackdrop.classList.contains('open')) ||
-                              (genderPromptBackdrop && genderPromptBackdrop.classList.contains('open')) ||
-                              (modalMyOrdersBackdrop && modalMyOrdersBackdrop.classList.contains('open')) ||
-                              (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) ||
-                              (modalAddressBackdrop && modalAddressBackdrop.classList.contains('open')) ||
-                              (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) ||
-                              (modalCheckoutBackdrop && modalCheckoutBackdrop.classList.contains('open')) ||
-                              (cartDrawer && cartDrawer.classList.contains('open')) ||
-                              (cornerPageView && cornerPageView.classList.contains('open'));
-    if (!anyOtherModalOpen) {
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
-    }
+    syncPageScrollLock();
   }
 
   function closeDeleteAccountModal(skipHistoryBack = false) {
@@ -16791,6 +16899,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       if (storeStatusInterval) { clearInterval(storeStatusInterval); storeStatusInterval = null; }
       if (storeClockInterval) { clearInterval(storeClockInterval); storeClockInterval = null; }
     } else {
+      syncPageScrollLock();
       updateStoreStatusUI();
       recoverPendingOnlinePaymentIfAny();
       recoverPendingMidPayIfAny();
@@ -16798,7 +16907,14 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   });
 
   if (typeof window !== 'undefined') {
+    window.addEventListener('popstate', () => {
+      syncPageScrollLock();
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => syncPageScrollLock());
+      }
+    });
     window.addEventListener('pageshow', (evt) => {
+      syncPageScrollLock();
       let hasPendingOnlineDraft = false;
       try {
         hasPendingOnlineDraft = Boolean(
@@ -17255,8 +17371,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   } catch {}
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initStorefrontApp);
-} else {
-  initStorefrontApp();
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initStorefrontApp);
+  } else {
+    initStorefrontApp();
+  }
 }

@@ -134,10 +134,54 @@ describe('Android Customer TWA App Links Path Scoping', () => {
     }
   });
 
-  it('3. android-customer-twa/app/build.gradle bumps versionCode to 7 and versionName to 1.0.6', () => {
+  it('3. android-customer-twa/app/build.gradle keeps versionCode 7 / versionName 1.0.6 and adds play app-update:2.1.0', () => {
     const buildGradle = readProjectFile('android-customer-twa/app/build.gradle');
     assert.match(buildGradle, /applicationId\s+"com\.saveraparadise\.app"/);
     assert.match(buildGradle, /versionCode\s+7\b/);
     assert.match(buildGradle, /versionName\s+"1\.0\.6"/);
+    assert.match(buildGradle, /com\.google\.android\.play:app-update:2\.1\.0/);
+  });
+
+  it('4. SaveraLauncherActivity guards against staff/API URLs (/admin, /owner, /delivery, /corner, /api) and launches external browser', () => {
+    const launcherJava = readProjectFile(
+      'android-customer-twa/app/src/main/java/com/saveraparadise/app/SaveraLauncherActivity.java'
+    );
+    const manifestXml = readProjectFile('android-customer-twa/app/src/main/AndroidManifest.xml');
+
+    // Redirect guard checks all 5 staff/API prefixes case-insensitively
+    assert.match(launcherJava, /toLowerCase\(Locale\.ROOT\)/);
+    for (const prefix of ['/admin', '/owner', '/delivery', '/corner', '/api']) {
+      assert.ok(
+        launcherJava.includes(`"${prefix}"`),
+        `SaveraLauncherActivity must guard ${prefix} path`
+      );
+    }
+
+    // Prevents LauncherActivity.super.onCreate from calling launchTwa() on staff URLs
+    assert.match(launcherJava, /shouldLaunchImmediately\(\)[\s\S]*?isStaffOrApiUri\(/);
+    assert.match(launcherJava, /onCreate\([\s\S]*?if\s*\(redirectStaffPortal\)\s*\{[\s\S]*?launchExternalBrowserExcludingSelf\([\s\S]*?finish\(\);[\s\S]*?return;/);
+
+    // Excludes self package and targets external browser (preferring Chrome)
+    assert.match(launcherJava, /pkg\.equals\(selfPackage\)/);
+    assert.match(launcherJava, /com\.android\.chrome/);
+    assert.match(launcherJava, /EXTRA_EXCLUDE_COMPONENTS/);
+    assert.match(manifestXml, /<queries>[\s\S]*?android\.intent\.action\.VIEW[\s\S]*?android:scheme="https"/);
+  });
+
+  it('5. SaveraLauncherActivity integrates non-blocking Google Play Flexible In-App Updates cleanly', () => {
+    const launcherJava = readProjectFile(
+      'android-customer-twa/app/src/main/java/com/saveraparadise/app/SaveraLauncherActivity.java'
+    );
+
+    assert.match(launcherJava, /AppUpdateManagerFactory\.create\(this\)/);
+    assert.match(launcherJava, /getAppUpdateInfo\(\)/);
+    assert.match(launcherJava, /UpdateAvailability\.UPDATE_AVAILABLE/);
+    assert.match(launcherJava, /isUpdateTypeAllowed\(AppUpdateType\.FLEXIBLE\)/);
+    assert.match(launcherJava, /AppUpdateOptions\.newBuilder\(AppUpdateType\.FLEXIBLE\)/);
+    assert.match(launcherJava, /startUpdateFlowForResult\(/);
+    assert.match(launcherJava, /InstallStatus\.DOWNLOADED/);
+    assert.match(launcherJava, /completeUpdate\(\)/);
+    assert.match(launcherJava, /unregisterListener\(/);
+    assert.match(launcherJava, /addOnFailureListener\(/);
   });
 });
