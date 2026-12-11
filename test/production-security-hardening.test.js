@@ -210,11 +210,11 @@ test('PRODUCTION SECURITY HARDENING: Financial Calculations & Price Tampering De
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.data.verified, true);
     assert.strictEqual(res.data.subtotal, 510, 'Catalog price 2*180 + 1*150 overrides manipulated price');
-    assert.strictEqual(res.data.total, '₹510');
+    assert.strictEqual(res.data.total, 510);
     assert.ok(res.data.checkoutToken, 'Must issue signed HMAC checkout token');
 
     const decoded = verifySignedPayload(res.data.checkoutToken);
-    assert.strictEqual(decoded.total, '₹510');
+    assert.strictEqual(decoded.total, 510);
   });
 
   await t.test('POST /api/checkout rejects empty items or malformed quantities', async () => {

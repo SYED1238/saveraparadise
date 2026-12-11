@@ -18,7 +18,8 @@ import {
   normalizeCornerRecord,
   applyCornerDistanceConfigsMap,
   resolveOrderDistanceAndRules,
-  resolveOrderDistanceAndRulesAsync
+  resolveOrderDistanceAndRulesAsync,
+  resolveOrderDirectPickupStops
 } from './_corners.js';
 import {
   checkCustomerCodBlocked,
@@ -73,6 +74,8 @@ const riderProfileCache = new Map();
 const riderDutyPollCache = new Map();
 const cornerStatusCache = new Map();
 const CORNER_STATUS_CACHE_TTL_MS = 60000;
+let cornerStateVersionSeq = 0;
+const cornerStateVersionByCorner = new Map();
 let kitchenPollCache = null;
 let kitchenPollCachedAt = 0;
 let sharedActiveOrdersSnapshot = null;
@@ -87,6 +90,7 @@ let codCornersCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
 const syncOrdersCacheByKey = new Map();
 const UNSETTLED_RIDER_ORDER_COLUMNS = 'id,created_at,delivered_at,claimed_at,rider_assigned_at,status,status_label,step_index,eta,customer_name,customer_phone,user_id,delivery_address,pickup_code,lat,lng,address_details,total,payment_method,payment_status,is_paid_online,doorstep_upi,cash_collected,cf_order_id,cf_payment_id,cf_payment_status,assigned_rider_pin,assigned_rider_name,assigned_rider_phone,assigned_rider_vehicle,rider_notes,cancellation_reason,tip_amount,order_scope,corner_statuses,pickup_location_type,pickup_corner_id,settled_corners';
+const SYNC_ORDERS_COLUMNS = `${UNSETTLED_RIDER_ORDER_COLUMNS},items,items_summary,customer_email,tracking_token`;
 const UNSETTLED_ORDERS_MAX_LOOKBACK_MS = 180 * 24 * 60 * 60 * 1000;
 const OWNER_UNSETTLED_SETTLEMENT_STALE_MS = 46 * 60 * 60 * 1000;
 const UNSETTLED_ORDERS_CACHE_TTL_MS = 120000;
@@ -194,6 +198,16 @@ export function invalidateOrderActionMemoryCache(options = {}) {
   sharedActiveOrdersSnapshotAt = 0;
   sharedActiveOrdersSnapshot = null;
   cornerStatusCache.clear();
+  if (options?.cornerId) {
+    const cleanCid = String(options.cornerId).trim().toLowerCase();
+    if (cleanCid) {
+      cornerStateVersionSeq = Math.max(cornerStateVersionSeq + 1, Date.now());
+      cornerStateVersionByCorner.set(cleanCid, cornerStateVersionSeq);
+    }
+  } else if (options?.invalidateSettings === true || options?.invalidateCornerState === true || options?.preserveSyncOrders !== true) {
+    cornerStateVersionSeq = Math.max(cornerStateVersionSeq + 1, Date.now());
+    cornerStateVersionByCorner.set('all', cornerStateVersionSeq);
+  }
   if (options?.invalidateSettings === true) {
     kitchenPollStoreSettingsCachedAt = 0;
     kitchenPollStoreSettingsCache = null;
@@ -305,6 +319,19 @@ export async function purgeKitchenPollEdgeCache(_request = null, _context = null
   invalidateOrderActionMemoryCache(options);
 }
 
+export async function bumpCornerStateVersion(_request = null, _context = null, cornerId = null) {
+  cornerStateVersionSeq = Math.max(cornerStateVersionSeq + 1, Date.now());
+  const cleanCid = cornerId ? String(cornerId).trim().toLowerCase() : '';
+  if (cleanCid) {
+    cornerStateVersionByCorner.set(cleanCid, cornerStateVersionSeq);
+    cornerStatusCache.delete(cleanCid);
+  } else {
+    cornerStateVersionByCorner.set('all', cornerStateVersionSeq);
+    cornerStatusCache.clear();
+  }
+  return cornerStateVersionSeq;
+}
+
 function filterOrdersForRider(orders, riderPin) {
   const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
   return (orders || [])
@@ -324,29 +351,80 @@ function filterOrdersForRider(orders, riderPin) {
     });
 }
 
-async function isCornerClosedInDb(sb, cornerId, now = Date.now()) {
+async function getCornerPollStateSnapshot(sb, cornerId, now = Date.now(), simulateCorners = null) {
   const cleanCid = String(cornerId || '').trim().toLowerCase();
-  if (!cleanCid) return true;
+  if (!cleanCid) {
+    return { accepting: false, enabledByKitchen: false, openByCorner: false, updatedAt: '' };
+  }
+  if (Array.isArray(simulateCorners) && simulateCorners.length > 0) {
+    const simCorner = simulateCorners.find(c => String(c?.id || '').trim().toLowerCase() === cleanCid);
+    if (simCorner) {
+      const enabledByKitchen = simCorner.is_enabled_by_kitchen !== false && simCorner.isEnabledByKitchen !== false;
+      const openByCorner = simCorner.is_open_by_corner !== false && simCorner.isOpenByCorner !== false;
+      const isOutside = (simCorner.corner_type ?? simCorner.cornerType) === 'outside';
+      return {
+        accepting: Boolean(isOutside && enabledByKitchen && openByCorner),
+        enabledByKitchen,
+        openByCorner,
+        updatedAt: String(simCorner.updated_at || simCorner.updatedAt || '')
+      };
+    }
+  }
   const cached = cornerStatusCache.get(cleanCid);
   if (cached && (now - cached.cachedAt) < CORNER_STATUS_CACHE_TTL_MS) {
-    return !cached.accepting;
+    return cached;
   }
-  if (!sb) return false;
+  if (!sb) return { accepting: true, enabledByKitchen: true, openByCorner: true, updatedAt: '' };
   try {
-    const { data, error } = await sb
+    let { data, error } = await sb
       .from('corners')
-      .select('id, corner_type, is_enabled_by_kitchen, is_open_by_corner')
+      .select('id, corner_type, is_enabled_by_kitchen, is_open_by_corner, updated_at')
       .eq('id', cleanCid)
       .maybeSingle();
+    if (error && (error.code === '42703' || String(error.message || '').includes('updated_at'))) {
+      const retry = await sb
+        .from('corners')
+        .select('id, corner_type, is_enabled_by_kitchen, is_open_by_corner')
+        .eq('id', cleanCid)
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
     if (!error && data) {
-      const accepting = data.corner_type === 'outside' &&
-        data.is_enabled_by_kitchen !== false &&
-        data.is_open_by_corner !== false;
-      cornerStatusCache.set(cleanCid, { accepting, cachedAt: now });
-      return !accepting;
+      const enabledByKitchen = data.is_enabled_by_kitchen !== false;
+      const openByCorner = data.is_open_by_corner !== false;
+      const accepting = data.corner_type === 'outside' && enabledByKitchen && openByCorner;
+      const snap = {
+        accepting,
+        enabledByKitchen,
+        openByCorner,
+        updatedAt: String(data.updated_at || ''),
+        cachedAt: now
+      };
+      cornerStatusCache.set(cleanCid, snap);
+      return snap;
     }
   } catch {}
-  return false;
+  return { accepting: true, enabledByKitchen: true, openByCorner: true, updatedAt: '' };
+}
+
+async function isCornerClosedInDb(sb, cornerId, now = Date.now()) {
+  const snap = await getCornerPollStateSnapshot(sb, cornerId, now);
+  return !snap.accepting;
+}
+
+function buildCornerStateVersionHeader(cornerId, stateSnap = null) {
+  const cleanCid = String(cornerId || '').trim().toLowerCase();
+  const localVer = cornerStateVersionByCorner.get(cleanCid) || 0;
+  const globalVer = Math.max(cornerStateVersionSeq, cornerStateVersionByCorner.get('all') || 0);
+  const s = kitchenPollStoreSettingsCache;
+  const settingsVer = s
+    ? `${s.storeOpen === false ? 0 : 1}:${s.cornersCouponsMasterEnabled === false ? 0 : 1}:${s.cornersDynamicPricingMasterEnabled === true ? 1 : 0}:${s.updatedAt || ''}`
+    : 'def';
+  const meta = stateSnap
+    ? `${stateSnap.accepting ? 1 : 0}:${stateSnap.enabledByKitchen === false ? 0 : 1}:${stateSnap.openByCorner === false ? 0 : 1}:${stateSnap.updatedAt || ''}`
+    : '1:1:1:';
+  return `v1|${meta}|${localVer}|${globalVer}|${settingsVer}`;
 }
 
 function getEffectiveOrderScope(order) {
@@ -565,9 +643,13 @@ async function fetchTargetedUnsettledOrders({ sb, role, riderPin = '', recentCut
   if (role === 'rider') {
     if (!cleanPin || !/^[A-Za-z0-9_-]+$/.test(cleanPin)) return [];
     let riderRow = null;
-    const cachedProf = !bypassCache ? riderProfileCache.get(`rider:${cleanPin}`) : null;
-    if (cachedProf && (now - cachedProf.cachedAt) < RIDER_PROFILE_CACHE_TTL_MS && Array.isArray(cachedProf.riders) && cachedProf.riders[0]) {
-      riderRow = cachedProf.riders[0];
+    const cachedProf = !bypassCache ? (riderProfileCache.get(`rider:${cleanPin}`) || riderProfileCache.get(`staff:${cleanPin}`)) : null;
+    const cachedAtMs = Number(cachedProf?.cachedAt ?? cachedProf?.ts ?? 0);
+    const cachedRows = Array.isArray(cachedProf?.riders)
+      ? cachedProf.riders
+      : (Array.isArray(cachedProf?.rows) ? cachedProf.rows : null);
+    if (cachedProf && cachedAtMs > 0 && (now - cachedAtMs) < RIDER_PROFILE_CACHE_TTL_MS && Array.isArray(cachedRows) && cachedRows[0]) {
+      riderRow = cachedRows[0];
     } else {
       try {
         const { data: rRow } = await sb
@@ -582,7 +664,7 @@ async function fetchTargetedUnsettledOrders({ sb, role, riderPin = '', recentCut
       riderMap.set(cleanPin, riderRow);
       const minCutoff = getRiderMinSettlementCutoffMs(riderRow);
       if (minCutoff >= recentCutoffMs) {
-        unsettledOrdersCacheByKey.set(cacheKey, { orders: [], cachedAt: now, recentCutoffRefNow: now });
+        unsettledOrdersCacheByKey.set(cacheKey, { orders: [], version: '0', cachedAt: now, recentCutoffRefNow: now });
         return [];
       }
     }
@@ -605,7 +687,7 @@ async function fetchTargetedUnsettledOrders({ sb, role, riderPin = '', recentCut
       }
     } catch {}
     if (targetPins.length === 0) {
-      unsettledOrdersCacheByKey.set(cacheKey, { orders: [], cachedAt: now, recentCutoffRefNow: now });
+      unsettledOrdersCacheByKey.set(cacheKey, { orders: [], version: '0', cachedAt: now, recentCutoffRefNow: now });
       return [];
     }
   } else {
@@ -657,7 +739,12 @@ async function fetchTargetedUnsettledOrders({ sb, role, riderPin = '', recentCut
     }
   } catch {}
 
-  unsettledOrdersCacheByKey.set(cacheKey, { orders: extraOrders, cachedAt: now, recentCutoffRefNow: now });
+  unsettledOrdersCacheByKey.set(cacheKey, {
+    orders: extraOrders,
+    version: String(computeOrdersVersion(extraOrders)),
+    cachedAt: now,
+    recentCutoffRefNow: now
+  });
   return extraOrders;
 }
 
@@ -860,48 +947,96 @@ function calculateStraightDistanceKm(lat1, lng1, lat2, lng2) {
   return Math.round(R * c * 1000) / 1000;
 }
 
-async function resolvePickupCoordinatesForOrder(order, sb = null, simCorners = []) {
+async function resolveAllPickupCoordinatesForOrder(order, sb = null, simCorners = []) {
   const fallback = {
     lat: RESTAURANT_COORDINATES.lat,
     lng: RESTAURANT_COORDINATES.lng,
     label: 'Savera Paradise',
+    cornerId: null,
     isOutsideCorner: false
   };
-  if (!order) return fallback;
-  const pickupType = String(order.pickup_location_type || order.pickupLocationType || 'savera_main');
-  let cornerId = String(order.pickup_corner_id || order.pickupCornerId || '').trim().toLowerCase();
-  if (!cornerId && (pickupType === 'outside_corner' || pickupType === 'multi_corner')) {
-    const accounting = order.address_details?.cornerAccounting || order.cornerAccounting;
-    if (accounting && typeof accounting === 'object') {
-      cornerId = String(Object.keys(accounting).find(k => k && k !== 'main') || '').trim().toLowerCase();
+  if (!order) return [fallback];
+  const { pickupLocationType, directCornerIds, includesMainKitchen } = resolveOrderDirectPickupStops(order);
+  if (pickupLocationType === 'savera_main' && directCornerIds.length === 0) {
+    return [fallback];
+  }
+
+  const cornerRowsById = new Map();
+  if (Array.isArray(simCorners)) {
+    for (const c of simCorners) {
+      const id = String(c?.id || '').trim().toLowerCase();
+      if (id) cornerRowsById.set(id, c);
     }
   }
-  if (!['outside_corner', 'multi_corner'].includes(pickupType) || !cornerId) return fallback;
-
-  let corner = Array.isArray(simCorners)
-    ? simCorners.find(c => String(c?.id || '').trim().toLowerCase() === cornerId)
-    : null;
-  if (!corner && sb) {
+  const missingIds = directCornerIds.filter(id => !cornerRowsById.has(id));
+  if (missingIds.length > 0 && sb) {
     try {
-      const { data } = await sb
-        .from('corners')
-        .select('id, name, lat, lng')
-        .eq('id', cornerId)
-        .maybeSingle();
-      if (data) corner = data;
+      if (missingIds.length === 1) {
+        const { data } = await sb
+          .from('corners')
+          .select('id, name, lat, lng')
+          .eq('id', missingIds[0])
+          .maybeSingle();
+        if (data?.id) cornerRowsById.set(String(data.id).trim().toLowerCase(), data);
+      } else {
+        const { data: rows } = await sb
+          .from('corners')
+          .select('id, name, lat, lng')
+          .in('id', missingIds);
+        for (const r of (rows || [])) {
+          if (r?.id) cornerRowsById.set(String(r.id).trim().toLowerCase(), r);
+        }
+      }
     } catch {}
   }
-  const cLat = Number(corner?.lat);
-  const cLng = Number(corner?.lng);
-  if (corner && Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0)) {
-    return {
-      lat: cLat,
-      lng: cLng,
-      label: corner.name || cornerId,
-      isOutsideCorner: true
-    };
+
+  const targets = [];
+  for (const cid of directCornerIds) {
+    const corner = cornerRowsById.get(cid);
+    const cLat = Number(corner?.lat);
+    const cLng = Number(corner?.lng);
+    if (corner && Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0)) {
+      targets.push({
+        lat: cLat,
+        lng: cLng,
+        label: corner.name || cid,
+        cornerId: cid,
+        isOutsideCorner: true
+      });
+    }
   }
-  return fallback;
+  if (includesMainKitchen || targets.length === 0) {
+    targets.push(fallback);
+  }
+  return targets;
+}
+
+async function resolvePickupCoordinatesForOrder(order, sb = null, simCorners = []) {
+  const targets = await resolveAllPickupCoordinatesForOrder(order, sb, simCorners);
+  return targets[0];
+}
+
+async function validateRiderWithinAnyPickupTarget(order, riderLat, riderLng, sb = null, simCorners = []) {
+  const targets = await resolveAllPickupCoordinatesForOrder(order, sb, simCorners);
+  let nearestTarget = null;
+  let nearestDistKm = Infinity;
+  for (const target of targets) {
+    const distKm = calculateStraightDistanceKm(riderLat, riderLng, target.lat, target.lng);
+    if (distKm !== null && distKm < nearestDistKm) {
+      nearestDistKm = distKm;
+      nearestTarget = target;
+    }
+  }
+  if (!nearestTarget || !Number.isFinite(nearestDistKm)) {
+    return { valid: false, missingCoords: true, nearestTarget: targets[0], nearestDistKm: null, targets };
+  }
+  return {
+    valid: nearestDistKm <= MAX_RIDER_PICKUP_RADIUS_KM,
+    missingCoords: false,
+    nearestTarget,
+    nearestDistKm,
+    targets
+  };
 }
 
 const riderActionLocks = new Map();
@@ -1025,6 +1160,7 @@ export default async function handler(req, res) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Corner-State-Version');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
 
@@ -1554,9 +1690,15 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'corner_id is required' });
       }
       const simCorners = Array.isArray(body?.simulateCorners) ? body.simulateCorners : [];
+      const simSnap = simCorners.length > 0
+        ? await getCornerPollStateSnapshot(null, targetCornerId, Date.now(), simCorners)
+        : null;
+      const stateVer = buildCornerStateVersionHeader(targetCornerId, simSnap);
       const simCorner = simCorners.find(c => String(c?.id || '').trim().toLowerCase() === targetCornerId);
       if (simCorner && (simCorner.is_enabled_by_kitchen === false || simCorner.isEnabledByKitchen === false || simCorner.is_open_by_corner === false || simCorner.isOpenByCorner === false || simCorner.corner_type === 'personal' || simCorner.cornerType === 'personal')) {
         res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Corner-State-Version', stateVer);
+        res.setHeader('Access-Control-Expose-Headers', 'X-Corner-State-Version');
         return res.status(200).json([]);
       }
       const simOrders = Array.isArray(body?.simulateOrders) ? body.simulateOrders : [];
@@ -1569,6 +1711,8 @@ export default async function handler(req, res) {
         .filter(o => isOrderWaitingForCorner(o, targetCornerId))
         .map(o => projectOrderForCorner(o, targetCornerId, simPricingMap.size > 0 ? simPricingMap : null));
       res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Corner-State-Version', stateVer);
+      res.setHeader('Access-Control-Expose-Headers', 'X-Corner-State-Version');
       return res.status(200).json(matching);
     }
 
@@ -2138,21 +2282,23 @@ export default async function handler(req, res) {
                   code: 'MISSING_GPS_COORDINATES'
                 });
               }
-              const pickupTarget = await resolvePickupCoordinatesForOrder(
+              const pickupCheck = await validateRiderWithinAnyPickupTarget(
                 existing,
+                body.riderLat,
+                body.riderLng,
                 null,
                 Array.isArray(body.simulateCorners) ? body.simulateCorners : []
               );
-              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, pickupTarget.lat, pickupTarget.lng);
-              if (pickupDistKm === null) {
+              if (pickupCheck.missingCoords) {
                 return res.status(400).json({
                   error: 'Invalid or missing live GPS coordinates for pickup verification',
                   code: 'MISSING_GPS_COORDINATES'
                 });
               }
-              if (pickupDistKm > MAX_RIDER_PICKUP_RADIUS_KM) {
+              if (!pickupCheck.valid) {
+                const pickupTarget = pickupCheck.nearestTarget;
                 return res.status(403).json({
-                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
+                  error: `Forbidden: Rider is ${pickupCheck.nearestDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
                   code: 'OUTSIDE_PICKUP_RADIUS'
                 });
               }
@@ -2622,7 +2768,11 @@ export default async function handler(req, res) {
         };
 
         const now = Date.now();
-        if (await isCornerClosedInDb(sb, targetCornerId, now)) {
+        const cornerSnap = await getCornerPollStateSnapshot(sb, targetCornerId, now);
+        const cornerStateVer = buildCornerStateVersionHeader(targetCornerId, cornerSnap);
+        res.setHeader('X-Corner-State-Version', cornerStateVer);
+        res.setHeader('Access-Control-Expose-Headers', 'X-Corner-State-Version');
+        if (!cornerSnap.accepting) {
           res.setHeader('Cache-Control', 'private, no-store');
           return res.status(200).json([]);
         }
@@ -2707,7 +2857,10 @@ export default async function handler(req, res) {
         const wantsTargetedUnsettled = wantsRiderUnsettled || wantsOwnerUnsettled;
         let targetedUnsettledOrders = [];
         let unsettledVersion = '0';
-        if (wantsTargetedUnsettled) {
+        let resolvedTargetedUnsettled = false;
+        const ensureTargetedUnsettled = async () => {
+          if (!wantsTargetedUnsettled || resolvedTargetedUnsettled) return targetedUnsettledOrders;
+          resolvedTargetedUnsettled = true;
           targetedUnsettledOrders = await fetchTargetedUnsettledOrders({
             sb,
             role: auth.payload.role,
@@ -2717,7 +2870,25 @@ export default async function handler(req, res) {
             bypassCache: body.bypassUnsettledCache === true
           });
           unsettledVersion = String(computeOrdersVersion(targetedUnsettledOrders));
-        }
+          return targetedUnsettledOrders;
+        };
+        const tryEarlyUnchanged = (baseVer) => {
+          if (!clientVersion || !baseVer) return null;
+          if (!wantsTargetedUnsettled) {
+            return clientVersion === String(baseVer) ? clientVersion : null;
+          }
+          if (body.bypassUnsettledCache === true) return null;
+          const sepIdx = clientVersion.indexOf('_u:');
+          if (sepIdx <= 0) return null;
+          if (clientVersion.slice(0, sepIdx) !== String(baseVer)) return null;
+          const uCacheKey = auth.payload?.role === 'rider' ? `rider:${riderPinForSync}` : 'owner:unsettled';
+          const cachedU = unsettledOrdersCacheByKey.get(uCacheKey);
+          if (cachedU && (now - cachedU.cachedAt) < UNSETTLED_ORDERS_CACHE_TTL_MS && Math.abs(now - cachedU.recentCutoffRefNow) < 60000) {
+            const expectedU = String(cachedU.version || computeOrdersVersion(cachedU.orders));
+            return clientVersion === `${baseVer}_u:${expectedU}` ? clientVersion : null;
+          }
+          return clientVersion;
+        };
         const buildClientVersion = (baseVer) => (wantsTargetedUnsettled ? `${baseVer}_u:${unsettledVersion}` : String(baseVer || '0'));
 
         let sourceOrders = null;
@@ -2725,6 +2896,11 @@ export default async function handler(req, res) {
         const ramHit = syncOrdersCacheByKey.get(cacheKey);
         if (ramHit && (now - ramHit.cachedAt < syncTtlMs) && limit <= ramHit.limit) {
           resolvedVersion = String(ramHit.version);
+          const earlyVersion = tryEarlyUnchanged(resolvedVersion);
+          if (earlyVersion) {
+            return res.status(200).json({ success: true, unchanged: true, version: earlyVersion, mode: syncMode });
+          }
+          await ensureTargetedUnsettled();
           const effectiveResolvedVersion = buildClientVersion(resolvedVersion);
           if (clientVersion && clientVersion === effectiveResolvedVersion) {
             return res.status(200).json({ success: true, unchanged: true, version: effectiveResolvedVersion, mode: syncMode });
@@ -2752,7 +2928,7 @@ export default async function handler(req, res) {
           const fetchLimit = cacheBucket;
           let ordersQuery = sb
             .from('orders')
-            .select('*')
+            .select(SYNC_ORDERS_COLUMNS)
             .neq('status', 'pending_payment');
           if (syncMode === 'recent') {
             ordersQuery = ordersQuery.or(`created_at.gte.${recentCutoffMs},delivered_at.gte.${recentCutoffMs},status.in.(pending,accepted,cooking,ready_for_pickup,on_the_way)`);
@@ -2773,7 +2949,7 @@ export default async function handler(req, res) {
               try {
                 const { data: extraRows, error: extraErr } = await sb
                   .from('orders')
-                  .select('*')
+                  .select(SYNC_ORDERS_COLUMNS)
                   .in('status', ['delivered', 'undelivered'])
                   .lt('created_at', minCreatedAt)
                   .order('created_at', { ascending: false })
@@ -2801,6 +2977,7 @@ export default async function handler(req, res) {
           });
           updateActiveOrderTracker(rows, now);
 
+          await ensureTargetedUnsettled();
           const effectiveResolvedVersion = buildClientVersion(resolvedVersion);
           if (clientVersion && clientVersion === effectiveResolvedVersion) {
             return res.status(200).json({ success: true, unchanged: true, version: effectiveResolvedVersion, mode: syncMode });
@@ -2835,7 +3012,7 @@ export default async function handler(req, res) {
             try {
               const { data: riderExtra, error: riderExtraErr } = await sb
                 .from('orders')
-                .select('*')
+                .select(SYNC_ORDERS_COLUMNS)
                 .eq('assigned_rider_pin', riderPin)
                 .neq('status', 'pending_payment')
                 .order('created_at', { ascending: false })
@@ -4026,17 +4203,17 @@ export default async function handler(req, res) {
                   code: 'MISSING_GPS_COORDINATES'
                 });
               }
-              const pickupTarget = await resolvePickupCoordinatesForOrder(existing, sb);
-              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, pickupTarget.lat, pickupTarget.lng);
-              if (pickupDistKm === null) {
+              const pickupCheck = await validateRiderWithinAnyPickupTarget(existing, body.riderLat, body.riderLng, sb);
+              if (pickupCheck.missingCoords) {
                 return res.status(400).json({
                   error: 'Invalid or missing live GPS coordinates for pickup verification',
                   code: 'MISSING_GPS_COORDINATES'
                 });
               }
-              if (pickupDistKm > MAX_RIDER_PICKUP_RADIUS_KM) {
+              if (!pickupCheck.valid) {
+                const pickupTarget = pickupCheck.nearestTarget;
                 return res.status(403).json({
-                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
+                  error: `Forbidden: Rider is ${pickupCheck.nearestDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
                   code: 'OUTSIDE_PICKUP_RADIUS'
                 });
               }

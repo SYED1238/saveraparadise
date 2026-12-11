@@ -18,7 +18,8 @@ import {
   invalidateOrderActionMemoryCache,
   purgeKitchenPollEdgeCache,
   purgeKitchenStoreSettingsEdgeCache,
-  purgeRiderDutyEdgeCache
+  purgeRiderDutyEdgeCache,
+  bumpCornerStateVersion
 } from './order-action.js';
 import { invalidateCheckoutSettingsCache, invalidateCheckoutMenuCaches } from './checkout.js';
 import {
@@ -67,6 +68,7 @@ function getPublicCornersCacheRequest(request) {
 
 export async function purgePublicCornersEdgeCache(request, context) {
   invalidatePublicCornersCache();
+  await bumpCornerStateVersion(request, context, null);
   try {
     if (typeof caches !== 'undefined' && caches.default) {
       const cacheReq = getPublicCornersCacheRequest(request);
@@ -388,6 +390,7 @@ function getPublicMenuCacheRequest(request) {
 
 export async function purgePublicMenuEdgeCache(request, context) {
   invalidatePublicMenuCache();
+  await bumpCornerStateVersion(request, context, null);
   try {
     if (typeof caches !== 'undefined' && caches.default && request) {
       const cacheReq = getPublicMenuCacheRequest(request);
@@ -399,6 +402,47 @@ export async function purgePublicMenuEdgeCache(request, context) {
       }
     }
   } catch {}
+}
+
+function applyCornerCutsToPortionVariants(existingVariants, rawCuts) {
+  if (!rawCuts || typeof rawCuts !== 'object') return null;
+  const halfCut = rawCuts.half && typeof rawCuts.half === 'object' ? rawCuts.half : null;
+  const fullCut = rawCuts.full && typeof rawCuts.full === 'object' ? rawCuts.full : null;
+  if (!halfCut && !fullCut) return null;
+
+  const baseVariants = normalizePortionVariants(existingVariants);
+  if (!baseVariants && !(halfCut && fullCut)) return null;
+  const existingHalf = baseVariants?.portions?.find(p => p.key === 'half') || null;
+  const existingFull = baseVariants?.portions?.find(p => p.key === 'full') || null;
+
+  const buildPortionEntry = (key, cut, existingEntry) => {
+    const label = key === 'half' ? 'Half' : 'Full';
+    const baseCp = cut
+      ? Math.max(0, Math.round(Number(cut.cornerPrice ?? cut.corner_price ?? existingEntry?.cornerPrice ?? existingEntry?.price ?? 0) || 0))
+      : Math.max(0, Math.round(Number(existingEntry?.cornerPrice ?? existingEntry?.price ?? 0) || 0));
+    const baseOm = cut
+      ? Math.max(0, Math.round(Number(cut.ownerMarkup ?? cut.owner_markup ?? existingEntry?.ownerMarkup ?? 0) || 0))
+      : Math.max(0, Math.round(Number(existingEntry?.ownerMarkup ?? 0) || 0));
+    return {
+      ...(existingEntry || {}),
+      key,
+      label,
+      price: Math.max(1, baseCp + baseOm),
+      cornerPrice: baseCp,
+      ownerMarkup: baseOm,
+      inStock: existingEntry ? existingEntry.inStock !== false : true
+    };
+  };
+
+  return normalizePortionVariants({
+    enabled: true,
+    defaultPortion: baseVariants?.defaultPortion || 'full',
+    portions: [
+      buildPortionEntry('half', halfCut, existingHalf),
+      buildPortionEntry('full', fullCut, existingFull)
+    ],
+    ...(baseVariants?.legacyPairBackup ? { legacyPairBackup: baseVariants.legacyPairBackup } : {})
+  });
 }
 
 async function putPublicMenuEdgeCache(request, context, payload) {
@@ -1437,17 +1481,32 @@ export async function onRequest(context) {
         if (rawItems.length === 0) {
           return jsonResponse({ error: 'At least one item pricing entry is required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
+        const simDishes = Array.isArray(body.simulateDishes) ? body.simulateDishes : [];
         const updated = rawItems.map(it => {
-          const cornerPrice = Math.max(0, Math.round(Number(it.cornerPrice ?? it.corner_price ?? 0) || 0));
-          const ownerMarkup = Math.max(0, Math.round(Number(it.ownerMarkup ?? it.owner_markup ?? 0) || 0));
+          const dishId = String(it.dishId ?? it.dish_id ?? '');
+          const matchedSim = simDishes.find(d => String(d?.id || '') === dishId) || null;
+          const rawCuts = it.portionCuts || it.portion_cuts || it.portions || null;
+          const nextVariants = applyCornerCutsToPortionVariants(
+            matchedSim?.portion_variants ?? matchedSim?.portionVariants ?? it.portionVariants ?? it.portion_variants,
+            rawCuts
+          );
+          const fullPortion = nextVariants?.portions?.find(p => p.key === 'full') || null;
+          const cornerPrice = fullPortion && fullPortion.cornerPrice !== undefined
+            ? fullPortion.cornerPrice
+            : Math.max(0, Math.round(Number(it.cornerPrice ?? it.corner_price ?? 0) || 0));
+          const ownerMarkup = fullPortion && fullPortion.ownerMarkup !== undefined
+            ? fullPortion.ownerMarkup
+            : Math.max(0, Math.round(Number(it.ownerMarkup ?? it.owner_markup ?? 0) || 0));
           return {
-            dish_id: String(it.dishId ?? it.dish_id ?? ''),
+            dish_id: dishId,
             corner_id: String(it.cornerId ?? it.corner_id ?? '').trim().toLowerCase(),
             corner_price: cornerPrice,
             owner_markup: ownerMarkup,
-            customer_price: cornerPrice + ownerMarkup
+            customer_price: cornerPrice + ownerMarkup,
+            ...(nextVariants ? { portion_variants: nextVariants } : {})
           };
         });
+        await bumpCornerStateVersion(request, context, updated[0]?.corner_id || null);
         return jsonResponse({ success: true, items: updated }, 200, Object.fromEntries(corsHeaders.entries()));
       }
       if (action === 'corner_get_portal_data') {
@@ -2723,6 +2782,7 @@ export async function onRequest(context) {
         await purgeAdminStoreSettingsEdgeCache(request, context);
         invalidateCheckoutSettingsCache();
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
+        await bumpCornerStateVersion(request, context, clean.id);
         return jsonResponse({
           success: true,
           corner: { ...normalizeCornerRecord(enrichedSavedRow), hasPin: Boolean(savedRow.pin_hash) }
@@ -2754,13 +2814,37 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'At least one item pricing entry is required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
         const nowIso = new Date().toISOString();
+        const touchedCorners = new Set();
         const results = [];
         for (const it of rawItems) {
           const dishId = String(it.dishId ?? it.dish_id ?? '').trim();
           const cornerId = String(it.cornerId ?? it.corner_id ?? '').trim().toLowerCase();
           if (!dishId || !cornerId) continue;
-          const cornerPrice = Math.max(0, Math.round(Number(it.cornerPrice ?? it.corner_price ?? 0) || 0));
-          const ownerMarkup = Math.max(0, Math.round(Number(it.ownerMarkup ?? it.owner_markup ?? 0) || 0));
+          touchedCorners.add(cornerId);
+          const rawCuts = it.portionCuts || it.portion_cuts || it.portions || null;
+          let nextPortionVariants = null;
+          if (rawCuts && typeof rawCuts === 'object' && (rawCuts.half || rawCuts.full)) {
+            let existingDish = null;
+            try {
+              const { data: dRow } = await sb
+                .from('dishes')
+                .select('id, corner_id, price, portion_variants')
+                .eq('id', dishId)
+                .maybeSingle();
+              if (dRow) existingDish = dRow;
+            } catch {}
+            nextPortionVariants = applyCornerCutsToPortionVariants(
+              existingDish?.portion_variants ?? it.portionVariants ?? it.portion_variants,
+              rawCuts
+            );
+          }
+          const fullPortion = nextPortionVariants?.portions?.find(p => p.key === 'full') || null;
+          const cornerPrice = fullPortion && fullPortion.cornerPrice !== undefined
+            ? fullPortion.cornerPrice
+            : Math.max(0, Math.round(Number(it.cornerPrice ?? it.corner_price ?? 0) || 0));
+          const ownerMarkup = fullPortion && fullPortion.ownerMarkup !== undefined
+            ? fullPortion.ownerMarkup
+            : Math.max(0, Math.round(Number(it.ownerMarkup ?? it.owner_markup ?? 0) || 0));
           const customerPrice = cornerPrice + ownerMarkup;
           const { error: pErr } = await sb.from('corner_dish_pricing').upsert([{
             dish_id: dishId,
@@ -2770,11 +2854,28 @@ export async function onRequest(context) {
             updated_at: nowIso
           }], { onConflict: 'dish_id' });
           if (pErr) throw pErr;
-          const { error: dErr } = await sb.from('dishes').update({ price: customerPrice }).eq('id', dishId);
+          const dishUpdates = nextPortionVariants
+            ? { price: customerPrice, portion_variants: nextPortionVariants }
+            : { price: customerPrice };
+          let { error: dErr } = await sb.from('dishes').update(dishUpdates).eq('id', dishId);
+          if (dErr && nextPortionVariants && isMissingColumnError(dErr) && String(dErr.message || '').includes('portion_variants')) {
+            const retry = await sb.from('dishes').update({ price: customerPrice }).eq('id', dishId);
+            dErr = retry.error;
+          }
           if (dErr) throw dErr;
-          results.push({ dish_id: dishId, corner_id: cornerId, corner_price: cornerPrice, owner_markup: ownerMarkup, customer_price: customerPrice });
+          results.push({
+            dish_id: dishId,
+            corner_id: cornerId,
+            corner_price: cornerPrice,
+            owner_markup: ownerMarkup,
+            customer_price: customerPrice,
+            ...(nextPortionVariants ? { portion_variants: nextPortionVariants } : {})
+          });
         }
         await purgePublicMenuEdgeCache(request, context);
+        for (const cid of touchedCorners) {
+          await bumpCornerStateVersion(request, context, cid);
+        }
         return jsonResponse({ success: true, items: results }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -2866,6 +2967,7 @@ export async function onRequest(context) {
         }
         await purgePublicCornersEdgeCache(request, context);
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
+        await bumpCornerStateVersion(request, context, scope.cornerId);
         return jsonResponse({ success: true, corner: toCornerPartnerProfile(enrichedUpdated) }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -2897,6 +2999,7 @@ export async function onRequest(context) {
         }
         if (uErr) throw uErr;
         await purgePublicMenuEdgeCache(request, context);
+        await bumpCornerStateVersion(request, context, scope.cornerId);
         return jsonResponse({ success: true, dish: updatedRows?.[0] || { id: dishId, corner_id: scope.cornerId, in_stock: isOn, stock_out_mode: stockOutMode, stock_out_date: stockOutDate } }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -2985,6 +3088,7 @@ export async function onRequest(context) {
 
         await purgeCornerDeliveredOrdersEdgeCache(request, context);
         await purgeKitchenPollEdgeCache(request, context);
+        await bumpCornerStateVersion(request, context, cleanCid);
         const savedPayout = insertedPayout || payoutPayload;
         return jsonResponse({
           success: true,
@@ -3009,7 +3113,7 @@ export async function onRequest(context) {
         const { data, error } = await sb.from('riders').update(updateFields).eq('pin', pin).select();
         if (error) throw error;
         await purgeRidersListEdgeCache(request, context, pin);
-        await purgeKitchenPollEdgeCache(request, context, { preserveSyncOrders: true });
+        await purgeKitchenPollEdgeCache(request, context);
         return jsonResponse({ success: true, pin, settledAt, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -3043,7 +3147,7 @@ export async function onRequest(context) {
         const { data, error } = await sb.from('riders').update(updateFields).eq('pin', pin).select();
         if (error) throw error;
         await purgeRidersListEdgeCache(request, context, pin);
-        await purgeKitchenPollEdgeCache(request, context, { preserveSyncOrders: true });
+        await purgeKitchenPollEdgeCache(request, context);
         return jsonResponse({ success: true, pin, paidAt, payoutMethod: updateFields.payout_method_pref || null, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 

@@ -723,7 +723,6 @@ export default async function handler(req, res) {
   const platformFee = Number.isFinite(rawPlatformFee) ? Math.max(0, Math.round(rawPlatformFee)) : 0;
 
   const calculatedTotal = Math.max(0, computedSubtotal - effectiveDiscount + deliveryFee + platformFee);
-  const authoritativeTotal = `₹${Math.round(calculatedTotal)}`;
 
   const catalogDishesForPrep = Array.from(new Set(catalogMap.values()));
   const itemsForPrep = (hasAuthoritativeCatalog || !allowTestOverrides) ? verifiedItems : items;
@@ -778,7 +777,7 @@ export default async function handler(req, res) {
     discountType: finalAppliedType,
     appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? activeAppliedPromo : null,
     appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
-    total: authoritativeTotal,
+    total: calculatedTotal,
     numericTotal: calculatedTotal,
     eta: authoritativeEta,
     kitchenPrepMinMins: prepMinMins,
@@ -832,7 +831,7 @@ export default async function handler(req, res) {
     pickupLocationType: cornerEval.routing.pickupLocationType,
     pickupCornerId: cornerEval.routing.pickupCornerId,
     cornerAccounting: cornerEval.cornerAccounting,
-    total: authoritativeTotal,
+    total: calculatedTotal,
     numericTotal: calculatedTotal,
     eta: authoritativeEta,
     kitchenPrepMinMins: prepMinMins,

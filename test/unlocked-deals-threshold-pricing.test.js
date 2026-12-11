@@ -107,7 +107,7 @@ test('DYNAMIC UNLOCKED DEALS & THRESHOLD PRICING SUITE', async (t) => {
     // free delivery unlocked because 360 >= 250
     assert.strictEqual(responseData.deliveryFee, 0);
     // total = 360 - 54 = 306
-    assert.strictEqual(responseData.total, '₹306');
+    assert.strictEqual(responseData.total, 306);
     assert.ok(responseData.checkoutToken, 'Should contain authoritative HMAC signature');
   });
 
@@ -148,7 +148,7 @@ test('DYNAMIC UNLOCKED DEALS & THRESHOLD PRICING SUITE', async (t) => {
     assert.strictEqual(statusCode, 200);
     assert.strictEqual(responseData.subtotal, 360);
     assert.strictEqual(responseData.discount, 0, 'Discount should be 0 when unlocked deals are disabled');
-    assert.strictEqual(responseData.total, '₹360');
+    assert.strictEqual(responseData.total, 360);
   });
 
   await t.test('6. Tamper defense: /api/checkout clamps client-injected excessive discount percentages to 50%', async () => {
@@ -189,7 +189,7 @@ test('DYNAMIC UNLOCKED DEALS & THRESHOLD PRICING SUITE', async (t) => {
     assert.strictEqual(responseData.subtotal, 360);
     // 50% max clamp of 360 = 180, NOT 99% (356)
     assert.strictEqual(responseData.discount, 180, 'Excessive discount should be clamped to 50% max');
-    assert.strictEqual(responseData.total, '₹180');
+    assert.strictEqual(responseData.total, 180);
   });
 
   await t.test('7. dataService.setUnlockedDeals() defends against NaN and invalid inputs', () => {
@@ -288,7 +288,7 @@ test('DYNAMIC UNLOCKED DEALS & THRESHOLD PRICING SUITE', async (t) => {
     assert.strictEqual(responseData.subtotal, 210);
     assert.strictEqual(responseData.discount, 42);
     assert.strictEqual(responseData.deliveryFee, 40);
-    assert.strictEqual(responseData.total, '₹208');
+    assert.strictEqual(responseData.total, 208);
   });
   await t.test('11. Cloudflare functions/api/checkout.js merges body.storeSettings and applies unlocked deals', () => {
     const fnCheckoutJs = fs.readFileSync(new URL('../functions/api/checkout.js', import.meta.url), 'utf8');

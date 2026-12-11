@@ -62,7 +62,7 @@ test('FEATURE #4: GEOFENCE DELIVERY DEFENSE & DYNAMIC FEE SUITE', async (t) => {
     assert.strictEqual(res.data.subtotal, 200);
     // Subtotal 200 is below 350, so custom deliveryFee of 60 applies
     assert.strictEqual(res.data.deliveryFee, 60);
-    assert.strictEqual(res.data.total, '₹260');
+    assert.strictEqual(res.data.total, 260);
   });
 
   await t.test('2. Dynamic delivery fee applies ₹0 when subtotal meets custom threshold', async () => {
@@ -83,7 +83,7 @@ test('FEATURE #4: GEOFENCE DELIVERY DEFENSE & DYNAMIC FEE SUITE', async (t) => {
     assert.strictEqual(res.data.subtotal, 400);
     // Subtotal 400 >= 350, so free delivery applies
     assert.strictEqual(res.data.deliveryFee, 0);
-    assert.strictEqual(res.data.total, '₹400');
+    assert.strictEqual(res.data.total, 400);
   });
 
   await t.test('2b. Dynamic delivery fee applies ₹0 when deliveryFeeStandard is 0 regardless of threshold', async () => {
@@ -103,7 +103,7 @@ test('FEATURE #4: GEOFENCE DELIVERY DEFENSE & DYNAMIC FEE SUITE', async (t) => {
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.data.subtotal, 150);
     assert.strictEqual(res.data.deliveryFee, 0);
-    assert.strictEqual(res.data.total, '₹150');
+    assert.strictEqual(res.data.total, 150);
   });
 
   await t.test('2c. Dynamic delivery fee applies ₹0 when freeDeliveryThreshold is 0 (all deliveries free)', async () => {
@@ -123,7 +123,7 @@ test('FEATURE #4: GEOFENCE DELIVERY DEFENSE & DYNAMIC FEE SUITE', async (t) => {
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.data.subtotal, 120);
     assert.strictEqual(res.data.deliveryFee, 0);
-    assert.strictEqual(res.data.total, '₹120');
+    assert.strictEqual(res.data.total, 120);
   });
 
   await t.test('3. /api/checkout blocks out-of-zone coordinates with 400 and clear error message', async () => {

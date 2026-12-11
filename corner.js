@@ -1491,6 +1491,7 @@ async function runLightweightCornerPoll() {
       return;
     }
     if (!res.ok) return;
+    const stateVer = (typeof res.headers?.get === 'function' ? res.headers.get('X-Corner-State-Version') : '') || '';
     const data = await res.json();
     if (!Array.isArray(data) && (data?.lockedByKitchen === true || data?.isEnabledByKitchen === false)) {
       if (currentCorner) {
@@ -1504,8 +1505,12 @@ async function runLightweightCornerPoll() {
 
     const pollOrders = Array.isArray(data) ? data : (Array.isArray(data?.orders) ? data.orders : []);
     const sig = Array.isArray(data)
-      ? JSON.stringify(pollOrders.map(o => `${o.id}:${o.my_corner_status || o.status || ''}`))
+      ? JSON.stringify({
+          v: stateVer,
+          o: pollOrders.map(o => `${o.id}:${o.my_corner_status || o.status || ''}`)
+        })
       : JSON.stringify({
+          v: stateVer,
           count: data?.count ?? pollOrders.length,
           latest: data?.latestUpdatedAt ?? data?.latestCreatedAt ?? '',
           open: data?.isOpen,

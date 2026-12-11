@@ -26,7 +26,8 @@ import {
   fetchLiveRoadRoute,
   getCachedRoadRoute,
   clearRoadRouteCache,
-  applyCornerDistanceConfigsMap
+  applyCornerDistanceConfigsMap,
+  resolveOrderDirectPickupStops
 } from './api/_corners.js';
 
 import {
@@ -66,6 +67,7 @@ export {
   fetchLiveRoadRoute,
   getCachedRoadRoute,
   clearRoadRouteCache,
+  resolveOrderDirectPickupStops,
   normalizePortionVariants,
   getDishPortions,
   resolveDishPortion,
@@ -11179,7 +11181,9 @@ class QuickBiteDataService {
           return this.getUserAddresses(safeUserId, cleanEmail);
         }
         const authUserId = String(session.user.id).trim();
-        let query = supabase.from('user_addresses').select('*');
+        let query = supabase
+          .from('user_addresses')
+          .select('id,user_id,user_email,name,phone,tag,flat_no,area,city,pincode,lat,lng,distance_km,is_default,created_at');
         if (authUserId && cleanEmail) {
           query = query.or(`user_id.eq.${authUserId},user_email.eq.${cleanEmail}`);
         } else if (authUserId) {
@@ -13425,12 +13429,26 @@ class QuickBiteDataService {
     const payoutResult = computeGroupedPayout(activeOrders, false);
     const unpaidPayout = computeGroupedPayout(unpaidOrders, true);
     const priorUnpaidPayout = computeGroupedPayout(priorUnpaidOrders, true);
+    const settledShiftOrders = shiftDelivered.filter(o => paidTs && getOrderTs(o) <= paidTs);
+    const settledShiftPayout = computeGroupedPayout(settledShiftOrders, false);
+    const unpaidOrderIds = new Set(unpaidOrders.map(o => String(o.id || '').trim()).filter(Boolean));
+    const annotateSettled = (detail, forceSettled = null) => ({
+      ...detail,
+      isSettled: forceSettled !== null
+        ? forceSettled
+        : Boolean(paidTs && !unpaidOrderIds.has(String(detail?.orderId || '').trim()))
+    });
+    const annotatedDetails = (payoutResult.details || []).map(d => annotateSettled(d));
+    const unpaidDetails = (unpaidPayout.details || []).map(d => annotateSettled(d, false));
+    const settledDetails = (settledShiftPayout.details || []).map(d => annotateSettled(d, true));
 
     const payoutBalance = unpaidPayout.exactPayout;
     const exactBalance = payoutBalance;
     const successfullyDeliveredCount = activeOrders.filter(o => String(o.status || '').toLowerCase() === 'delivered').length;
     const undeliveredCount = activeOrders.filter(o => String(o.status || '').toLowerCase() === 'undelivered').length;
     const todayDeliveredCount = shiftDelivered.filter(o => String(o.status || '').toLowerCase() === 'delivered').length;
+    const unpaidDeliveredCount = unpaidOrders.filter(o => String(o.status || '').toLowerCase() === 'delivered').length;
+    const unpaidUndeliveredCount = unpaidOrders.filter(o => String(o.status || '').toLowerCase() === 'undelivered').length;
 
     return {
       rider,
@@ -13442,6 +13460,12 @@ class QuickBiteDataService {
       deliveredCount: successfullyDeliveredCount,
       undeliveredCount,
       todayDeliveredCount,
+      unpaidCount: unpaidOrders.length,
+      unpaidDeliveredCount,
+      unpaidUndeliveredCount,
+      unpaidKms: unpaidPayout.totalKms,
+      unpaidDetails,
+      settledDetails,
       priorUnpaidCount: priorUnpaidOrders.length,
       priorUnpaidBalance: priorUnpaidPayout.exactPayout,
       hasUnpaidPriorShift: priorUnpaidOrders.length > 0,
@@ -13451,7 +13475,7 @@ class QuickBiteDataService {
       paidTime,
       method: cfg.activeMethod,
       config: cfg,
-      details: payoutResult.details
+      details: annotatedDetails
     };
   }
 
@@ -14095,6 +14119,11 @@ class QuickBiteDataService {
           dishes[dIdx].price = updated.customer_price;
           dishes[dIdx].cornerPrice = updated.corner_price;
           dishes[dIdx].ownerMarkup = updated.owner_markup;
+          if (updated.portion_variants !== undefined || updated.portionVariants !== undefined) {
+            const nextVariants = updated.portion_variants ?? updated.portionVariants;
+            dishes[dIdx].portionVariants = nextVariants;
+            dishes[dIdx].portion_variants = nextVariants;
+          }
           dishesChanged = true;
         }
         const pIdx = pricing.findIndex(p => (p.dish_id || p.dishId) === updated.dish_id);

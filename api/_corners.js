@@ -848,8 +848,107 @@ export function buildOrderCornerRouting(verifiedItems = [], cornersMap = new Map
     cornerStatuses: outsideCornerIds.length > 0 ? cornerStatuses : null,
     pickupLocationType,
     pickupCornerId,
+    directCornerIds: directCorners,
+    needsSaveraPickup: needsSavera,
     outsideCornerIds,
     hasMainOrPersonalItems
+  };
+}
+
+export function resolveOrderDirectPickupStops(order) {
+  const fallback = { pickupLocationType: 'savera_main', directCornerIds: [], includesMainKitchen: true };
+  if (!order || typeof order !== 'object') return fallback;
+  const pickupType = String(
+    order.pickup_location_type ||
+    order.pickupLocationType ||
+    order.address_details?.pickupLocationType ||
+    order.addressDetails?.pickupLocationType ||
+    'savera_main'
+  ).trim().toLowerCase();
+  const cs = (order.corner_statuses && typeof order.corner_statuses === 'object')
+    ? order.corner_statuses
+    : ((order.cornerStatuses && typeof order.cornerStatuses === 'object')
+      ? order.cornerStatuses
+      : (order.address_details?.cornerStatuses && typeof order.address_details.cornerStatuses === 'object'
+        ? order.address_details.cornerStatuses
+        : (order.addressDetails?.cornerStatuses && typeof order.addressDetails.cornerStatuses === 'object'
+          ? order.addressDetails.cornerStatuses
+          : null)));
+
+  const seen = new Set();
+  const directCornerIds = [];
+  const addCid = (cid) => {
+    const clean = String(cid || '').trim().toLowerCase();
+    if (!clean || clean === 'main' || seen.has(clean)) return;
+    seen.add(clean);
+    directCornerIds.push(clean);
+  };
+
+  let hasPendingMain = false;
+  let hasPendingBringToSavera = false;
+  if (cs) {
+    for (const [key, slot] of Object.entries(cs)) {
+      if (!slot || typeof slot !== 'object') continue;
+      const st = String(slot.status || 'pending').trim().toLowerCase();
+      if (st === 'rejected' || st === 'handed_over') continue;
+      if (key === 'main' || slot.type === 'main') {
+        hasPendingMain = true;
+        continue;
+      }
+      const mode = String(slot.handoverMode || slot.handover_mode || '').trim().toLowerCase();
+      if (mode === 'rider_direct' || (!mode && pickupType === 'outside_corner')) {
+        addCid(slot.cornerId || slot.corner_id || key);
+      } else if (mode === 'bring_to_savera') {
+        hasPendingBringToSavera = true;
+      }
+    }
+  }
+
+  const explicitDirectList = order.address_details?.directCornerIds ?? order.addressDetails?.directCornerIds ?? order.directCornerIds;
+  if (directCornerIds.length === 0 && Array.isArray(explicitDirectList)) {
+    for (const cid of explicitDirectList) {
+      const clean = String(cid || '').trim().toLowerCase();
+      const slotStatus = String(cs?.[clean]?.status || 'pending').trim().toLowerCase();
+      if (clean && slotStatus !== 'rejected' && slotStatus !== 'handed_over') {
+        addCid(clean);
+      }
+    }
+  }
+
+  if (directCornerIds.length === 0 && (pickupType === 'outside_corner' || pickupType === 'multi_corner')) {
+    const primaryCid = String(order.pickup_corner_id || order.pickupCornerId || '').trim().toLowerCase();
+    const primaryStatus = String(cs?.[primaryCid]?.status || 'pending').trim().toLowerCase();
+    if (primaryCid && primaryStatus !== 'rejected' && primaryStatus !== 'handed_over') {
+      addCid(primaryCid);
+    } else {
+      const accounting = order.address_details?.cornerAccounting || order.addressDetails?.cornerAccounting || order.cornerAccounting;
+      if (accounting && typeof accounting === 'object') {
+        for (const k of Object.keys(accounting)) {
+          const cleanK = String(k || '').trim().toLowerCase();
+          const slotStatus = String(cs?.[cleanK]?.status || 'pending').trim().toLowerCase();
+          if (cleanK && cleanK !== 'main' && slotStatus !== 'rejected' && slotStatus !== 'handed_over') {
+            addCid(cleanK);
+            if (pickupType === 'outside_corner') break;
+          }
+        }
+      }
+    }
+  }
+
+  const includesMainKitchen = pickupType === 'savera_main'
+    ? true
+    : (pickupType === 'multi_corner' && (
+        hasPendingMain ||
+        hasPendingBringToSavera ||
+        order.address_details?.needsSaveraPickup === true ||
+        order.addressDetails?.needsSaveraPickup === true ||
+        directCornerIds.length === 0
+      ));
+
+  return {
+    pickupLocationType: pickupType,
+    directCornerIds,
+    includesMainKitchen
   };
 }
 

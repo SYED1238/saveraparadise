@@ -353,7 +353,7 @@ describe('Checkout API handler', () => {
     await checkoutHandler(req, res);
     const expected = Math.max(0, 300 - 60 + 0);
     assert.equal(res.data.numericTotal, expected);
-    assert.equal(res.data.total, `₹${expected}`);
+    assert.equal(res.data.total, expected);
   });
 
   it('total never goes below zero', async () => {
@@ -577,7 +577,7 @@ describe('Checkout API handler', () => {
     assert.equal(typeof d.subtotal, 'number');
     assert.equal(typeof d.deliveryFee, 'number');
     assert.equal(typeof d.discount, 'number');
-    assert.equal(typeof d.total, 'string');
+    assert.equal(typeof d.total, 'number');
     assert.equal(typeof d.numericTotal, 'number');
     assert.equal(typeof d.signature, 'string');
     assert.equal(typeof d.checkoutToken, 'string');

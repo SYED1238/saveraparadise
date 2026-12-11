@@ -3,7 +3,7 @@
 // Read-Only Live Analytics, Financial Audits, Fleet KMs & Payouts
 // ==============================================================
 
-import { dataService, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplayOrderId, DEFAULT_PAYOUT_CONFIG, normalizeComboItems } from './dataService.js';
+import { dataService, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplayOrderId, DEFAULT_PAYOUT_CONFIG, normalizeComboItems, getDishPortions } from './dataService.js';
 import {
   escapeHtml,
   sanitizePhone,
@@ -1108,7 +1108,7 @@ function getFilteredOrders() {
  * #drawer-payout-total, #drawer-net-total, #drawer-net-sub-total, #drawer-net-formula-hint)
  * based on period-matched Cash + Online food inflow vs. period-matched rider delivery payouts.
  */
-export function updateCounterCashDrawerSummary(orders, codRevenue, onlineRevenue) {
+export function updateCounterCashDrawerSummary(orders, codRevenue, onlineRevenue, periodBounds = null) {
   const hasDom = typeof document !== 'undefined';
   const drawerInflowEl = hasDom ? document.getElementById('drawer-inflow-total') : null;
   const drawerCodEl = hasDom ? document.getElementById('drawer-cod-total') : null;
@@ -1149,7 +1149,7 @@ export function updateCounterCashDrawerSummary(orders, codRevenue, onlineRevenue
   const {
     totalPayouts: periodPayoutTotal,
     upiPayouts
-  } = computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig);
+  } = computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig, periodBounds);
 
   const periodNetTotal = Math.round((periodInflowTotal - periodPayoutTotal) * 100) / 100;
 
@@ -1200,7 +1200,7 @@ function renderDashboard() {
   renderKPICards(orders);
 
   // 2. Unconditionally sync Cash Drawer Summary on Overview Tab
-  updateCounterCashDrawerSummary(orders);
+  updateCounterCashDrawerSummary(orders, undefined, undefined, bounds);
 
   // 3. Selective View Rendering: only render DOM elements for the currently active tab
   try {
@@ -7082,6 +7082,29 @@ export async function renderOwnerCornersView(forceFetch = true) {
           <tbody>
             ${cornerDishes.map(d => {
               const pr = pricingMap.get(d.id);
+              const portions = typeof getDishPortions === 'function' ? getDishPortions(d) : [];
+              if (portions.length >= 2) {
+                return portions.map(p => {
+                  const baseRate = p.cornerPrice !== undefined
+                    ? (Number(p.cornerPrice) || 0)
+                    : (p.key === 'full' && pr
+                      ? (Number(pr.cornerPrice ?? pr.corner_price ?? p.price) || 0)
+                      : (Number(p.price) || 0));
+                  const markup = p.ownerMarkup !== undefined
+                    ? (Number(p.ownerMarkup) || 0)
+                    : (p.key === 'full' && pr
+                      ? (Number(pr.ownerMarkup ?? pr.owner_markup ?? 0) || 0)
+                      : 0);
+                  const selling = Math.round((baseRate + markup) * 100) / 100;
+                  return `
+                    <tr data-dish-id="${escapeHtml(d.id)}" data-portion-key="${escapeHtml(p.key)}">
+                      <td><strong>${escapeHtml(d.name || '')}</strong> <span style="display:inline-block; margin-left:4px; padding:1px 6px; border-radius:999px; background:#EEF2FF; color:#4338CA; font-size:0.74rem; font-weight:700;">${escapeHtml(p.label)}</span></td>
+                      <td><input type="number" min="0" step="1" class="owner-cut-input js-cut-base" value="${baseRate}"></td>
+                      <td><input type="number" min="0" step="1" class="owner-cut-input js-cut-markup" value="${markup}"></td>
+                      <td><strong class="js-cut-total" style="color:#059669;">₹${selling}</strong></td>
+                    </tr>`;
+                }).join('');
+              }
               const baseRate = pr ? (Number(pr.cornerPrice ?? pr.corner_price ?? d.price) || 0) : (Number(d.price) || 0);
               const markup = pr ? (Number(pr.ownerMarkup ?? pr.owner_markup ?? 0) || 0) : 0;
               const selling = Math.round((baseRate + markup) * 100) / 100;
@@ -7199,12 +7222,30 @@ if (typeof document !== 'undefined') {
       if (!editorEl || !selectedCornerId) return;
       const rows = Array.from(editorEl.querySelectorAll('tr[data-dish-id]'));
       if (rows.length === 0) return;
-      const items = rows.map(r => ({
-        dishId: r.getAttribute('data-dish-id'),
-        cornerId: selectedCornerId,
-        cornerPrice: Math.max(0, Number(r.querySelector('.js-cut-base')?.value) || 0),
-        ownerMarkup: Math.max(0, Number(r.querySelector('.js-cut-markup')?.value) || 0)
-      }));
+      const byDish = new Map();
+      rows.forEach(r => {
+        const dishId = r.getAttribute('data-dish-id');
+        if (!dishId) return;
+        const portionKey = r.getAttribute('data-portion-key');
+        const cornerPrice = Math.max(0, Number(r.querySelector('.js-cut-base')?.value) || 0);
+        const ownerMarkup = Math.max(0, Number(r.querySelector('.js-cut-markup')?.value) || 0);
+        if (!byDish.has(dishId)) {
+          byDish.set(dishId, { dishId, cornerId: selectedCornerId, cornerPrice, ownerMarkup });
+        }
+        const entry = byDish.get(dishId);
+        if (portionKey === 'half' || portionKey === 'full') {
+          if (!entry.portionCuts) entry.portionCuts = {};
+          entry.portionCuts[portionKey] = { cornerPrice, ownerMarkup };
+          if (portionKey === 'full') {
+            entry.cornerPrice = cornerPrice;
+            entry.ownerMarkup = ownerMarkup;
+          }
+        } else {
+          entry.cornerPrice = cornerPrice;
+          entry.ownerMarkup = ownerMarkup;
+        }
+      });
+      const items = Array.from(byDish.values());
       try {
         const res = await dataService.saveCornerItemCuts(items);
         const savedCount = Array.isArray(res?.items) ? res.items.length : 0;

@@ -6,7 +6,7 @@ import QRCode from 'qrcode';
  */
 
 import confetti from 'canvas-confetti';
-import { dataService, RESTAURANT_COORDINATES, DEFAULT_RIDERS, DEFAULT_RIDER_AVATAR_URL, resolveRiderAvatarUrl, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplayOrderId, getShiftStartTimeMs, normalizeComboItems } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, DEFAULT_RIDERS, DEFAULT_RIDER_AVATAR_URL, resolveRiderAvatarUrl, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplayOrderId, getShiftStartTimeMs, normalizeComboItems, resolveOrderDirectPickupStops } from './dataService.js';
 import {
   playNotificationSound,
   sendSystemNotification,
@@ -57,30 +57,8 @@ const KITCHEN_INFO = {
   lng: RESTAURANT_COORDINATES.lng
 };
 
-function getOrderPickupTarget(order) {
-  const pickupType = String(order?.pickupLocationType || order?.pickup_location_type || 'savera_main');
-  const accounting = order?.addressDetails?.cornerAccounting || order?.address_details?.cornerAccounting;
-  let cornerId = String(order?.pickupCornerId || order?.pickup_corner_id || '').trim();
-  if (!cornerId && (pickupType === 'outside_corner' || pickupType === 'multi_corner') && accounting && typeof accounting === 'object') {
-    cornerId = Object.keys(accounting).find(k => k && k !== 'main') || '';
-  }
-  if ((pickupType === 'outside_corner' || pickupType === 'multi_corner') && cornerId && typeof dataService.getCornerById === 'function') {
-    const corner = dataService.getCornerById(cornerId);
-    if (corner) {
-      const cLat = Number(corner.lat);
-      const cLng = Number(corner.lng);
-      const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
-      return {
-        isOutsideCorner: true,
-        cornerId,
-        name: corner.name || 'Partner Corner',
-        address: corner.addressLabel || corner.address || 'Partner Corner Shop',
-        lat: hasCornerCoords ? cLat : RESTAURANT_COORDINATES.lat,
-        lng: hasCornerCoords ? cLng : RESTAURANT_COORDINATES.lng
-      };
-    }
-  }
-  return {
+function getOrderPickupTargets(order) {
+  const mainTarget = {
     isOutsideCorner: false,
     cornerId: null,
     name: KITCHEN_INFO.name,
@@ -88,6 +66,76 @@ function getOrderPickupTarget(order) {
     lat: RESTAURANT_COORDINATES.lat,
     lng: RESTAURANT_COORDINATES.lng
   };
+  if (!order) return [mainTarget];
+  const pickupType = String(order?.pickupLocationType || order?.pickup_location_type || 'savera_main');
+  const accounting = order?.addressDetails?.cornerAccounting || order?.address_details?.cornerAccounting;
+  const resolved = resolveOrderDirectPickupStops(order);
+  const pickupLocationType = resolved.pickupLocationType || pickupType;
+  let directCornerIds = Array.isArray(resolved.directCornerIds) ? [...resolved.directCornerIds] : [];
+  if (directCornerIds.length === 0 && (pickupType === 'outside_corner' || pickupType === 'multi_corner') && accounting && typeof accounting === 'object') {
+    directCornerIds = Object.keys(accounting).filter((cId) => {
+      if (!cId || cId === 'savera_main' || cId === 'main') return false;
+      const entry = accounting[cId];
+      const mode = String(entry?.pickupMode || entry?.pickup_mode || '');
+      return !mode || mode === 'rider_direct';
+    });
+  }
+  const includesMainKitchen = resolved.includesMainKitchen;
+  if (pickupLocationType === 'savera_main' && directCornerIds.length === 0) {
+    return [mainTarget];
+  }
+
+  const targets = [];
+  if (typeof dataService.getCornerById === 'function') {
+    for (const cid of directCornerIds) {
+      const corner = dataService.getCornerById(cid);
+      if (!corner) continue;
+      const cLat = Number(corner.lat);
+      const cLng = Number(corner.lng);
+      const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
+      targets.push({
+        isOutsideCorner: true,
+        cornerId: cid,
+        name: corner.name || cid || 'Partner Corner',
+        address: corner.addressLabel || corner.address || 'Partner Corner Shop',
+        lat: hasCornerCoords ? cLat : RESTAURANT_COORDINATES.lat,
+        lng: hasCornerCoords ? cLng : RESTAURANT_COORDINATES.lng
+      });
+    }
+  }
+  if (includesMainKitchen || targets.length === 0) {
+    targets.push(mainTarget);
+  }
+  return targets;
+}
+
+function getOrderPickupTarget(order) {
+  return getNearestOrderPickupTarget(order, arguments[1] || null);
+}
+
+function getNearestOrderPickupTarget(order, riderCoords = null) {
+  const targets = getOrderPickupTargets(order);
+  if (targets.length <= 1 || !riderCoords || !Number.isFinite(Number(riderCoords.lat)) || !Number.isFinite(Number(riderCoords.lng))) {
+    return targets[0];
+  }
+  const rLat = Number(riderCoords.lat);
+  const rLng = Number(riderCoords.lng);
+  if (rLat === 0 && rLng === 0) return targets[0];
+  let best = targets[0];
+  let bestDist = Infinity;
+  for (const t of targets) {
+    const dLat = (t.lat - rLat) * (Math.PI / 180);
+    const dLng = (t.lng - rLng) * (Math.PI / 180);
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(rLat * Math.PI / 180) * Math.cos(t.lat * Math.PI / 180) *
+      Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    const dist = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = t;
+    }
+  }
+  return best;
 }
 
 function renderRiderCornerStatusChips(order) {
@@ -834,17 +882,36 @@ const initDeliveryApp = () => {
       }
     }
 
-    // Hero KMs & Delivery Count
+    // Hero KMs & Delivery Count (align with unpaid balance when mid-shift trips are settled + new unpaid trips exist)
+    const hasMixedShiftSettlement = Boolean(
+      summary.isPaidToday &&
+      summary.payoutBalance > 0 &&
+      Array.isArray(summary.settledDetails) &&
+      summary.settledDetails.length > 0
+    );
+    const heroDelivered = hasMixedShiftSettlement
+      ? (summary.unpaidDeliveredCount ?? summary.deliveredCount)
+      : summary.deliveredCount;
+    const heroUndelivered = hasMixedShiftSettlement
+      ? (summary.unpaidUndeliveredCount ?? summary.undeliveredCount)
+      : summary.undeliveredCount;
+    const heroKmsVal = hasMixedShiftSettlement
+      ? (summary.unpaidKms ?? summary.totalKms)
+      : summary.totalKms;
     if (heroPayoutKms) {
-      heroPayoutKms.textContent = `${summary.totalKms.toFixed(1)} km`;
+      heroPayoutKms.textContent = `${heroKmsVal.toFixed(1)} km`;
     }
-    const retCountBadge = (summary.undeliveredCount > 0) ? ` (+${summary.undeliveredCount} ret)` : '';
-    const retSubNote = (summary.undeliveredCount > 0) ? ` + ${summary.undeliveredCount} returned` : '';
+    const retCountBadge = (heroUndelivered > 0) ? ` (+${heroUndelivered} ret)` : '';
+    const retSubNote = (heroUndelivered > 0) ? ` + ${heroUndelivered} returned` : '';
     if (heroDeliveryCount) {
-      heroDeliveryCount.textContent = `${summary.deliveredCount} Deliver${summary.deliveredCount === 1 ? 'y' : 'ies'}${retCountBadge}`;
+      heroDeliveryCount.textContent = hasMixedShiftSettlement
+        ? `${heroDelivered} Unpaid Deliver${heroDelivered === 1 ? 'y' : 'ies'}${retCountBadge}`
+        : `${heroDelivered} Deliver${heroDelivered === 1 ? 'y' : 'ies'}${retCountBadge}`;
     }
     if (heroPayoutSub) {
-      heroPayoutSub.textContent = `From ${summary.deliveredCount} completed deliver${summary.deliveredCount === 1 ? 'y' : 'ies'}${retSubNote}`;
+      heroPayoutSub.textContent = hasMixedShiftSettlement
+        ? `From ${heroDelivered} unpaid deliver${heroDelivered === 1 ? 'y' : 'ies'}${retSubNote}`
+        : `From ${heroDelivered} completed deliver${heroDelivered === 1 ? 'y' : 'ies'}${retSubNote}`;
     }
 
     // Hero Compensation Model
@@ -973,7 +1040,9 @@ const initDeliveryApp = () => {
             </div>
             <div class="trip-payout-val">
               <span class="trip-amount">+₹${item.amount.toFixed(2)}</span>
-              <span class="trip-credit-tag"><i class="fa-solid fa-check"></i> Credited</span>
+              ${item.isSettled
+                ? '<span class="trip-credit-tag" style="background:#F1F5F9; color:#475569;"><i class="fa-solid fa-circle-check"></i> Settled</span>'
+                : '<span class="trip-credit-tag"><i class="fa-solid fa-check"></i> Credited</span>'}
             </div>
           </div>
           <div class="trip-card-body">
@@ -1857,15 +1926,22 @@ const initDeliveryApp = () => {
 
   function getRiderDistanceFromPickupTargetMeters(order = null) {
     if (!isRiderGpsSyncedAndFresh()) return Infinity;
-    const target = order
-      ? getOrderPickupTarget(order)
-      : { lat: RESTAURANT_COORDINATES.lat, lng: RESTAURANT_COORDINATES.lng };
-    return calculateStraightDistanceMeters(
-      riderLiveLocation.lat,
-      riderLiveLocation.lng,
-      target.lat,
-      target.lng
-    );
+    const targets = order
+      ? getOrderPickupTargets(order)
+      : [{ lat: RESTAURANT_COORDINATES.lat, lng: RESTAURANT_COORDINATES.lng }];
+    let minMeters = Infinity;
+    for (const target of targets) {
+      const dist = calculateStraightDistanceMeters(
+        riderLiveLocation.lat,
+        riderLiveLocation.lng,
+        target.lat,
+        target.lng
+      );
+      if (Number.isFinite(dist) && dist < minMeters) {
+        minMeters = dist;
+      }
+    }
+    return minMeters;
   }
 
   function getRiderDistanceFromRestaurantMeters() {
@@ -2545,9 +2621,10 @@ const initDeliveryApp = () => {
         const safeItemsSummary = escapeHtml(itemsSummary);
 
         const isReady = order.status === 'ready_for_pickup';
-        const pickupTarget = getOrderPickupTarget(order);
-        const cornerPickupBadgeHtml = pickupTarget.isOutsideCorner
-          ? `<span class="row-prep-badge" style="background:#FFF7ED; color:#C2410C; border:1px solid #FDBA74;">🏪 Pickup: ${escapeHtml(pickupTarget.name)}</span>`
+        const pickupTargets = getOrderPickupTargets(order);
+        const outsidePickupStops = pickupTargets.filter(t => t.isOutsideCorner);
+        const cornerPickupBadgeHtml = outsidePickupStops.length > 0
+          ? `<span class="row-prep-badge" style="background:#FFF7ED; color:#C2410C; border:1px solid #FDBA74;">🏪 ${pickupTargets.length > 1 ? 'Pickups' : 'Pickup'}: ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'Savera Main')).join(' + ')}</span>`
           : '';
         const cornerReadinessChipsHtml = renderRiderCornerStatusChips(order);
         let prepBadgeHtml = '<span class="row-prep-badge status-accepted">⏳ Accepted in Queue</span>';
@@ -2726,20 +2803,38 @@ const initDeliveryApp = () => {
 
         // Stage 1: Rider accepted order and is heading to Savera Paradise (or Outside Corner) to pick up parcel
         if (dataService.isOrderGoingToRestaurant(order)) {
-          const pickupTarget = getOrderPickupTarget(order);
+          const pickupTargets = getOrderPickupTargets(order);
+          const pickupTarget = getNearestOrderPickupTarget(order, riderLiveLocation);
+          const isMultiStopPickup = pickupTargets.length > 1;
           const restDistKm = (riderLiveLocation.lat && riderLiveLocation.lng)
             ? calculateDistanceKm(riderLiveLocation.lat, riderLiveLocation.lng, pickupTarget.lat, pickupTarget.lng)
             : 1.5;
           const restEtaMins = Math.max(3, Math.round((Number(restDistKm) || 1.5) * 3.5));
           const restNavUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(pickupTarget.lat)},${encodeURIComponent(pickupTarget.lng)}&travelmode=driving&dir_action=navigate`;
-          const pickupTitle = pickupTarget.isOutsideCorner
-            ? `🏪 Heading to Corner: ${escapeHtml(pickupTarget.name)}`
-            : '🏪 Heading to Restaurant to Pick Up Parcel';
-          const pickupSub = pickupTarget.isOutsideCorner
-            ? `${escapeHtml(pickupTarget.address)} • ~${restEtaMins} mins ride to corner • Live GPS shared`
-            : `Savera Paradise Restaurant • ~${restEtaMins} mins ride to counter • Live GPS shared with customer`;
-          const navBtnText = pickupTarget.isOutsideCorner ? 'Navigate to Corner' : 'Navigate to Restaurant';
+          const pickupTitle = isMultiStopPickup
+            ? `🏪 Multi-Stop Direct Pickup (${pickupTargets.length} Stops)`
+            : (pickupTarget.isOutsideCorner
+              ? `🏪 Heading to Corner: ${escapeHtml(pickupTarget.name)}`
+              : '🏪 Heading to Restaurant to Pick Up Parcel');
+          const pickupSub = isMultiStopPickup
+            ? `Stops: ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'Savera Main')).join(' • ')} • Nearest ~${restEtaMins} mins`
+            : (pickupTarget.isOutsideCorner
+              ? `${escapeHtml(pickupTarget.address)} • ~${restEtaMins} mins ride to corner • Live GPS shared`
+              : `Savera Paradise Restaurant • ~${restEtaMins} mins ride to counter • Live GPS shared with customer`);
+          const navBtnText = isMultiStopPickup
+            ? (pickupTarget.isOutsideCorner ? `Navigate to ${escapeHtml(pickupTarget.name)}` : 'Navigate to Restaurant')
+            : (pickupTarget.isOutsideCorner ? 'Navigate to Corner' : 'Navigate to Restaurant');
           const pickupDistLabel = pickupTarget.isOutsideCorner ? pickupTarget.name : 'restaurant';
+          const extraStopNavLinks = isMultiStopPickup
+            ? pickupTargets
+                .filter(t => t !== pickupTarget)
+                .map(t => {
+                  const sUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(t.lat)},${encodeURIComponent(t.lng)}&travelmode=driving&dir_action=navigate`;
+                  const sLabel = t.isOutsideCorner ? t.name : 'Savera Main';
+                  return `<a href="${sUrl}" target="_blank" rel="noopener noreferrer" class="btn-action-pill btn-action-nav" title="Navigate to ${escapeHtml(sLabel)}" style="display:inline-flex; align-items:center; gap:6px; padding:10px 12px; text-decoration:none;"><i class="fa-solid fa-route"></i><span>Nav: ${escapeHtml(sLabel)}</span></a>`;
+                })
+                .join('')
+            : '';
 
           return `
             <article class="rider-order-row row-active row-going-to-restaurant" data-order-id="${safeId}" data-stage="going_to_restaurant" data-pickuplat="${pickupTarget.lat}" data-pickuplng="${pickupTarget.lng}" data-pickupname="${escapeHtml(pickupTarget.name)}" data-pickupoutside="${pickupTarget.isOutsideCorner ? 'true' : 'false'}" data-droplat="${dropLat}" data-droplng="${dropLng}" data-hascustomercoords="${dropCoords.hasCustomerCoords}" data-dropaddr="${safeDropAddress}" data-cleanid="${cleanId}">
@@ -2783,11 +2878,12 @@ const initDeliveryApp = () => {
               </div>
 
               <div class="row-actions-group">
-                <div class="row-actions-comms">
+                <div class="row-actions-comms" style="display:flex; flex-wrap:wrap; gap:6px;">
                   <a href="${restNavUrl}" id="btn-nav-${cleanId}" target="_blank" rel="noopener noreferrer" class="btn-action-pill btn-action-nav" title="Navigate to ${escapeHtml(pickupTarget.name)}" aria-label="${navBtnText}" style="display:inline-flex; align-items:center; gap:6px; padding:10px 14px; text-decoration:none;">
                     <i class="fa-solid fa-route"></i>
                     <span>${navBtnText}</span>
                   </a>
+                  ${extraStopNavLinks}
                 </div>
                 <div class="row-actions-resolution">
                   <button type="button" class="btn-action-pill btn-action-deliver" data-action="pickup-parcel" data-id="${safeId}" title="Tap once you collect food bag #${bagCode} from ${escapeHtml(pickupTarget.name)}">
@@ -3234,7 +3330,7 @@ const initDeliveryApp = () => {
       return;
     }
 
-    const pickupTarget = getOrderPickupTarget(order);
+    const pickupTarget = getOrderPickupTarget(order, riderLiveLocation);
     if (!isRiderWithinRestaurantPickupRadius(order)) {
       const distMeters = getRiderDistanceFromPickupTargetMeters(order);
       const kmAway = Number.isFinite(distMeters) ? (distMeters / 1000).toFixed(2) : 'unknown';
@@ -5000,12 +5096,40 @@ const initDeliveryApp = () => {
     const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
     const summary = dataService.getRiderPayoutSummary(currentRider.pin);
 
+    const hasSettledShiftTrips = Boolean(
+      summary.isPaidToday &&
+      Array.isArray(summary.settledDetails) &&
+      summary.settledDetails.length > 0
+    );
+    const unpaidItems = Array.isArray(summary.unpaidDetails)
+      ? summary.unpaidDetails
+      : (summary.details || []).filter(d => !d.isSettled);
+    const settledItems = Array.isArray(summary.settledDetails)
+      ? summary.settledDetails
+      : (summary.details || []).filter(d => d.isSettled);
+
+    const displayDelivered = summary.payoutBalance > 0
+      ? (summary.unpaidDeliveredCount ?? summary.deliveredCount)
+      : summary.deliveredCount;
+    const displayUndelivered = summary.payoutBalance > 0
+      ? (summary.unpaidUndeliveredCount ?? summary.undeliveredCount)
+      : summary.undeliveredCount;
+    const displayKms = summary.payoutBalance > 0
+      ? (summary.unpaidKms ?? summary.totalKms)
+      : summary.totalKms;
+
     if (modalPayoutLargeTotal) {
       modalPayoutLargeTotal.textContent = `₹${summary.payoutBalance.toFixed(2)}`;
     }
     if (modalPayoutOrdersCount) {
-      const retModalNote = summary.undeliveredCount > 0 ? ` (+${summary.undeliveredCount} returned)` : '';
-      modalPayoutOrdersCount.textContent = `From ${summary.deliveredCount} delivered order${summary.deliveredCount === 1 ? '' : 's'}${retModalNote} • ${summary.totalKms.toFixed(1)} km total`;
+      const retModalNote = displayUndelivered > 0 ? ` (+${displayUndelivered} returned)` : '';
+      if (summary.payoutBalance <= 0 && hasSettledShiftTrips) {
+        modalPayoutOrdersCount.textContent = `From ${displayDelivered} settled order${displayDelivered === 1 ? '' : 's'}${retModalNote} • ${displayKms.toFixed(1)} km settled`;
+      } else if (hasSettledShiftTrips) {
+        modalPayoutOrdersCount.textContent = `From ${displayDelivered} unpaid order${displayDelivered === 1 ? '' : 's'}${retModalNote} • ${displayKms.toFixed(1)} km unpaid`;
+      } else {
+        modalPayoutOrdersCount.textContent = `From ${displayDelivered} delivered order${displayDelivered === 1 ? '' : 's'}${retModalNote} • ${displayKms.toFixed(1)} km total`;
+      }
     }
     if (modalPayoutRiderSub) {
       modalPayoutRiderSub.textContent = `Rider: ${currentRider.name} (PIN: ${currentRider.pin})`;
@@ -5016,7 +5140,9 @@ const initDeliveryApp = () => {
         ? `Paid by Owner: ₹${summary.paidAmount.toLocaleString('en-IN')} (${summary.paidTime})`
         : (summary.hasUnpaidPriorShift
           ? `Unsettled Balance (Includes ${summary.priorUnpaidCount} prior trip${summary.priorUnpaidCount === 1 ? '' : 's'})`
-          : 'Unsettled Balance (Owed to You)');
+          : (hasSettledShiftTrips
+            ? `Unsettled Balance (Owed • Already Paid ₹${summary.paidAmount.toLocaleString('en-IN')})`
+            : 'Unsettled Balance (Owed to You)'));
     }
 
     // Scheme Info
@@ -5046,7 +5172,7 @@ const initDeliveryApp = () => {
         `;
       } else {
         const orders = dataService.getOrders();
-        payoutOrdersBreakdownList.innerHTML = summary.details.map((item, idx) => {
+        const renderBreakdownRow = (item, idx, isSettledRow) => {
           const matchedOrder = orders.find(o => o.id === item.orderId) || {};
           const isUndelivered = matchedOrder.status === 'undelivered';
           const isCod = isCashOnDelivery(matchedOrder);
@@ -5055,9 +5181,12 @@ const initDeliveryApp = () => {
             ? `📦 Returned to Kitchen (₹0 Collected)`
             : (isCod ? `💵 COD: ₹${cashAmt}` : `💳 Paid Online`);
           const surgeTag = item.isSurge ? '<span style="color:#DC2626; font-weight:800; margin-left:4px;">🔥 Surge</span>' : '';
+          const statusTag = isSettledRow
+            ? '<span class="payout-status-settled" style="font-size:0.68rem; color:#64748B; font-weight:700;">Settled</span>'
+            : '<span class="payout-status-credited" style="font-size:0.68rem; color:#059669; font-weight:700;">Credited ✓</span>';
 
           return `
-            <div class="payout-breakdown-item">
+            <div class="payout-breakdown-item${isSettledRow ? ' is-settled' : ''}"${isSettledRow ? ' style="opacity:0.78;"' : ''}>
               <div class="payout-item-left">
                 <div class="payout-item-id">
                   <span>${escapeHtml(item.orderId || `Order #${idx + 1}`)}</span>
@@ -5069,11 +5198,25 @@ const initDeliveryApp = () => {
               </div>
               <div class="payout-item-right">
                 <strong class="payout-item-amount">+₹${item.amount.toFixed(2)}</strong>
-                <span style="font-size:0.68rem; color:#059669; font-weight:700;">Credited ✓</span>
+                ${statusTag}
               </div>
             </div>
           `;
-        }).join('');
+        };
+
+        const parts = [];
+        if (unpaidItems.length > 0 && settledItems.length > 0) {
+          parts.push(`<div class="payout-breakdown-section-label" style="font-size:0.74rem; font-weight:800; text-transform:uppercase; color:#B45309; margin:4px 0 6px;">Unpaid Trips Owed (${unpaidItems.length})</div>`);
+          parts.push(unpaidItems.map((item, idx) => renderBreakdownRow(item, idx, false)).join(''));
+          parts.push(`<div class="payout-breakdown-section-label" style="font-size:0.74rem; font-weight:800; text-transform:uppercase; color:#64748B; margin:12px 0 6px; padding-top:8px; border-top:1px dashed #CBD5E1;">Settled Trips (${settledItems.length})</div>`);
+          parts.push(settledItems.map((item, idx) => renderBreakdownRow(item, idx, true)).join(''));
+        } else if (settledItems.length > 0) {
+          parts.push(`<div class="payout-breakdown-section-label" style="font-size:0.74rem; font-weight:800; text-transform:uppercase; color:#64748B; margin:4px 0 6px;">Settled Shift Trips (${settledItems.length})</div>`);
+          parts.push(settledItems.map((item, idx) => renderBreakdownRow(item, idx, true)).join(''));
+        } else {
+          parts.push(unpaidItems.map((item, idx) => renderBreakdownRow(item, idx, false)).join(''));
+        }
+        payoutOrdersBreakdownList.innerHTML = parts.join('');
       }
     }
 
@@ -6103,8 +6246,11 @@ const initDeliveryApp = () => {
     if (previewPayoutPill) previewPayoutPill.textContent = `+₹${payout.amount.toFixed(2)}`;
     if (previewPayoutFormula) previewPayoutFormula.textContent = payout.formula || 'Base pay + distance';
     if (btnConfirmBagClaim) {
-      const previewTarget = getOrderPickupTarget(order);
-      const destLabel = previewTarget.isOutsideCorner ? escapeHtml(previewTarget.name) : 'Restaurant';
+      const previewTargets = getOrderPickupTargets(order);
+      const previewTarget = getOrderPickupTarget(order, riderLiveLocation);
+      const destLabel = previewTargets.length > 1
+        ? `${previewTargets.length} Pickup Stops`
+        : (previewTarget.isOutsideCorner ? escapeHtml(previewTarget.name) : 'Restaurant');
       btnConfirmBagClaim.innerHTML = `<i class="fa-solid fa-motorcycle"></i> <span>Accept & Go to ${destLabel}</span>`;
     }
 
