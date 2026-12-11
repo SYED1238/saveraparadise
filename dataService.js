@@ -2946,6 +2946,7 @@ class QuickBiteDataService {
     this._lastDishesSyncTime = 0;
     this._isSyncingSettings = null;
     this._lastSettingsSyncTime = 0;
+    this._hasSyncedLiveSettings = false;
     this._pendingSettingsResync = false;
     this._isSyncingOrders = null;
     this._isSyncingOrderMode = null;
@@ -6500,8 +6501,45 @@ class QuickBiteDataService {
     return this._mergePayoutConfigLayers(memRaw, payoutRaw, settingsRaw);
   }
 
+  _isPlainSettingsObject(val) {
+    return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+  }
+
+  _stripUndefinedSettingsKeys(val) {
+    if (val === undefined) return undefined;
+    if (Array.isArray(val)) {
+      return val.filter(item => item !== undefined).map(item => this._stripUndefinedSettingsKeys(item));
+    }
+    if (this._isPlainSettingsObject(val)) {
+      const out = {};
+      for (const key of Object.keys(val)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+        if (val[key] === undefined) continue;
+        out[key] = this._stripUndefinedSettingsKeys(val[key]);
+      }
+      return out;
+    }
+    return val;
+  }
+
+  _deepMergeSettings(base, patch) {
+    const out = this._isPlainSettingsObject(base) ? { ...base } : {};
+    if (!this._isPlainSettingsObject(patch)) return out;
+    for (const key of Object.keys(patch)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      const nextVal = patch[key];
+      if (nextVal === undefined) continue;
+      if (this._isPlainSettingsObject(nextVal) && this._isPlainSettingsObject(out[key])) {
+        out[key] = this._deepMergeSettings(out[key], nextVal);
+      } else {
+        out[key] = nextVal;
+      }
+    }
+    return out;
+  }
+
   async syncSettingsFromSupabase(force = false) {
-    if (!force && Date.now() - this._lastSettingsSyncTime < 120000) {
+    if (!force && this._hasSyncedLiveSettings && Date.now() - this._lastSettingsSyncTime < 120000) {
       return this.getSettings();
     }
     if (this._isSyncingSettings) {
@@ -6543,13 +6581,13 @@ class QuickBiteDataService {
           if (!error && Array.isArray(data) && data.length > 0) {
             // Explicitly prioritize restaurant_config over legacy main_settings
             const configRow = data.find(r => r.id === 'restaurant_config') || data.find(r => r.id === 'main_settings') || data[0];
-            if (configRow && configRow.settings) {
+            if (configRow && configRow.settings && typeof configRow.settings === 'object' && Object.keys(configRow.settings).length > 0) {
               raw = configRow.settings;
             }
           }
         }
 
-        if (raw && typeof raw === 'object') {
+        if (raw && typeof raw === 'object' && Object.keys(raw).length > 0) {
             const phone = raw.restaurantPhone || raw.helpline || DEFAULT_SETTINGS.restaurantPhone;
             const existingPayoutCfg = this._getStoredLivePayoutConfig();
             const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, raw.payoutConfig);
@@ -6585,8 +6623,9 @@ class QuickBiteDataService {
                 this.notifyChange('km_rate_updated', { rate: raw.kmPayoutRate || effectivePayoutCfg?.flatLinear?.ratePerKm });
               }
             }
-            this.notifyChange('settings', { settings: merged, source: 'supabase' });
+            this._hasSyncedLiveSettings = true;
             this._lastSettingsSyncTime = Date.now();
+            this.notifyChange('settings', { settings: merged, source: 'supabase' });
             return merged;
           }
       } catch (err) {
@@ -6604,9 +6643,97 @@ class QuickBiteDataService {
     return this._isSyncingSettings;
   }
 
+  async syncSettingsPatchToSupabase(patchFields, options = {}) {
+    if (!patchFields || typeof window === 'undefined') return this.getSettings();
+    try {
+      if (!this._hasSyncedLiveSettings && !options.skipPreSync) {
+        await this.syncSettingsFromSupabase(true).catch(() => null);
+        if (!this._hasSyncedLiveSettings) {
+          return {
+            ...this.getSettings(),
+            _syncedToCloud: false,
+            _localOnly: true,
+            _preSyncBlocked: true,
+            _error: 'Loading latest store settings — please try saving again'
+          };
+        }
+      }
+
+      const cleanPatch = this._stripUndefinedSettingsKeys(patchFields);
+      if (!this._isPlainSettingsObject(cleanPatch) || Object.keys(cleanPatch).length === 0) {
+        return {
+          ...this.getSettings(),
+          _syncedToCloud: false,
+          _localOnly: true,
+          _error: 'Settings patch must contain at least one field'
+        };
+      }
+
+      const actionBody = {
+        patch: cleanPatch,
+        ...(options.allowOverwriteDefaults ? { allowOverwriteDefaults: true } : {})
+      };
+      const res = await this._adminStoreAction('save_settings', actionBody);
+      const serverSettings = this._isPlainSettingsObject(res?.settings) ? res.settings : null;
+      if (serverSettings) {
+        const phone = serverSettings.restaurantPhone || serverSettings.helpline || DEFAULT_SETTINGS.restaurantPhone;
+        const existingPayoutCfg = this._getStoredLivePayoutConfig();
+        const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, serverSettings.payoutConfig);
+        const merged = {
+          ...DEFAULT_SETTINGS,
+          ...serverSettings,
+          ...(this._isMeaningfulPayoutConfig(effectivePayoutCfg) ? { payoutConfig: effectivePayoutCfg } : {}),
+          codEnabled: serverSettings.codEnabled !== false,
+          restaurantPhone: phone,
+          helpline: phone
+        };
+        if (typeof serverSettings.directDispatchOnPrep !== 'undefined') {
+          this._directDispatchOnPrep = Boolean(serverSettings.directDispatchOnPrep);
+        }
+        try {
+          localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(merged));
+        } catch {}
+        if (this._isMeaningfulPayoutConfig(effectivePayoutCfg)) {
+          this._cachedLivePayoutConfig = effectivePayoutCfg;
+          try {
+            localStorage.setItem('quickbite_payout_config', JSON.stringify(effectivePayoutCfg));
+            const effectiveKmRate = serverSettings.kmPayoutRate || effectivePayoutCfg?.flatLinear?.ratePerKm;
+            if (effectiveKmRate) {
+              localStorage.setItem('quickbite_owner_km_rate', String(effectiveKmRate));
+            }
+          } catch {}
+        }
+        if (typeof this.refreshDishesEffectiveStock === 'function') {
+          this.refreshDishesEffectiveStock(merged);
+        }
+        this._lastSettingsSyncTime = Date.now();
+        this.notifyChange('settings', { settings: merged, source: 'supabase_save' });
+      }
+
+      const committed = serverSettings || this.getSettings();
+      this.broadcastSettings(cleanPatch);
+      return { ...committed, _syncedToCloud: true, _localOnly: false };
+    } catch (err) {
+      console.warn('[DataService] syncSettingsPatchToSupabase error:', err?.message || err);
+      return { ...this.getSettings(), _syncedToCloud: false, _localOnly: true, _error: err?.message || 'Cloud sync failed' };
+    }
+  }
+
   async syncSettingsToSupabase(settings) {
     if (!settings || typeof window === 'undefined') return settings;
     try {
+      if (!this._hasSyncedLiveSettings) {
+        await this.syncSettingsFromSupabase(true).catch(() => null);
+        if (!this._hasSyncedLiveSettings) {
+          return {
+            ...settings,
+            _syncedToCloud: false,
+            _localOnly: true,
+            _preSyncBlocked: true,
+            _error: 'Loading latest store settings — please try saving again'
+          };
+        }
+      }
       const phone = settings.restaurantPhone || settings.helpline || DEFAULT_SETTINGS.restaurantPhone;
       const payloadSettings = {
         ...settings,
@@ -9859,10 +9986,38 @@ class QuickBiteDataService {
     }
   }
 
-  saveSettings(settings) {
+  _normalizePatchFields(partialFields) {
+    const cleanPatch = this._stripUndefinedSettingsKeys(partialFields);
+    if (!this._isPlainSettingsObject(cleanPatch)) return {};
+    if (cleanPatch.restaurantPhone !== undefined || cleanPatch.helpline !== undefined) {
+      const phone = cleanPatch.restaurantPhone || cleanPatch.helpline || DEFAULT_SETTINGS.restaurantPhone;
+      cleanPatch.restaurantPhone = phone;
+      cleanPatch.helpline = phone;
+    }
+    if (cleanPatch.directDispatchOnPrep !== undefined) {
+      cleanPatch.directDispatchOnPrep = Boolean(cleanPatch.directDispatchOnPrep);
+    }
+    if (cleanPatch.codEnabled !== undefined) {
+      cleanPatch.codEnabled = cleanPatch.codEnabled !== false;
+    }
+    if (cleanPatch.mainCornerImage !== undefined) {
+      cleanPatch.mainCornerImage = (typeof cleanPatch.mainCornerImage === 'string' && cleanPatch.mainCornerImage.trim())
+        ? sanitizeCornerImageUrl(cleanPatch.mainCornerImage, '/savera-logo.png')
+        : '/savera-logo.png';
+    }
+    if (cleanPatch.kitchenPrepMinMins !== undefined || cleanPatch.kitchenPrepMaxMins !== undefined) {
+      const current = typeof this.getSettings === 'function' ? this.getSettings() : { ...DEFAULT_SETTINGS };
+      const normalizedPrep = getKitchenPrepTimeRange({ ...current, ...cleanPatch });
+      cleanPatch.kitchenPrepMinMins = normalizedPrep.minMins;
+      cleanPatch.kitchenPrepMaxMins = normalizedPrep.maxMins;
+    }
+    return cleanPatch;
+  }
+
+  _applyLocalSettingsMerge(cleanPatch) {
     const existing = typeof this.getSettings === 'function' ? this.getSettings() : { ...DEFAULT_SETTINGS };
     const existingPayoutCfg = this._getStoredLivePayoutConfig();
-    const mergedInput = (settings && typeof settings === 'object') ? { ...existing, ...settings } : { ...existing };
+    const mergedInput = this._deepMergeSettings(existing, cleanPatch);
     const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, mergedInput.payoutConfig);
     if (this._isMeaningfulPayoutConfig(effectivePayoutCfg)) {
       mergedInput.payoutConfig = effectivePayoutCfg;
@@ -9874,13 +10029,12 @@ class QuickBiteDataService {
     }
     if (typeof mergedInput.mainCornerImage === 'string' && mergedInput.mainCornerImage.trim()) {
       this.mainCornerImageCache = sanitizeCornerImageUrl(mergedInput.mainCornerImage, '/savera-logo.png');
-    } else if (settings && Object.prototype.hasOwnProperty.call(settings, 'mainCornerImage')) {
+    } else if (cleanPatch && Object.prototype.hasOwnProperty.call(cleanPatch, 'mainCornerImage')) {
       this.mainCornerImageCache = '/savera-logo.png';
     }
     const phone = mergedInput.restaurantPhone || mergedInput.helpline || DEFAULT_SETTINGS.restaurantPhone;
     const normalizedPrep = getKitchenPrepTimeRange(mergedInput);
     const distRules = normalizeKitchenDistanceRules(mergedInput);
-    // Preserve fixed backend coordinates
     const toSave = {
       ...mergedInput,
       codEnabled: mergedInput.codEnabled !== false,
@@ -9896,16 +10050,149 @@ class QuickBiteDataService {
       codDistanceLimitEnabled: distRules.codDistanceLimitEnabled,
       codMaxDistanceKm: distRules.codMaxDistanceKm
     };
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toSave));
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toSave));
+      }
+    } catch {}
     if (typeof this.refreshDishesEffectiveStock === 'function') {
       this.refreshDishesEffectiveStock(toSave);
     }
     this.notifyChange('settings', { settings: toSave });
-    return this.syncSettingsToSupabase(toSave);
+    return toSave;
+  }
+
+  async patchSettings(partialFields, options = {}) {
+    const cleanPatch = this._normalizePatchFields(partialFields);
+    if (!this._isPlainSettingsObject(cleanPatch) || Object.keys(cleanPatch).length === 0) {
+      return {
+        ...this.getSettings(),
+        _syncedToCloud: false,
+        _localOnly: true,
+        _error: 'Settings patch must contain at least one field'
+      };
+    }
+
+    // Pre-sync lock in browser contexts: never allow a fresh/uninitialized tab to write before live settings load
+    if (typeof window !== 'undefined' && !this._hasSyncedLiveSettings && !options.skipPreSync) {
+      await this.syncSettingsFromSupabase(true).catch(() => null);
+      if (!this._hasSyncedLiveSettings) {
+        return {
+          ...this.getSettings(),
+          _syncedToCloud: false,
+          _localOnly: true,
+          _preSyncBlocked: true,
+          _error: 'Loading latest store settings — please try saving again'
+        };
+      }
+    }
+
+    let prevRaw = null;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        prevRaw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      }
+    } catch {}
+    const prevSettings = this.getSettings();
+    const prevDirectFlag = this._directDispatchOnPrep;
+    const prevMainCornerImg = this.mainCornerImageCache;
+
+    const toSave = this._applyLocalSettingsMerge(cleanPatch);
+    if (typeof window === 'undefined') {
+      return toSave;
+    }
+
+    const res = await this.syncSettingsPatchToSupabase(cleanPatch, { ...options, skipPreSync: true });
+    if (!res || res._syncedToCloud === false || res._localOnly) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          if (prevRaw === null) {
+            localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+          } else {
+            localStorage.setItem(STORAGE_KEYS.SETTINGS, prevRaw);
+          }
+        }
+      } catch {}
+      this._directDispatchOnPrep = prevDirectFlag;
+      this.mainCornerImageCache = prevMainCornerImg;
+      if (typeof this.refreshDishesEffectiveStock === 'function') {
+        this.refreshDishesEffectiveStock(prevSettings);
+      }
+      this.notifyChange('settings', { settings: prevSettings, source: 'rollback' });
+      return res;
+    }
+    return res;
+  }
+
+  saveSettings(settings, options = {}) {
+    const cleanPatch = this._normalizePatchFields(settings && typeof settings === 'object' ? settings : {});
+    let prevRaw = null;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        prevRaw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      }
+    } catch {}
+    const prevSettings = this.getSettings();
+    const prevDirectFlag = this._directDispatchOnPrep;
+    const prevMainCornerImg = this.mainCornerImageCache;
+
+    const toSave = this._applyLocalSettingsMerge(cleanPatch);
+    if (typeof window === 'undefined') {
+      return toSave;
+    }
+
+    const patchToSend = Object.keys(cleanPatch).length > 0 ? cleanPatch : { storeOpen: toSave.storeOpen };
+    return (async () => {
+      if (!this._hasSyncedLiveSettings && !options.skipPreSync) {
+        await this.syncSettingsFromSupabase(true).catch(() => null);
+        if (!this._hasSyncedLiveSettings) {
+          try {
+            if (prevRaw === null) {
+              localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+            } else {
+              localStorage.setItem(STORAGE_KEYS.SETTINGS, prevRaw);
+            }
+          } catch {}
+          this._directDispatchOnPrep = prevDirectFlag;
+          this.mainCornerImageCache = prevMainCornerImg;
+          if (typeof this.refreshDishesEffectiveStock === 'function') {
+            this.refreshDishesEffectiveStock(prevSettings);
+          }
+          this.notifyChange('settings', { settings: prevSettings, source: 'pre_sync_abort' });
+          return {
+            ...prevSettings,
+            _syncedToCloud: false,
+            _localOnly: true,
+            _preSyncBlocked: true,
+            _error: 'Loading latest store settings — please try saving again'
+          };
+        }
+      }
+      const res = await this.syncSettingsPatchToSupabase(patchToSend, { ...options, skipPreSync: true });
+      if (!res || res._syncedToCloud === false || res._localOnly) {
+        try {
+          if (prevRaw === null) {
+            localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+          } else {
+            localStorage.setItem(STORAGE_KEYS.SETTINGS, prevRaw);
+          }
+        } catch {}
+        this._directDispatchOnPrep = prevDirectFlag;
+        this.mainCornerImageCache = prevMainCornerImg;
+        if (typeof this.refreshDishesEffectiveStock === 'function') {
+          this.refreshDishesEffectiveStock(prevSettings);
+        }
+        this.notifyChange('settings', { settings: prevSettings, source: 'rollback' });
+      }
+      return res;
+    })();
   }
 
   _wrapWithSettingsPromise(updated, syncPromise) {
     const result = { ...updated };
+    if (syncPromise && typeof syncPromise.catch === 'function') {
+      syncPromise.catch(() => {});
+    }
     result.then = (onF, onR) => Promise.resolve(syncPromise).then(onF, onR);
     result.catch = (onR) => Promise.resolve(syncPromise).catch(onR);
     return result;
@@ -9914,14 +10201,14 @@ class QuickBiteDataService {
   setRushPause(minutes, reason = 'High kitchen rush — orders temporarily paused') {
     const current = this.getSettings();
     const pauseUntil = Date.now() + minutes * 60 * 1000;
-    const updated = {
-      ...current,
+    const patchFields = {
       isRushPaused: true,
       pauseMinutes: minutes,
       pauseUntil: pauseUntil,
       pauseReason: reason
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
@@ -9932,13 +10219,13 @@ class QuickBiteDataService {
       : Date.now();
     const newPauseUntil = baseTime + additionalMinutes * 60 * 1000;
     const remainingMins = Math.max(1, Math.round((newPauseUntil - Date.now()) / 60000));
-    const updated = {
-      ...current,
+    const patchFields = {
       isRushPaused: true,
       pauseMinutes: remainingMins,
       pauseUntil: newPauseUntil
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
@@ -9973,23 +10260,23 @@ class QuickBiteDataService {
 
   setStoreOpen(isOpen, closedReason = null) {
     const current = this.getSettings();
-    const updated = {
-      ...current,
+    const patchFields = {
       storeOpen: Boolean(isOpen),
       ...(closedReason ? { storeClosedReason: String(closedReason).trim() } : {})
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
   resumeOrders() {
     const current = this.getSettings();
-    const updated = {
-      ...current,
+    const patchFields = {
       isRushPaused: false,
       pauseUntil: null
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
@@ -10016,8 +10303,7 @@ class QuickBiteDataService {
       : (current.codMaxDistanceKm ?? 3);
     const codMaxKm = Math.max(1, Math.min(100, Number(rawCodMax) || 3));
 
-    const updated = {
-      ...current,
+    const patchFields = {
       restaurantLat: RESTAURANT_COORDINATES.lat,
       restaurantLng: RESTAURANT_COORDINATES.lng,
       deliveryRadiusKm: maxKm,
@@ -10026,7 +10312,8 @@ class QuickBiteDataService {
       codDistanceLimitEnabled: codLimitEnabled,
       codMaxDistanceKm: codMaxKm
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
@@ -10241,8 +10528,7 @@ class QuickBiteDataService {
     const discountPct = Number.isFinite(rawPct) && rawPct >= 1 ? Math.min(50, Math.round(rawPct)) : 15;
     const title = (dealsData.unlockedDealsTitle || 'Wholesale Club Deals').trim();
     const subtext = (dealsData.unlockedDealsSubtext || `Shop for ₹${minOrder} to unlock special menu prices!`).trim();
-    const updated = {
-      ...current,
+    const patchFields = {
       unlockedDealsEnabled: Boolean(dealsData.unlockedDealsEnabled),
       unlockedDealsMinOrder: minOrder,
       unlockedDealsDiscountPct: discountPct,
@@ -10256,7 +10542,8 @@ class QuickBiteDataService {
         }
       ]
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
@@ -10271,12 +10558,10 @@ class QuickBiteDataService {
   setDirectDispatchOnPrep(enabled) {
     this._directDispatchOnPrep = Boolean(enabled);
     const current = this.getSettings();
-    const updated = {
-      ...current,
-      directDispatchOnPrep: Boolean(enabled)
-    };
+    const patchFields = { directDispatchOnPrep: Boolean(enabled) };
+    const updated = { ...current, ...patchFields };
     try {
-      const syncPromise = this.saveSettings(updated);
+      const syncPromise = this.patchSettings(patchFields);
       return this._wrapWithSettingsPromise ? this._wrapWithSettingsPromise(updated, syncPromise) : updated;
     } catch {
       return updated;
@@ -10290,12 +10575,10 @@ class QuickBiteDataService {
 
   setCodEnabled(enabled) {
     const current = this.getSettings();
-    const updated = {
-      ...current,
-      codEnabled: Boolean(enabled)
-    };
+    const patchFields = { codEnabled: Boolean(enabled) };
+    const updated = { ...current, ...patchFields };
     try {
-      const syncPromise = this.saveSettings(updated);
+      const syncPromise = this.patchSettings(patchFields);
       return this._wrapWithSettingsPromise ? this._wrapWithSettingsPromise(updated, syncPromise) : updated;
     } catch {
       return updated;
@@ -10427,18 +10710,18 @@ class QuickBiteDataService {
     const current = this.getSettings();
     const shouldSettleExpired = !nextEnabled && current?.returnStockEveryDay === true;
 
-    const updated = {
-      ...current,
+    const patchFields = {
       returnStockEveryDay: nextEnabled,
       returnStockEnabledDate: nextEnabled ? todayKey : (current?.returnStockEnabledDate || null)
     };
+    const updated = { ...current, ...patchFields };
     try {
       const isAuthorizedBrowser = typeof window !== 'undefined' && this.isStaffAuthorized();
       if (shouldSettleExpired && !isAuthorizedBrowser) {
         // Offline / unit-test context: settle in-memory immediately before disabling
         this.reconcileDailyStockIfNeeded(refTime, current).catch(() => {});
       }
-      let syncPromise = this.saveSettings(updated);
+      let syncPromise = this.saveSettings(patchFields);
       if (shouldSettleExpired && isAuthorizedBrowser) {
         syncPromise = Promise.resolve(syncPromise).then(async (res) => {
           if (res && res._syncedToCloud !== false) {
@@ -10456,8 +10739,7 @@ class QuickBiteDataService {
   setOffer(offerData) {
     const current = this.getSettings();
     const discountType = offerData.offerDiscountType === 'flat' ? 'flat' : 'percent';
-    const updated = {
-      ...current,
+    const patchFields = {
       offerActive: Boolean(offerData.offerActive !== false),
       offerCode: (offerData.offerCode || 'SAVERA20').trim().toUpperCase(),
       offerDiscountType: discountType,
@@ -10470,14 +10752,14 @@ class QuickBiteDataService {
       ...(offerData.freeDeliveryEnabled !== undefined && { freeDeliveryEnabled: Boolean(offerData.freeDeliveryEnabled) }),
       ...(offerData.freeDeliveryThreshold !== undefined && { freeDeliveryThreshold: Math.max(0, Number(offerData.freeDeliveryThreshold)) })
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
   setDeliverySettings(delivData) {
     const current = this.getSettings();
-    const updated = {
-      ...current,
+    const patchFields = {
       freeDeliveryEnabled: Boolean(delivData.freeDeliveryEnabled !== false),
       freeDeliveryThreshold: Math.max(0, Number(delivData.freeDeliveryThreshold !== undefined ? delivData.freeDeliveryThreshold : (current.freeDeliveryThreshold ?? 250))),
       deliveryFeeStandard: Math.max(0, Number(delivData.deliveryFeeStandard !== undefined ? delivData.deliveryFeeStandard : (current.deliveryFeeStandard ?? 40))),
@@ -10507,7 +10789,8 @@ class QuickBiteDataService {
         maxActiveOrdersPerCustomer: Math.max(1, Math.min(10, Number(delivData.maxActiveOrdersPerCustomer)))
       })
     };
-    const syncPromise = this.saveSettings(updated);
+    const updated = { ...current, ...patchFields };
+    const syncPromise = this.patchSettings(patchFields);
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
@@ -12753,13 +13036,13 @@ class QuickBiteDataService {
       this._cachedLivePayoutConfig = cleanConfig;
       localStorage.setItem('quickbite_payout_config', JSON.stringify(cleanConfig));
       localStorage.setItem('quickbite_owner_km_rate', String(cleanConfig.flatLinear.ratePerKm));
-      const settings = this.getSettings();
-      const updated = {
-        ...settings,
-        payoutConfig: cleanConfig,
-        kmPayoutRate: cleanConfig.flatLinear.ratePerKm
-      };
-      syncPromise = this.saveSettings(updated);
+      syncPromise = this.patchSettings(
+        {
+          payoutConfig: cleanConfig,
+          kmPayoutRate: cleanConfig.flatLinear.ratePerKm
+        },
+        { allowOverwriteDefaults: true }
+      );
     } catch (err) {
       console.warn('[DataService] savePayoutConfig persistence error:', err);
     }
@@ -12782,7 +13065,17 @@ class QuickBiteDataService {
     this.notifyChange('km_rate_updated', { rate: cleanConfig.flatLinear.ratePerKm });
 
     const result = { ...cleanConfig };
-    result.then = (onF, onR) => Promise.resolve(syncPromise).then(() => cleanConfig).then(onF, onR);
+    result.then = (onF, onR) => Promise.resolve(syncPromise).then((syncRes) => ({
+      ...cleanConfig,
+      ...(typeof window !== 'undefined' && syncRes && typeof syncRes === 'object'
+        ? {
+            _syncedToCloud: syncRes._syncedToCloud !== false,
+            _localOnly: Boolean(syncRes._localOnly),
+            ...(syncRes._preSyncBlocked ? { _preSyncBlocked: true } : {}),
+            ...(syncRes._error ? { _error: syncRes._error } : {})
+          }
+        : {})
+    })).then(onF, onR);
     result.catch = (onR) => Promise.resolve(syncPromise).catch(onR);
     return result;
   }
@@ -13139,17 +13432,13 @@ class QuickBiteDataService {
     const cfg = this.getPayoutConfig();
     try {
       localStorage.setItem('quickbite_owner_km_rate', String(num));
+      const patchFields = { kmPayoutRate: num };
       if (cfg.activeMethod === 'flat_linear') {
         cfg.flatLinear.ratePerKm = num;
         localStorage.setItem('quickbite_payout_config', JSON.stringify(cfg));
+        patchFields.payoutConfig = { flatLinear: { ratePerKm: num } };
       }
-      const settings = this.getSettings();
-      const updated = {
-        ...settings,
-        payoutConfig: cfg,
-        kmPayoutRate: num
-      };
-      const p = this.saveSettings(updated);
+      const p = this.patchSettings(patchFields);
       if (p && typeof p.catch === 'function') {
         p.catch(() => {});
       }

@@ -38,6 +38,24 @@ function showToast(message, type = 'info') {
   });
 }
 
+async function ensureLiveSettingsSyncedForSave() {
+  if (dataService._hasSyncedLiveSettings === true) return true;
+  try {
+    await dataService.syncSettingsFromSupabase(true);
+  } catch {}
+  if (dataService._hasSyncedLiveSettings !== true) {
+    showToast('Loading latest store settings — please try saving again', 'warning');
+    return false;
+  }
+  return true;
+}
+
+function assertOwnerCloudSettingsSynced(res) {
+  if (res && (res._localOnly || res._syncedToCloud === false)) {
+    throw new Error(res._preSyncBlocked ? (res._error || 'Loading latest store settings — please try saving again') : (res._error || 'Could not sync settings to cloud. Please check your connection or re-login.'));
+  }
+}
+
 export function parseOrderTimestampMs(val) {
   if (!val && val !== 0) return 0;
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
@@ -775,7 +793,9 @@ async function verifyOwnerPin(pin) {
     if (settings.ownerPin) {
       settings.ownerPinHash = inputHash;
       delete settings.ownerPin;
-      dataService.saveSettings(settings);
+      if (dataService._hasSyncedLiveSettings === true && typeof dataService.patchSettings === 'function') {
+        dataService.patchSettings({ ownerPinHash: inputHash, ownerPin: null });
+      }
     }
 
     setStaffSessionActive('owner');
@@ -818,6 +838,7 @@ function unlockOwnerPortal() {
   Promise.allSettled([
     dataService.syncOrdersFromSupabase(true),
     dataService.syncRidersFromSupabase(true),
+    typeof dataService.syncSettingsFromSupabase === 'function' ? dataService.syncSettingsFromSupabase(true) : Promise.resolve(null),
     typeof dataService.syncCodBlocksFromSupabase === 'function' ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([]),
     typeof dataService.listCorners === 'function' ? dataService.listCorners(true) : Promise.resolve([])
   ]).then(() => {
@@ -3833,17 +3854,29 @@ function initNavigation() {
     card.addEventListener('click', async () => {
       const method = card.getAttribute('data-method');
       if (!method) return;
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       const cfg = dataService.getPayoutConfig();
       const prevMethod = cfg.activeMethod;
-      cfg.activeMethod = method;
-      await dataService.savePayoutConfig(cfg);
-      syncPayoutConfigUI(true);
-      renderDashboard();
       const methodNames = {
         'tiered_standard': 'Tiered Standard Base Pay',
         'tiered_milestone': 'Tiered + Milestone Volume Incentive',
         'flat_linear': 'Flat Linear Rate'
       };
+
+      if (prevMethod !== method) {
+        try {
+          const res = await dataService.patchSettings({ payoutConfig: { activeMethod: method } });
+          assertOwnerCloudSettingsSynced(res);
+          const nextCfg = { ...cfg, activeMethod: method };
+          dataService._cachedLivePayoutConfig = nextCfg;
+          try { localStorage.setItem('quickbite_payout_config', JSON.stringify(nextCfg)); } catch {}
+        } catch (err) {
+          showToast(`⚠️ Could not update payout model: ${err?.message || 'Check connection'}`, 'error');
+          return;
+        }
+      }
+      syncPayoutConfigUI(true);
+      renderDashboard();
 
       if (prevMethod === method && isPayoutSettingsOpen) {
         closePayoutSettingsPanel();
@@ -3969,12 +4002,25 @@ function initNavigation() {
   if (btnSavePayout) {
     btnSavePayout.addEventListener('click', async () => {
       const newCfg = readCurrentPayoutConfigFromUI();
-      const saved = await dataService.savePayoutConfig(newCfg);
-      closePayoutSettingsPanel();
-      syncPayoutConfigUI(true);
-      renderDashboard();
-
-      showToast('✓ Payout settings saved & closed!', 'success');
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
+      const prevCfg = dataService.getPayoutConfig();
+      try {
+        const saved = await dataService.savePayoutConfig(newCfg);
+        assertOwnerCloudSettingsSynced(saved);
+        closePayoutSettingsPanel();
+        syncPayoutConfigUI(true);
+        renderDashboard();
+        showToast('✓ Payout settings saved & closed!', 'success');
+      } catch (err) {
+        dataService._cachedLivePayoutConfig = prevCfg;
+        try {
+          localStorage.setItem('quickbite_payout_config', JSON.stringify(prevCfg));
+          localStorage.setItem('quickbite_owner_km_rate', String(prevCfg?.flatLinear?.ratePerKm || 30));
+        } catch {}
+        syncPayoutConfigUI(true);
+        renderDashboard();
+        showToast(`⚠️ Failed to save payout settings: ${err?.message || 'Check connection'}`, 'error');
+      }
     });
   }
 
@@ -3996,10 +4042,11 @@ function initNavigation() {
     inputKmRate.value = dataService.getKmPayoutRate();
   }
   if (btnSaveKmRate) {
-    btnSaveKmRate.addEventListener('click', () => {
+    btnSaveKmRate.addEventListener('click', async () => {
       if (!inputKmRate) return;
       const val = parseFloat(inputKmRate.value);
       if (isNaN(val) || val <= 0) return;
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       dataService.setKmPayoutRate(val);
       syncPayoutConfigUI();
       renderDashboard();
@@ -7073,22 +7120,32 @@ if (typeof document !== 'undefined') {
 
     document.getElementById('owner-toggle-corners-coupons')?.addEventListener('change', async (e) => {
       const enabled = Boolean(e.target.checked);
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        e.target.checked = !enabled;
+        return;
+      }
       try {
-        const cur = typeof dataService.getSettings === 'function' ? (dataService.getSettings() || {}) : {};
-        await dataService.saveSettings({ ...cur, cornersCouponsMasterEnabled: enabled });
+        const res = await dataService.patchSettings({ cornersCouponsMasterEnabled: enabled });
+        assertOwnerCloudSettingsSynced(res);
         showToast(enabled ? 'Coupons enabled for Outside Corners' : 'Coupons disabled for Outside Corners (Main only)', 'success');
       } catch (err) {
+        e.target.checked = !enabled;
         showToast(err?.message || 'Failed to update coupon master setting', 'error');
       }
     });
 
     document.getElementById('owner-toggle-corners-dynamic')?.addEventListener('change', async (e) => {
       const enabled = Boolean(e.target.checked);
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        e.target.checked = !enabled;
+        return;
+      }
       try {
-        const cur = typeof dataService.getSettings === 'function' ? (dataService.getSettings() || {}) : {};
-        await dataService.saveSettings({ ...cur, cornersDynamicPricingMasterEnabled: enabled });
+        const res = await dataService.patchSettings({ cornersDynamicPricingMasterEnabled: enabled });
+        assertOwnerCloudSettingsSynced(res);
         showToast(enabled ? 'Dynamic pricing enabled for Outside Corners' : 'Dynamic pricing turned OFF for Outside Corners', 'success');
       } catch (err) {
+        e.target.checked = !enabled;
         showToast(err?.message || 'Failed to update dynamic pricing setting', 'error');
       }
     });

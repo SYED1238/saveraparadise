@@ -252,10 +252,12 @@ async function syncCornerPrepTimeInSettings(sb, cornerId, prepMinMins, prepMaxMi
   const cleanCid = String(cornerId || '').trim().toLowerCase();
   if (!sb || !cleanCid) return {};
   try {
-    const { data: cfgRow } = await sb.from('store_settings').select('settings').eq('id', 'restaurant_config').maybeSingle();
+    const { data: cfgRow, error: cfgErr } = await sb.from('store_settings').select('settings').eq('id', 'restaurant_config').maybeSingle();
+    if (cfgErr) return {};
     let baseSettings = cfgRow?.settings && typeof cfgRow.settings === 'object' ? { ...cfgRow.settings } : null;
     if (!baseSettings) {
-      const { data: mainRow } = await sb.from('store_settings').select('settings').eq('id', 'main_settings').maybeSingle();
+      const { data: mainRow, error: mainErr } = await sb.from('store_settings').select('settings').eq('id', 'main_settings').maybeSingle();
+      if (mainErr) return {};
       baseSettings = mainRow?.settings && typeof mainRow.settings === 'object' ? { ...mainRow.settings } : {};
     }
     const prevMap = (baseSettings.cornerPrepTimes && typeof baseSettings.cornerPrepTimes === 'object')
@@ -290,10 +292,12 @@ async function syncCornerDistanceConfigInSettings(sb, cornerId, cleanCorner = nu
   const cleanCid = String(cornerId || '').trim().toLowerCase();
   if (!sb || !cleanCid) return {};
   try {
-    const { data: cfgRow } = await sb.from('store_settings').select('settings').eq('id', 'restaurant_config').maybeSingle();
+    const { data: cfgRow, error: cfgErr } = await sb.from('store_settings').select('settings').eq('id', 'restaurant_config').maybeSingle();
+    if (cfgErr) return {};
     let baseSettings = cfgRow?.settings && typeof cfgRow.settings === 'object' ? { ...cfgRow.settings } : null;
     if (!baseSettings) {
-      const { data: mainRow } = await sb.from('store_settings').select('settings').eq('id', 'main_settings').maybeSingle();
+      const { data: mainRow, error: mainErr } = await sb.from('store_settings').select('settings').eq('id', 'main_settings').maybeSingle();
+      if (mainErr) return {};
       baseSettings = mainRow?.settings && typeof mainRow.settings === 'object' ? { ...mainRow.settings } : {};
     }
     const prevMap = (baseSettings.cornerDistanceConfigs && typeof baseSettings.cornerDistanceConfigs === 'object')
@@ -322,6 +326,195 @@ async function syncCornerDistanceConfigInSettings(sb, cornerId, cleanCorner = nu
   } catch {
     return {};
   }
+}
+
+const DEFAULT_PAYOUT_CONFIG_GUARD = {
+  activeMethod: 'tiered_standard',
+  tieredStandard: { basePay: 25, baseKm: 1.0, extraKmRate: 10 },
+  tieredMilestone: { basePay: 25, baseKm: 1.0, extraKmRate: 10, milestoneOrders: 10, surgeExtraKmRate: 15 },
+  flatLinear: { ratePerKm: 30 },
+  undeliveredCompensation: { mode: 'zero', customAmount: 20 },
+  minCashfreeUpiPayout: 500,
+  upiPayoutMode: 'direct_upi'
+};
+
+const DELIVERY_RULE_DEFAULTS_GUARD = {
+  deliveryRadiusKm: 7,
+  deliveryBaseRadiusKm: 3,
+  deliveryExtraPerKmFee: 0,
+  codDistanceLimitEnabled: false,
+  codMaxDistanceKm: 3,
+  deliveryFeeStandard: 40,
+  minOrderValue: 0,
+  minOrder: 0,
+  freeDeliveryEnabled: true,
+  freeDeliveryThreshold: 250,
+  maxActiveOrdersPerCustomer: 2,
+  codEnabled: true
+};
+
+const EXTRA_DEFAULT_SETTINGS_GUARD = {
+  storeOpen: true,
+  openTime: '11:00 AM',
+  closeTime: '11:00 PM',
+  statusNotice: 'Open Now: 11:00 AM – 11:00 PM • Delivery & Pickup',
+  kitchenPrepMinMins: 15,
+  kitchenPrepMaxMins: 20,
+  offerActive: true,
+  offerCode: 'SAVERA20',
+  offerDiscountType: 'percent',
+  offerDiscountPercent: 20,
+  offerDiscountAmount: 50,
+  offerMinOrder: 199,
+  offerFreeDelivery: true,
+  unlockedDealsEnabled: false,
+  unlockedDealsMinOrder: 299,
+  unlockedDealsDiscountPct: 15
+};
+
+function isPlainSettingsObject(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function stripUndefinedSettingsDeep(val) {
+  if (val === undefined) return undefined;
+  if (Array.isArray(val)) {
+    return val.filter(item => item !== undefined).map(item => stripUndefinedSettingsDeep(item));
+  }
+  if (isPlainSettingsObject(val)) {
+    const out = {};
+    for (const key of Object.keys(val)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      if (val[key] === undefined) continue;
+      out[key] = stripUndefinedSettingsDeep(val[key]);
+    }
+    return out;
+  }
+  return val;
+}
+
+function deepMergeSettingsObjects(base, patch) {
+  const out = isPlainSettingsObject(base) ? { ...base } : {};
+  if (!isPlainSettingsObject(patch)) return out;
+  for (const key of Object.keys(patch)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const nextVal = patch[key];
+    if (nextVal === undefined) continue;
+    if (isPlainSettingsObject(nextVal) && isPlainSettingsObject(out[key])) {
+      out[key] = deepMergeSettingsObjects(out[key], nextVal);
+    } else {
+      out[key] = nextVal;
+    }
+  }
+  return out;
+}
+
+function isCustomizedPayoutConfig(cfg) {
+  if (!isPlainSettingsObject(cfg) || Object.keys(cfg).length === 0) return false;
+  if (cfg.method && cfg.method !== DEFAULT_PAYOUT_CONFIG_GUARD.activeMethod) return true;
+  if (cfg.activeMethod && cfg.activeMethod !== DEFAULT_PAYOUT_CONFIG_GUARD.activeMethod) return true;
+  if (cfg.minCashfreeUpiPayout !== undefined && Number(cfg.minCashfreeUpiPayout) !== DEFAULT_PAYOUT_CONFIG_GUARD.minCashfreeUpiPayout) return true;
+  if (cfg.upiPayoutMode && cfg.upiPayoutMode !== DEFAULT_PAYOUT_CONFIG_GUARD.upiPayoutMode) return true;
+  if (isPlainSettingsObject(cfg.tieredStandard)) {
+    const ts = cfg.tieredStandard;
+    const def = DEFAULT_PAYOUT_CONFIG_GUARD.tieredStandard;
+    if ((ts.basePay !== undefined && Number(ts.basePay) !== def.basePay) ||
+        (ts.baseKm !== undefined && Number(ts.baseKm) !== def.baseKm) ||
+        (ts.extraKmRate !== undefined && Number(ts.extraKmRate) !== def.extraKmRate)) return true;
+  }
+  if (isPlainSettingsObject(cfg.tieredMilestone)) {
+    const tm = cfg.tieredMilestone;
+    const def = DEFAULT_PAYOUT_CONFIG_GUARD.tieredMilestone;
+    if ((tm.basePay !== undefined && Number(tm.basePay) !== def.basePay) ||
+        (tm.baseKm !== undefined && Number(tm.baseKm) !== def.baseKm) ||
+        (tm.extraKmRate !== undefined && Number(tm.extraKmRate) !== def.extraKmRate) ||
+        (tm.milestoneOrders !== undefined && Number(tm.milestoneOrders) !== def.milestoneOrders) ||
+        (tm.surgeExtraKmRate !== undefined && Number(tm.surgeExtraKmRate) !== def.surgeExtraKmRate)) return true;
+  }
+  if (isPlainSettingsObject(cfg.flatLinear)) {
+    if (cfg.flatLinear.ratePerKm !== undefined && Number(cfg.flatLinear.ratePerKm) !== DEFAULT_PAYOUT_CONFIG_GUARD.flatLinear.ratePerKm) return true;
+  }
+  if (isPlainSettingsObject(cfg.undeliveredCompensation)) {
+    const uc = cfg.undeliveredCompensation;
+    const def = DEFAULT_PAYOUT_CONFIG_GUARD.undeliveredCompensation;
+    if ((uc.mode !== undefined && uc.mode !== def.mode) ||
+        (uc.customAmount !== undefined && Number(uc.customAmount) !== def.customAmount)) return true;
+  }
+  return false;
+}
+
+function looksLikeDefaultPayoutConfig(cfg) {
+  if (!isPlainSettingsObject(cfg)) return false;
+  if (Object.keys(cfg).length === 0) return true;
+  return !isCustomizedPayoutConfig(cfg);
+}
+
+function looksLikeUninitializedDefaultDeliveryRules(incoming) {
+  if (!isPlainSettingsObject(incoming)) return false;
+  const keys = Object.keys(DELIVERY_RULE_DEFAULTS_GUARD);
+  let matched = 0;
+  for (const key of keys) {
+    if (incoming[key] === undefined) continue;
+    const defVal = DELIVERY_RULE_DEFAULTS_GUARD[key];
+    const inVal = typeof defVal === 'number'
+      ? Number(incoming[key])
+      : (typeof defVal === 'boolean' ? Boolean(incoming[key]) : incoming[key]);
+    if (inVal !== defVal) return false;
+    matched += 1;
+  }
+  return matched >= 4;
+}
+
+function hasCustomizedDeliveryRules(existing) {
+  if (!isPlainSettingsObject(existing)) return false;
+  for (const [key, defVal] of Object.entries(DELIVERY_RULE_DEFAULTS_GUARD)) {
+    if (existing[key] === undefined) continue;
+    const curVal = typeof defVal === 'number'
+      ? Number(existing[key])
+      : (typeof defVal === 'boolean' ? Boolean(existing[key]) : existing[key]);
+    if (curVal !== defVal) return true;
+  }
+  return false;
+}
+
+function looksLikeFullDefaultSettingsBlob(incoming) {
+  if (!isPlainSettingsObject(incoming)) return false;
+  const allGuards = { ...DELIVERY_RULE_DEFAULTS_GUARD, ...EXTRA_DEFAULT_SETTINGS_GUARD };
+  let totalMatches = 0;
+  for (const [key, defVal] of Object.entries(allGuards)) {
+    if (incoming[key] === undefined) continue;
+    const inVal = typeof defVal === 'number'
+      ? Number(incoming[key])
+      : (typeof defVal === 'boolean' ? Boolean(incoming[key]) : incoming[key]);
+    if (inVal === defVal) totalMatches += 1;
+  }
+  return totalMatches >= 10;
+}
+
+async function fetchLiveStoreSettingsForSave(sb) {
+  const { data: existingRow, error: existingErr } = await sb
+    .from('store_settings')
+    .select('settings')
+    .eq('id', 'restaurant_config')
+    .maybeSingle();
+  if (existingErr) {
+    return { error: existingErr, settings: null };
+  }
+  if (isPlainSettingsObject(existingRow?.settings)) {
+    return { error: null, settings: existingRow.settings };
+  }
+  const { data: mainRow, error: mainErr } = await sb
+    .from('store_settings')
+    .select('settings')
+    .eq('id', 'main_settings')
+    .maybeSingle();
+  if (mainErr) {
+    return { error: mainErr, settings: null };
+  }
+  return {
+    error: null,
+    settings: isPlainSettingsObject(mainRow?.settings) ? mainRow.settings : {}
+  };
 }
 
 const CORNER_ALLOWED_ACTIONS = [
@@ -616,22 +809,27 @@ export default async function handler(req, res) {
           .maybeSingle();
 
         let settings = {};
-        if (!error && data?.settings && typeof data.settings === 'object') {
+        let hadDbError = Boolean(error);
+        if (!error && isPlainSettingsObject(data?.settings)) {
           settings = data.settings;
         } else {
-          const { data: mainData } = await sb
+          const { data: mainData, error: mainErr } = await sb
             .from('store_settings')
             .select('settings')
             .eq('id', 'main_settings')
             .maybeSingle();
-          if (mainData?.settings && typeof mainData.settings === 'object') {
+          if (mainErr) hadDbError = true;
+          if (!mainErr && isPlainSettingsObject(mainData?.settings)) {
             settings = mainData.settings;
+            hadDbError = false;
           }
         }
 
-        storeSettingsCache = settings;
-        storeSettingsCachedAt = Date.now();
-        return res.status(200).json({ success: true, settings });
+        if (!hadDbError && Object.keys(settings).length > 0) {
+          storeSettingsCache = settings;
+          storeSettingsCachedAt = Date.now();
+        }
+        return res.status(200).json({ success: !hadDbError || Object.keys(settings).length > 0, settings });
       } catch (err) {
         return res.status(200).json({ success: true, settings: {} });
       }
@@ -1716,12 +1914,50 @@ export default async function handler(req, res) {
       }
 
       case 'save_settings': {
-        const incoming = body.settings;
-        if (!incoming || typeof incoming !== 'object') {
+        const hasPatchField = body.patch !== undefined;
+        const isPatchMode = Boolean(hasPatchField && isPlainSettingsObject(body.patch));
+        if (hasPatchField && !isPatchMode) {
+          return res.status(400).json({ error: 'Settings patch must be a plain object' });
+        }
+        const rawIncoming = isPatchMode ? body.patch : body.settings;
+        if (!isPlainSettingsObject(rawIncoming)) {
           return res.status(400).json({ error: 'Settings object is required' });
         }
-        const settings = { ...incoming };
-        if (settings.kitchenPrepMinMins !== undefined || settings.kitchenPrepMaxMins !== undefined) {
+        const cleanIncoming = stripUndefinedSettingsDeep(rawIncoming);
+        if (!isPlainSettingsObject(cleanIncoming) || (isPatchMode && Object.keys(cleanIncoming).length === 0)) {
+          return res.status(400).json({
+            error: isPatchMode ? 'Settings patch must contain at least one field' : 'Settings object is required'
+          });
+        }
+
+        // Always fetch existing live settings before writing; abort with 503 on transient DB failure.
+        let existingSettings = null;
+        try {
+          const liveRead = await fetchLiveStoreSettingsForSave(sb);
+          if (liveRead.error) {
+            console.error('[AdminStore] Transient DB error reading existing settings before save_settings:', liveRead.error?.message || liveRead.error);
+            return res.status(503).json({
+              error: 'Service Unavailable: Could not load existing store settings before saving. Please retry.'
+            });
+          }
+          existingSettings = isPlainSettingsObject(liveRead.settings) ? liveRead.settings : {};
+        } catch (readErr) {
+          console.error('[AdminStore] Exception reading existing settings before save_settings:', readErr?.message || readErr);
+          return res.status(503).json({
+            error: 'Service Unavailable: Could not load existing store settings before saving. Please retry.'
+          });
+        }
+
+        let settings = isPatchMode
+          ? deepMergeSettingsObjects(existingSettings, cleanIncoming)
+          : { ...existingSettings, ...cleanIncoming };
+
+        // Even in legacy body.settings mode, deep-merge partial payoutConfig sub-objects when activeMethod/method is absent.
+        if (!isPatchMode && isPlainSettingsObject(cleanIncoming.payoutConfig) && isPlainSettingsObject(existingSettings.payoutConfig) && !cleanIncoming.payoutConfig.activeMethod && !cleanIncoming.payoutConfig.method) {
+          settings.payoutConfig = deepMergeSettingsObjects(existingSettings.payoutConfig, cleanIncoming.payoutConfig);
+        }
+
+        if ((cleanIncoming.kitchenPrepMinMins !== undefined || cleanIncoming.kitchenPrepMaxMins !== undefined) && (settings.kitchenPrepMinMins !== undefined || settings.kitchenPrepMaxMins !== undefined)) {
           const parsedMin = parseOptionalPrepMins(settings.kitchenPrepMinMins, 0, 180);
           const minMins = parsedMin !== null ? parsedMin : 15;
           const parsedMax = parseOptionalPrepMins(settings.kitchenPrepMaxMins, 0, 240);
@@ -1731,53 +1967,73 @@ export default async function handler(req, res) {
           settings.kitchenPrepMinMins = minMins;
           settings.kitchenPrepMaxMins = maxMins;
         }
+
         const isNonOwnerCaller = userRole !== 'owner';
-        // Always preserve cornerPrepTimes (owned by save_corner/delete_corner) and protect owner-managed payout config & mainCornerImage
-        try {
-          const { data: existingRow } = await sb
-            .from('store_settings')
-            .select('settings')
-            .eq('id', 'restaurant_config')
-            .maybeSingle();
-          const existingSettings = existingRow?.settings;
-          if (existingSettings && typeof existingSettings === 'object') {
-            if (existingSettings.payoutConfig && (isNonOwnerCaller || !settings.payoutConfig)) {
-              settings.payoutConfig = existingSettings.payoutConfig;
-            }
-            if (existingSettings.kmPayoutRate !== undefined && (isNonOwnerCaller || settings.kmPayoutRate === undefined)) {
+        // Protect owner-managed payoutConfig & kmPayoutRate from non-owner callers
+        if (isNonOwnerCaller) {
+          if (existingSettings.payoutConfig !== undefined) {
+            settings.payoutConfig = existingSettings.payoutConfig;
+          } else {
+            delete settings.payoutConfig;
+          }
+          if (existingSettings.kmPayoutRate !== undefined) {
+            settings.kmPayoutRate = existingSettings.kmPayoutRate;
+          } else {
+            delete settings.kmPayoutRate;
+          }
+        }
+
+        // Always preserve server-owned corner maps and existing mainCornerImage unless explicitly updated
+        if (isPlainSettingsObject(existingSettings.cornerPrepTimes)) {
+          settings.cornerPrepTimes = existingSettings.cornerPrepTimes;
+        }
+        if (isPlainSettingsObject(existingSettings.cornerDistanceConfigs)) {
+          settings.cornerDistanceConfigs = existingSettings.cornerDistanceConfigs;
+        }
+        if (existingSettings.mainCornerImage && !cleanIncoming.mainCornerImage) {
+          settings.mainCornerImage = existingSettings.mainCornerImage;
+        }
+
+        // Optimistic concurrency / freshness guard: prevent uninitialized DEFAULT_SETTINGS blobs
+        // from reverting customized live payoutConfig or delivery rules when allowOverwriteDefaults !== true.
+        const allowOverwriteDefaults = body.allowOverwriteDefaults === true;
+        const hasExplicitPayoutPatch = isPatchMode && Object.prototype.hasOwnProperty.call(cleanIncoming, 'payoutConfig');
+        if (!allowOverwriteDefaults) {
+          if (!hasExplicitPayoutPatch &&
+              cleanIncoming.payoutConfig !== undefined &&
+              isCustomizedPayoutConfig(existingSettings.payoutConfig) &&
+              looksLikeDefaultPayoutConfig(cleanIncoming.payoutConfig)) {
+            settings.payoutConfig = existingSettings.payoutConfig;
+            if (existingSettings.kmPayoutRate !== undefined &&
+                (cleanIncoming.kmPayoutRate === undefined || Number(cleanIncoming.kmPayoutRate) === 30 || Number(cleanIncoming.kmPayoutRate) === 15)) {
               settings.kmPayoutRate = existingSettings.kmPayoutRate;
             }
-            if (existingSettings.cornerPrepTimes && typeof existingSettings.cornerPrepTimes === 'object') {
-              settings.cornerPrepTimes = existingSettings.cornerPrepTimes;
-            }
-            if (existingSettings.cornerDistanceConfigs && typeof existingSettings.cornerDistanceConfigs === 'object') {
-              settings.cornerDistanceConfigs = existingSettings.cornerDistanceConfigs;
-            }
-            if (existingSettings.mainCornerImage && !settings.mainCornerImage) {
-              settings.mainCornerImage = existingSettings.mainCornerImage;
-            }
-            if (settings.codEnabled === undefined && existingSettings.codEnabled !== undefined) {
-              settings.codEnabled = existingSettings.codEnabled !== false;
-            }
-            if (settings.deliveryBaseRadiusKm === undefined && existingSettings.deliveryBaseRadiusKm !== undefined) {
-              settings.deliveryBaseRadiusKm = existingSettings.deliveryBaseRadiusKm;
-            }
-            if (settings.deliveryExtraPerKmFee === undefined && existingSettings.deliveryExtraPerKmFee !== undefined) {
-              settings.deliveryExtraPerKmFee = existingSettings.deliveryExtraPerKmFee;
-            }
-            if (settings.codDistanceLimitEnabled === undefined && existingSettings.codDistanceLimitEnabled !== undefined) {
-              settings.codDistanceLimitEnabled = Boolean(existingSettings.codDistanceLimitEnabled);
-            }
-            if (settings.codMaxDistanceKm === undefined && existingSettings.codMaxDistanceKm !== undefined) {
-              settings.codMaxDistanceKm = existingSettings.codMaxDistanceKm;
+          }
+          if (!isPatchMode && looksLikeUninitializedDefaultDeliveryRules(cleanIncoming) && hasCustomizedDeliveryRules(existingSettings)) {
+            for (const key of Object.keys(DELIVERY_RULE_DEFAULTS_GUARD)) {
+              if (existingSettings[key] !== undefined) {
+                settings[key] = existingSettings[key];
+              }
             }
           }
-          if (settings.codEnabled !== undefined) {
-            settings.codEnabled = settings.codEnabled !== false;
+          if (!isPatchMode && looksLikeFullDefaultSettingsBlob(cleanIncoming)) {
+            for (const [key, defVal] of Object.entries(EXTRA_DEFAULT_SETTINGS_GUARD)) {
+              if (existingSettings[key] !== undefined && cleanIncoming[key] !== undefined) {
+                const inVal = typeof defVal === 'number'
+                  ? Number(cleanIncoming[key])
+                  : (typeof defVal === 'boolean' ? Boolean(cleanIncoming[key]) : cleanIncoming[key]);
+                if (inVal === defVal) {
+                  settings[key] = existingSettings[key];
+                }
+              }
+            }
           }
-        } catch (preserveErr) {
-          console.warn('[AdminStore] Could not inspect existing payoutConfig before save_settings:', preserveErr?.message || preserveErr);
         }
+
+        if (settings.codEnabled !== undefined) {
+          settings.codEnabled = settings.codEnabled !== false;
+        }
+
         const now = new Date().toISOString();
         const { data, error } = await sb.from('store_settings').upsert([
           { id: 'restaurant_config', settings, updated_at: now },
@@ -1789,7 +2045,7 @@ export default async function handler(req, res) {
         invalidateKitchenStoreSettingsCache();
         invalidateAdminStoreSettingsCache();
         invalidateCheckoutSettingsCache();
-        return res.status(200).json({ success: true, data });
+        return res.status(200).json({ success: true, settings, data });
       }
 
       case 'save_category_images': {

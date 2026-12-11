@@ -247,6 +247,7 @@ const initAdminApp = () => {
         renderOrders();
         updateOrderBadges();
       }).catch(() => {});
+      dataService.syncSettingsFromSupabase(true).catch(() => {});
       dataService.syncRidersFromSupabase().catch(() => {});
       if (dataService.syncCodBlocksFromSupabase) {
         dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
@@ -314,6 +315,7 @@ const initAdminApp = () => {
         renderOrders();
         updateOrderBadges();
       }).catch(() => {});
+      dataService.syncSettingsFromSupabase(true).catch(() => {});
       dataService.syncRidersFromSupabase().catch(() => {});
       if (dataService.syncCodBlocksFromSupabase) {
         dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
@@ -8491,6 +8493,7 @@ const initAdminApp = () => {
   // Header alarm sound mode toggle (Custom R2 vs Classic Chime)
   if (btnAdminAlarmToggle) {
     btnAdminAlarmToggle.addEventListener('click', async () => {
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       if (soundTestTimeout) {
         clearTimeout(soundTestTimeout);
         soundTestTimeout = null;
@@ -8512,10 +8515,7 @@ const initAdminApp = () => {
       const prevMode = (newMode === KITCHEN_ALARM_MODES.R2_CUSTOM) ? KITCHEN_ALARM_MODES.CLASSIC_CHIME : KITCHEN_ALARM_MODES.R2_CUSTOM;
       const curSettings = { ...(dataService.getSettings() || {}) };
       try {
-        const res = await dataService.saveSettings({
-          ...curSettings,
-          kitchenAlarmMode: newMode
-        });
+        const res = await dataService.patchSettings({ kitchenAlarmMode: newMode });
         assertCloudSettingsSynced(res);
       } catch (err) {
         console.warn('[Admin] Failed to persist kitchenAlarmMode to cloud settings:', err);
@@ -8542,36 +8542,44 @@ const initAdminApp = () => {
     }
 
     isSavingDirectDispatch = true;
-    const prevSettings = { ...(dataService.getSettings() || {}) };
-    const prevDirectFlag = dataService._directDispatchOnPrep;
-    const curSettings = { ...prevSettings, directDispatchOnPrep: newVal };
-    dataService.settingsCache = curSettings;
-    if (typeof dataService.setDirectDispatchOnPrep === 'function') {
-      dataService._directDispatchOnPrep = newVal;
-    }
-    localStorage.setItem('quickbite_settings', JSON.stringify(curSettings));
-
-    updateDirectDispatchUI();
-    renderOrders(); // Re-render order cards so button actions (Start Preparing vs Ready to Dispatch) update immediately
-
     try {
-      const res = await dataService.saveSettings(curSettings);
-      assertCloudSettingsSynced(res);
-      if (newVal) {
-        showToast('⚡ Direct Dispatch Enabled: Prep click marks orders Ready & alarms riders immediately!', 'success');
-      } else {
-        showToast('⏳ Two-Step Mode Enabled: Orders will move to Preparing first before Ready.', 'info');
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        if (toggleDirectDispatch) toggleDirectDispatch.checked = current;
+        updateDirectDispatchUI();
+        return;
       }
-    } catch (err) {
-      console.warn('[Admin] Failed to persist directDispatchOnPrep to cloud settings:', err);
-      dataService.settingsCache = prevSettings;
-      dataService._directDispatchOnPrep = prevDirectFlag !== undefined ? prevDirectFlag : Boolean(prevSettings.directDispatchOnPrep === true);
-      try {
-        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
-      } catch (_) {}
+
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      const prevDirectFlag = dataService._directDispatchOnPrep;
+      const curSettings = { ...prevSettings, directDispatchOnPrep: newVal };
+      dataService.settingsCache = curSettings;
+      if (typeof dataService.setDirectDispatchOnPrep === 'function') {
+        dataService._directDispatchOnPrep = newVal;
+      }
+      localStorage.setItem('quickbite_settings', JSON.stringify(curSettings));
+
       updateDirectDispatchUI();
-      renderOrders();
-      showToast(`⚠️ Could not sync Direct Dispatch Mode to cloud: ${err?.message || 'Check connection'}`, 'error');
+      renderOrders(); // Re-render order cards so button actions (Start Preparing vs Ready to Dispatch) update immediately
+
+      try {
+        const res = await dataService.patchSettings({ directDispatchOnPrep: newVal });
+        assertCloudSettingsSynced(res);
+        if (newVal) {
+          showToast('⚡ Direct Dispatch Enabled: Prep click marks orders Ready & alarms riders immediately!', 'success');
+        } else {
+          showToast('⏳ Two-Step Mode Enabled: Orders will move to Preparing first before Ready.', 'info');
+        }
+      } catch (err) {
+        console.warn('[Admin] Failed to persist directDispatchOnPrep to cloud settings:', err);
+        dataService.settingsCache = prevSettings;
+        dataService._directDispatchOnPrep = prevDirectFlag !== undefined ? prevDirectFlag : Boolean(prevSettings.directDispatchOnPrep === true);
+        try {
+          localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        } catch (_) {}
+        updateDirectDispatchUI();
+        renderOrders();
+        showToast(`⚠️ Could not sync Direct Dispatch Mode to cloud: ${err?.message || 'Check connection'}`, 'error');
+      }
     } finally {
       isSavingDirectDispatch = false;
     }
@@ -8599,40 +8607,46 @@ const initAdminApp = () => {
 
     isSavingReturnStockDaily = true;
     if (btnAdminReturnStockDaily) btnAdminReturnStockDaily.disabled = true;
-    const prevSettings = { ...(dataService.getSettings() || {}) };
 
     try {
-      const savePromise = typeof dataService.setReturnStockEveryDay === 'function'
-        ? dataService.setReturnStockEveryDay(newVal)
-        : dataService.saveSettings({ ...prevSettings, returnStockEveryDay: newVal });
-
-      updateReturnStockDailyUI();
-      renderCategories();
-      if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
-      if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
-
-      const res = await savePromise;
-      assertCloudSettingsSynced(res);
-      showToast(
-        newVal
-          ? '🔄 Return Stock Every Day ON: Out-of-stock items will automatically return In Stock tomorrow (1:00 AM IST).'
-          : '⏸️ Return Stock Every Day OFF: Out-of-stock items will stay off until turned back In Stock.',
-        newVal ? 'success' : 'info'
-      );
-    } catch (err) {
-      console.warn('[Admin] Failed to persist returnStockEveryDay to cloud settings:', err);
-      dataService.settingsCache = prevSettings;
-      try {
-        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
-      } catch (_) {}
-      if (typeof dataService.refreshDishesEffectiveStock === 'function') {
-        dataService.refreshDishesEffectiveStock(prevSettings);
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        updateReturnStockDailyUI();
+        return;
       }
-      updateReturnStockDailyUI();
-      renderCategories();
-      if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
-      if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
-      showToast(`⚠️ Could not save Return Stock Every Day setting: ${err?.message || 'Check connection'}`, 'error');
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const savePromise = typeof dataService.setReturnStockEveryDay === 'function'
+          ? dataService.setReturnStockEveryDay(newVal)
+          : dataService.patchSettings({ returnStockEveryDay: newVal });
+
+        updateReturnStockDailyUI();
+        renderCategories();
+        if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
+        if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
+
+        const res = await savePromise;
+        assertCloudSettingsSynced(res);
+        showToast(
+          newVal
+            ? '🔄 Return Stock Every Day ON: Out-of-stock items will automatically return In Stock tomorrow (1:00 AM IST).'
+            : '⏸️ Return Stock Every Day OFF: Out-of-stock items will stay off until turned back In Stock.',
+          newVal ? 'success' : 'info'
+        );
+      } catch (err) {
+        console.warn('[Admin] Failed to persist returnStockEveryDay to cloud settings:', err);
+        dataService.settingsCache = prevSettings;
+        try {
+          localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        } catch (_) {}
+        if (typeof dataService.refreshDishesEffectiveStock === 'function') {
+          dataService.refreshDishesEffectiveStock(prevSettings);
+        }
+        updateReturnStockDailyUI();
+        renderCategories();
+        if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
+        if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
+        showToast(`⚠️ Could not save Return Stock Every Day setting: ${err?.message || 'Check connection'}`, 'error');
+      }
     } finally {
       isSavingReturnStockDaily = false;
       if (btnAdminReturnStockDaily) btnAdminReturnStockDaily.disabled = false;
@@ -8691,33 +8705,41 @@ const initAdminApp = () => {
     if (btnBannerEnableCod) btnBannerEnableCod.disabled = true;
     if (toggleCodEnabled) toggleCodEnabled.disabled = true;
     if (btnSaveCodMode) btnSaveCodMode.disabled = true;
-    const prevSettings = { ...(dataService.getSettings() || {}) };
-    const curSettings = { ...prevSettings, codEnabled: newVal };
-    dataService.settingsCache = curSettings;
-    try {
-      localStorage.setItem('quickbite_settings', JSON.stringify(curSettings));
-    } catch (_) {}
-
-    updateCodControlUI();
 
     try {
-      const res = typeof dataService.setCodEnabled === 'function'
-        ? await dataService.setCodEnabled(newVal)
-        : await dataService.saveSettings(curSettings);
-      assertCloudSettingsSynced(res);
-      if (newVal) {
-        showToast('💵 Cash on Delivery (COD) turned ON: Customers can now pay via COD or Online.', 'success');
-      } else {
-        showToast('🚫 Cash on Delivery (COD) turned OFF: Customers can only pay Online (UPI/Cards).', 'warning');
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        if (toggleCodEnabled) toggleCodEnabled.checked = current;
+        updateCodControlUI();
+        return;
       }
-    } catch (err) {
-      console.warn('[Admin] Failed to persist codEnabled to cloud settings:', err);
-      dataService.settingsCache = prevSettings;
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      const curSettings = { ...prevSettings, codEnabled: newVal };
+      dataService.settingsCache = curSettings;
       try {
-        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        localStorage.setItem('quickbite_settings', JSON.stringify(curSettings));
       } catch (_) {}
+
       updateCodControlUI();
-      showToast(`⚠️ Could not sync COD setting to cloud: ${err?.message || 'Check connection'}`, 'error');
+
+      try {
+        const res = typeof dataService.setCodEnabled === 'function'
+          ? await dataService.setCodEnabled(newVal)
+          : await dataService.patchSettings({ codEnabled: newVal });
+        assertCloudSettingsSynced(res);
+        if (newVal) {
+          showToast('💵 Cash on Delivery (COD) turned ON: Customers can now pay via COD or Online.', 'success');
+        } else {
+          showToast('🚫 Cash on Delivery (COD) turned OFF: Customers can only pay Online (UPI/Cards).', 'warning');
+        }
+      } catch (err) {
+        console.warn('[Admin] Failed to persist codEnabled to cloud settings:', err);
+        dataService.settingsCache = prevSettings;
+        try {
+          localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        } catch (_) {}
+        updateCodControlUI();
+        showToast(`⚠️ Could not sync COD setting to cloud: ${err?.message || 'Check connection'}`, 'error');
+      }
     } finally {
       isSavingGlobalCod = false;
       if (btnAdminCodToggle) btnAdminCodToggle.disabled = false;
@@ -9657,21 +9679,32 @@ const initAdminApp = () => {
       if (inputPrepMinMins) inputPrepMinMins.value = String(minMins);
       if (inputPrepMaxMins) inputPrepMaxMins.value = String(maxMins);
 
-      const prevSettings = { ...(dataService.getSettings() || {}) };
-      const updated = {
-        ...prevSettings,
-        kitchenPrepMinMins: minMins,
-        kitchenPrepMaxMins: maxMins
-      };
-
       const originalBtnHtml = saveBtn ? saveBtn.innerHTML : '';
       if (saveBtn) {
         saveBtn.disabled = true;
         saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
       }
 
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = originalBtnHtml;
+        }
+        return;
+      }
+
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      const prepPatch = {
+        kitchenPrepMinMins: minMins,
+        kitchenPrepMaxMins: maxMins
+      };
+      const updated = {
+        ...prevSettings,
+        ...prepPatch
+      };
+
       try {
-        const res = await dataService.saveSettings(updated);
+        const res = await dataService.patchSettings(prepPatch);
         assertCloudSettingsSynced(res);
         syncKitchenPrepPreview(updated);
         if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
@@ -10474,9 +10507,21 @@ const initAdminApp = () => {
     if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
   });
 
+  async function ensureLiveSettingsSyncedForSave() {
+    if (dataService._hasSyncedLiveSettings === true) return true;
+    try {
+      await dataService.syncSettingsFromSupabase(true);
+    } catch {}
+    if (dataService._hasSyncedLiveSettings !== true) {
+      showToast('Loading latest store settings — please try saving again', 'warning');
+      return false;
+    }
+    return true;
+  }
+
   function assertCloudSettingsSynced(res) {
     if (res && (res._localOnly || res._syncedToCloud === false)) {
-      throw new Error('Could not sync settings to cloud. Please check your connection or re-login.');
+      throw new Error(res._preSyncBlocked ? (res._error || 'Loading latest store settings — please try saving again') : 'Could not sync settings to cloud. Please check your connection or re-login.');
     }
   }
 
@@ -10485,6 +10530,7 @@ const initAdminApp = () => {
     btnTriggerRush.addEventListener('click', async () => {
       const mins = Number(rushRangeSlider?.value || 20);
       const reason = rushReasonInput?.value?.trim() || 'High kitchen rush — orders temporarily paused';
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       const prevSettings = { ...(dataService.getSettings() || {}) };
 
       try {
@@ -10505,6 +10551,7 @@ const initAdminApp = () => {
   // Extend rush by 10 mins
   if (btnExtendRush10) {
     btnExtendRush10.addEventListener('click', async () => {
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       const prevSettings = { ...(dataService.getSettings() || {}) };
       try {
         const res = await dataService.extendRushPause(10);
@@ -10524,6 +10571,7 @@ const initAdminApp = () => {
   // Resume orders now
   if (btnResumeOrders) {
     btnResumeOrders.addEventListener('click', async () => {
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       const prevSettings = { ...(dataService.getSettings() || {}) };
       try {
         const res = await dataService.resumeOrders();
@@ -10559,7 +10607,6 @@ const initAdminApp = () => {
   if (formStoreHours) {
     formStoreHours.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const current = dataService.getSettings();
 
       function normalizeTimeStr(val, defaultVal) {
         if (!val) return defaultVal;
@@ -10589,29 +10636,14 @@ const initAdminApp = () => {
       const closeT = normalizeTimeStr(inputCloseTime?.value?.trim(), '11:00 PM');
       if (inputOpenTime) inputOpenTime.value = openT;
       if (inputCloseTime) inputCloseTime.value = closeT;
-      const rawPhone = inputRestaurantPhone?.value?.trim() || current.restaurantPhone || current.helpline || '+91 98450 12345';
-      const restPhone = formatStorePhoneNumber(rawPhone);
-      if (inputRestaurantPhone) inputRestaurantPhone.value = restPhone;
-
+      const typedRawPhone = inputRestaurantPhone?.value?.trim() || '';
       const rawNotice = inputStatusNotice?.value?.trim() || '';
       const noticeT = (!rawNotice || /^Open Now(\s*[:–-].*)?$/i.test(rawNotice))
         ? `Open Now: ${openT} – ${closeT} • Delivery & Pickup`
         : rawNotice;
-      const radiusKm = Number(current.deliveryRadiusKm || 7);
-      const storeIsOpen = inputStoreOpen ? inputStoreOpen.checked : (current.storeOpen !== false);
+      const hasStoreOpenInput = Boolean(inputStoreOpen);
+      const typedStoreIsOpen = inputStoreOpen ? inputStoreOpen.checked : undefined;
       const storeReason = inputStoreClosedReason?.value?.trim() || '';
-
-      const updated = {
-        ...current,
-        storeOpen: storeIsOpen,
-        storeClosedReason: storeReason,
-        openTime: openT,
-        closeTime: closeT,
-        restaurantPhone: restPhone,
-        helpline: restPhone,
-        statusNotice: noticeT,
-        deliveryRadiusKm: radiusKm
-      };
 
       const saveBtn = document.getElementById('btn-save-hours');
       if (saveBtn?.disabled) return;
@@ -10621,8 +10653,33 @@ const initAdminApp = () => {
         saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
       }
 
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = originalBtnHtml;
+        }
+        return;
+      }
+
+      const current = dataService.getSettings();
+      const rawPhone = typedRawPhone || current.restaurantPhone || current.helpline || '+91 98450 12345';
+      const restPhone = formatStorePhoneNumber(rawPhone);
+      if (inputRestaurantPhone) inputRestaurantPhone.value = restPhone;
+      const radiusKm = Number(current.deliveryRadiusKm || 7);
+      const storeIsOpen = hasStoreOpenInput ? typedStoreIsOpen : (current.storeOpen !== false);
+
+      const hoursPatch = {
+        storeOpen: storeIsOpen,
+        storeClosedReason: storeReason,
+        openTime: openT,
+        closeTime: closeT,
+        restaurantPhone: restPhone,
+        helpline: restPhone,
+        statusNotice: noticeT
+      };
+
       try {
-        const res = await dataService.saveSettings(updated);
+        const res = await dataService.patchSettings(hoursPatch);
         assertCloudSettingsSynced(res);
         if (typeof syncHoursSummaryChips === 'function') {
           syncHoursSummaryChips();
@@ -10774,6 +10831,7 @@ const initAdminApp = () => {
       const extraPerKmFee = Math.max(0, Math.round((Number(inputDeliveryExtraPerKm?.value) || 0) * 100) / 100);
       const codDistanceLimitEnabled = Boolean(inputCodDistanceLimitEnabled?.checked);
       const codMaxDistanceKm = Math.max(1, Math.min(30, Number(codDistanceLimitSlider?.value || 3)));
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       const prevSettings = { ...(dataService.getSettings() || {}) };
       try {
         const res = await dataService.setDeliveryRadius({
@@ -10915,6 +10973,14 @@ const initAdminApp = () => {
         saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
       }
 
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = origHtml;
+        }
+        return;
+      }
+
       const prevSettings = { ...(dataService.getSettings() || {}) };
       try {
         const res = await dataService.setOffer({
@@ -10985,6 +11051,14 @@ const initAdminApp = () => {
       if (saveBtn) {
         saveBtn.disabled = true;
         saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = origHtml;
+        }
+        return;
       }
 
       const prevSettings = { ...(dataService.getSettings() || {}) };
@@ -11623,6 +11697,14 @@ const initAdminApp = () => {
         saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
       }
 
+      if (!(await ensureLiveSettingsSyncedForSave())) {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = origHtml;
+        }
+        return;
+      }
+
       const prevSettings = { ...(dataService.getSettings() || {}) };
       try {
         const res = await dataService.setDeliverySettings({
@@ -12235,10 +12317,10 @@ const initAdminApp = () => {
         const safeName = `main_corner_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
         const r2Res = await cloudflareR2Service.uploadImage(dataUrl, safeName, 'corners');
         if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
+          if (!(await ensureLiveSettingsSyncedForSave())) return;
           const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
           const finalImg = r2Res.key ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}` : r2Res.url;
-          const fullSettings = { ...(dataService.getSettings() || {}), mainCornerImage: finalImg };
-          const saveRes = await dataService.saveSettings(fullSettings);
+          const saveRes = await dataService.patchSettings({ mainCornerImage: finalImg });
           assertCloudSettingsSynced(saveRes);
           if (mainCornerImgPreview) mainCornerImgPreview.src = finalImg;
           if (prevMainImg && prevMainImg !== finalImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
@@ -12261,9 +12343,10 @@ const initAdminApp = () => {
 
   if (btnResetMainCornerImg) {
     btnResetMainCornerImg.addEventListener('click', async () => {
+      if (!(await ensureLiveSettingsSyncedForSave())) return;
       const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
       try {
-        const res = await dataService.saveSettings({ ...(dataService.getSettings() || {}), mainCornerImage: '/savera-logo.png' });
+        const res = await dataService.patchSettings({ mainCornerImage: '/savera-logo.png' });
         assertCloudSettingsSynced(res);
         if (mainCornerImgPreview) mainCornerImgPreview.src = '/savera-logo.png';
         if (prevMainImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
@@ -13075,7 +13158,8 @@ const initAdminApp = () => {
       const mode = adminMultiCornerMode.value === 'rider_direct' ? 'rider_direct' : 'bring_to_savera';
       btnSaveMultiCornerMode.disabled = true;
       try {
-        const res = await dataService.saveSettings({ ...(dataService.getSettings() || {}), multiCornerPickupMode: mode });
+        if (!(await ensureLiveSettingsSyncedForSave())) return;
+        const res = await dataService.patchSettings({ multiCornerPickupMode: mode });
         assertCloudSettingsSynced(res);
         showToast(
           mode === 'bring_to_savera'
