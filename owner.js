@@ -5267,6 +5267,15 @@ export function renderKmPayoutsView(orders) {
         }
 
         // Optional Cashfree Payouts V2 API Mode (requires Business PAN & Cashfree Payout secrets)
+        const cashfreeSnapshotCutoffTs = getRiderMaxCompletedOrderTs(pin) || Date.now();
+        const prevPayoutSnapshot = rd ? {
+          payoutPaidAt: rd.payoutPaidAt ?? rd.payout_paid_at ?? null,
+          payoutAmountPaid: rd.payoutAmountPaid ?? rd.payout_amount_paid ?? 0,
+          payoutMethodPref: rd.payoutMethodPref ?? rd.payout_method_pref ?? 'cash',
+          lastPayoutMethod: rd.lastPayoutMethod ?? rd.payoutMethodPref ?? rd.payout_method_pref ?? 'cash',
+          lastPayoutRef: rd.lastPayoutRef ?? null
+        } : null;
+
         const confirmed = confirm(`⚡ Initiate Cashfree Instant UPI Payout of ₹${amount.toLocaleString('en-IN')} to ${name}?\n\nTarget UPI VPA: ${targetUpi}`);
         if (!confirmed) return;
 
@@ -5300,6 +5309,7 @@ export function renderKmPayoutsView(orders) {
               riderPin: pin,
               transferId: deterministicTransferId,
               expectedLastPaidAt: prevPaidAtMs,
+              settledUntilTs: cashfreeSnapshotCutoffTs,
               amount,
               phone,
               name,
@@ -5309,33 +5319,66 @@ export function renderKmPayoutsView(orders) {
           const res = await resp.json().catch(() => null);
           if (resp.ok && res && res.success && (res.status === 'SUCCESS' || res.status === 'RECEIVED' || res.status === 'PENDING' || !res.status)) {
             pendingCashfreeTransferRetryNonce.delete(batchKey);
+            if (res.casConflict) {
+              if (typeof dataService.syncRidersFromSupabase === 'function') {
+                await dataService.syncRidersFromSupabase(true).catch(() => {});
+              }
+              renderDashboard();
+              showToast(`⚠️ Cashfree transfer sent for ${name}, but rider settlement state changed concurrently. Dashboard refreshed.`, 'warning');
+              return;
+            }
             const payRes = dataService.markRiderPayoutPaid(pin, amount, {
               method: 'cashfree_upi',
               utr: res.utr || '',
-              upiVpa: resolvedUpiForBatch
+              upiVpa: resolvedUpiForBatch,
+              settledUntilTs: res.settledUntilTs || cashfreeSnapshotCutoffTs,
+              expectedLastPaidAt: prevPaidAtMs,
+              ...(res.serverSaved && Number(res.paidAt) > 0 ? { prePersistedPaidAt: Number(res.paidAt) } : {})
             });
-            if (payRes && payRes.serverPromise && typeof payRes.serverPromise.catch === 'function') {
-              await payRes.serverPromise.catch(err => {
-                console.warn('[Owner] Failed to persist UPI payout timestamp to server:', err?.message || err);
-              });
+            if (!payRes || !payRes.success) {
+              throw new Error('Could not locate rider record for settlement.');
             }
+            const optimisticPaidAt = Number(payRes.paidAt) || 0;
+            if (payRes.serverPromise && typeof payRes.serverPromise.then === 'function') {
+              try {
+                await payRes.serverPromise;
+              } catch (persistErr) {
+                rollbackLocalRiderPayout(pin, prevPayoutSnapshot, optimisticPaidAt);
+                if (typeof dataService.syncRidersFromSupabase === 'function') {
+                  await dataService.syncRidersFromSupabase(true).catch(() => {});
+                }
+                renderDashboard();
+                throw persistErr;
+              }
+            }
+            const postBalance = (typeof dataService.getRiderPayoutSummary === 'function')
+              ? (Number(dataService.getRiderPayoutSummary(pin)?.payoutBalance) || 0)
+              : 0;
             const refTag = res.utr ? ` (UTR: ${res.utr})` : (res.transferId ? ` (Ref: ${res.transferId})` : '');
             const isPending = res.status === 'PENDING' || res.status === 'RECEIVED';
             playNotificationSound('payout_received');
             triggerDeviceVibration([120, 60, 180]);
             flashTabTitle(isPending ? '⏳ PAYOUT INITIATED' : '⚡ PAYOUT COMPLETED');
-            showToast(
-              isPending
-                ? `⏳ Cashfree Payout of ₹${amount.toLocaleString('en-IN')} initiated to ${name}${refTag}. Bank status syncs automatically.`
-                : `⚡ Instant Payout of ₹${amount.toLocaleString('en-IN')} sent to ${name} via Cashfree${refTag}!`,
-              'success'
-            );
+            if (postBalance > 0) {
+              showToast(
+                `⚡ Cashfree payout of ₹${amount.toLocaleString('en-IN')} sent${refTag}. ${name} completed a new delivery during confirmation — ₹${postBalance.toLocaleString('en-IN')} still due.`,
+                'info'
+              );
+            } else {
+              showToast(
+                isPending
+                  ? `⏳ Cashfree Payout of ₹${amount.toLocaleString('en-IN')} initiated to ${name}${refTag}. Bank status syncs automatically.`
+                  : `⚡ Instant Payout of ₹${amount.toLocaleString('en-IN')} sent to ${name} via Cashfree${refTag}!`,
+                'success'
+              );
+            }
             sendSystemNotification({
               title: isPending ? '⏳ Cashfree Payout Processing' : '⚡ Instant Payout Executed',
               body: `₹${amount.toLocaleString('en-IN')} ${isPending ? 'initiated' : 'transferred'} to ${name} via Cashfree UPI${refTag}.`,
               tag: `owner-payout-${pin}`,
               data: { url: '/owner.html' }
             });
+            renderDashboard();
           } else {
             // Only advance retry nonce on explicit validation/transfer rejection (keep same transferId on network/502 errors)
             const isTransientReachError = String(res?.message || '').toLowerCase().includes('unreachable');

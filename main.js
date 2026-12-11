@@ -281,36 +281,37 @@ function initStorefrontApp() {
       } catch {}
       if (requestedTrackOrderId) {
         setTimeout(() => {
-          if (typeof window.openOrderModal === 'function') {
-            window.openOrderModal(requestedTrackOrderId, false);
-          }
-          if (typeof dataService.syncCustomerActiveOrders === 'function') {
-            dataService.syncCustomerActiveOrders(true).then(() => {
-              const backdrop = document.getElementById('order-modal-backdrop');
-              if (backdrop?.classList.contains('open') && typeof window.openOrderModal === 'function') {
-                window.openOrderModal(requestedTrackOrderId, false, true);
-              }
-            }).catch(() => {});
-          }
+          openRequestedOrderTrackerWithSync(requestedTrackOrderId);
         }, 250);
       }
     }
   } catch (e) {}
+
+  let isTrackingDeepLinkSyncing = false;
+  function openRequestedOrderTrackerWithSync(requestedId) {
+    const cleanTargetId = String(requestedId || '').trim().replace(/^#+/, '');
+    const canSync = typeof dataService.syncCustomerActiveOrders === 'function';
+    isTrackingDeepLinkSyncing = canSync;
+    if (typeof window.openOrderModal === 'function') {
+      window.openOrderModal(cleanTargetId || null, false, false, { isLoading: canSync });
+    }
+    if (canSync) {
+      dataService.syncCustomerActiveOrders(true).catch(() => {}).finally(() => {
+        isTrackingDeepLinkSyncing = false;
+        const backdrop = document.getElementById('order-modal-backdrop');
+        if (backdrop?.classList.contains('open') && typeof window.openOrderModal === 'function') {
+          window.openOrderModal(cleanTargetId || null, false, true, { isLoading: false });
+        }
+      });
+    }
+  }
 
   try {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', (event) => {
         if (event.data?.type === 'OPEN_ORDER_TRACKER' && typeof window.openOrderModal === 'function') {
           const clickedOrderId = String(event.data.orderId || '').trim().replace(/^#+/, '');
-          window.openOrderModal(clickedOrderId || null, false);
-          if (typeof dataService.syncCustomerActiveOrders === 'function') {
-            dataService.syncCustomerActiveOrders(true).then(() => {
-              const backdrop = document.getElementById('order-modal-backdrop');
-              if (backdrop?.classList.contains('open') && typeof window.openOrderModal === 'function') {
-                window.openOrderModal(clickedOrderId || null, false, true);
-              }
-            }).catch(() => {});
-          }
+          openRequestedOrderTrackerWithSync(clickedOrderId);
         }
       });
     }
@@ -8698,7 +8699,28 @@ function initStorefrontApp() {
     }
   }
 
-  function openOrderModal(orderIdToOpen, isNewCheckout = false, skipPushStep = false) {
+  function getOrCreateTrackerLoadingState() {
+    let loadingEl = document.getElementById('tracker-loading-state');
+    if (!loadingEl) {
+      const scrollBody = document.getElementById('order-modal-scroll-body');
+      const emptyStateEl = document.getElementById('tracker-empty-state');
+      if (scrollBody) {
+        loadingEl = document.createElement('div');
+        loadingEl.id = 'tracker-loading-state';
+        loadingEl.className = 'tracker-empty-state';
+        loadingEl.style.display = 'none';
+        loadingEl.innerHTML = `
+          <div class="tracker-empty-icon"><i class="fa-solid fa-spinner fa-spin"></i></div>
+          <h3 class="modal-title">Loading your live order...</h3>
+          <p class="modal-sub">Syncing latest kitchen &amp; delivery updates.</p>
+        `;
+        scrollBody.insertBefore(loadingEl, emptyStateEl || scrollBody.firstChild);
+      }
+    }
+    return loadingEl;
+  }
+
+  function openOrderModal(orderIdToOpen, isNewCheckout = false, skipPushStep = false, options = {}) {
     if (cornerPageView && cornerPageView.classList.contains('open')) {
       closeCornerPageInternal();
       if (backNav && typeof backNav.removeStepDirect === 'function') {
@@ -8728,25 +8750,8 @@ function initStorefrontApp() {
 
     const trackerEmptyState = document.getElementById('tracker-empty-state');
     const trackerActiveContent = document.getElementById('tracker-active-content');
-
-    // If user has NO active orders in progress and no specific orderId requested, show the empty state:
-    // "You have no orders to track"
-    if (!isNewCheckout && !orderIdToOpen && activeOrders.length === 0) {
-      if (trackerEmptyState) trackerEmptyState.style.display = 'block';
-      if (trackerActiveContent) trackerActiveContent.style.display = 'none';
-      syncTrackerVideoBackground(null);
-      orderModalBackdrop.classList.add('open');
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.overflow = 'hidden';
-      setActiveCapsuleBtn(navBtnTrack);
-      if (!skipPushStep) {
-        backNav.pushStep('order-modal', () => closeOrderModalInternal(), () => openOrderModal(orderIdToOpen, false));
-      }
-      return;
-    }
-
-    if (trackerEmptyState) trackerEmptyState.style.display = 'none';
-    if (trackerActiveContent) trackerActiveContent.style.display = 'block';
+    const trackerLoadingState = getOrCreateTrackerLoadingState();
+    const isSyncPending = Boolean(options?.isLoading || isTrackingDeepLinkSyncing);
 
     const allUserOrders = dataService.getCustomerOrders(currentUser?.id, userEmail, userPhone);
     const cleanOpenId = orderIdToOpen ? String(orderIdToOpen).trim().replace(/^#/, '') : '';
@@ -8759,6 +8764,32 @@ function initStorefrontApp() {
     if (!targetOrder) {
       targetOrder = activeOrders[0] || allUserOrders[0] || null;
     }
+
+    // If no target order is available locally yet, show loading spinner while deep-link sync runs,
+    // or show the empty state once sync finishes with no matching order.
+    if (!isNewCheckout && !targetOrder) {
+      if (isSyncPending) {
+        if (trackerLoadingState) trackerLoadingState.style.display = 'block';
+        if (trackerEmptyState) trackerEmptyState.style.display = 'none';
+      } else {
+        if (trackerLoadingState) trackerLoadingState.style.display = 'none';
+        if (trackerEmptyState) trackerEmptyState.style.display = 'block';
+      }
+      if (trackerActiveContent) trackerActiveContent.style.display = 'none';
+      syncTrackerVideoBackground(null);
+      orderModalBackdrop.classList.add('open');
+      document.body.style.overflow = 'hidden';
+      document.documentElement.style.overflow = 'hidden';
+      setActiveCapsuleBtn(navBtnTrack);
+      if (!skipPushStep) {
+        backNav.pushStep('order-modal', () => closeOrderModalInternal(), () => openOrderModal(orderIdToOpen, false));
+      }
+      return;
+    }
+
+    if (trackerLoadingState) trackerLoadingState.style.display = 'none';
+    if (trackerEmptyState) trackerEmptyState.style.display = 'none';
+    if (trackerActiveContent) trackerActiveContent.style.display = 'block';
 
     if (targetOrder) {
       renderOrderTracker(targetOrder.id);
@@ -10675,39 +10706,96 @@ function initStorefrontApp() {
   // 2. Final "Place Order" Action inside Checkout Modal
   let activePaymentRecoveryTimer = null;
   let isSubmittingOrder = false;
+  const defaultPlaceOrderBtnHtml = btnPlaceOrderFinal ? btnPlaceOrderFinal.innerHTML : '';
+  let lastSavedPlaceOrderBtnHtml = defaultPlaceOrderBtnHtml;
+
+  function resetCheckoutSubmitState(clearTurnstile = false) {
+    isSubmittingOrder = false;
+    if (btnPlaceOrderFinal) {
+      btnPlaceOrderFinal.disabled = false;
+      btnPlaceOrderFinal.innerHTML = lastSavedPlaceOrderBtnHtml || defaultPlaceOrderBtnHtml ||
+        '<i class="fa-solid fa-bag-shopping"></i> <span id="btn-place-order-label">Place Order • Cash on Delivery</span> <span class="checkout-arrow">→</span>';
+      const lbl = document.getElementById('btn-place-order-label') || btnPlaceOrderLabel;
+      if (lbl) {
+        lbl.textContent = selectedCheckoutPayment === 'online'
+          ? 'Place Order • Pay Online'
+          : 'Place Order • Cash on Delivery';
+      }
+    }
+    if (clearTurnstile) {
+      activeTurnstileToken = '';
+      if (typeof window.turnstile !== 'undefined' && turnstileWidgetId !== null) {
+        try {
+          window.turnstile.reset(turnstileWidgetId);
+        } catch (_) {}
+      }
+    }
+  }
+
+  function startOnlinePaymentRecoveryPoller(newOrder, recoveryOrderId, recoveryCfOrderId, recoveryToken = '') {
+    if (!recoveryCfOrderId || !recoveryOrderId) return;
+    if (activePaymentRecoveryTimer) {
+      clearInterval(activePaymentRecoveryTimer);
+      activePaymentRecoveryTimer = null;
+    }
+    const pollStart = Date.now();
+    const recoveryTimer = setInterval(async () => {
+      if (Date.now() - pollStart > 90000) {
+        clearInterval(recoveryTimer);
+        if (activePaymentRecoveryTimer === recoveryTimer) {
+          activePaymentRecoveryTimer = null;
+        }
+        return;
+      }
+      try {
+        const pResp = await fetch('/api/cashfree-create-order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'verify_payment',
+            cfOrderId: recoveryCfOrderId,
+            orderId: recoveryOrderId,
+            trackingToken: recoveryToken
+          })
+        });
+        const pData = await pResp.json().catch(() => ({}));
+        if (pResp.ok && pData.success && pData.paid) {
+          clearInterval(recoveryTimer);
+          if (activePaymentRecoveryTimer === recoveryTimer) {
+            activePaymentRecoveryTimer = null;
+          }
+          await finalizeVerifiedOnlineOrder(pData.order, newOrder, recoveryOrderId);
+          return;
+        }
+        const txStatus = String(pData?.paymentStatus || '').toUpperCase();
+        if (pResp.ok && pData && pData.paid === false && ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+          clearInterval(recoveryTimer);
+          if (activePaymentRecoveryTimer === recoveryTimer) {
+            activePaymentRecoveryTimer = null;
+          }
+          try {
+            sessionStorage.removeItem('savera_pending_online_order');
+            localStorage.removeItem('savera_pending_online_order');
+          } catch {}
+        }
+      } catch {}
+    }, 4000);
+    activePaymentRecoveryTimer = recoveryTimer;
+  }
+
   if (btnPlaceOrderFinal) {
     btnPlaceOrderFinal.addEventListener('click', async () => {
-      if (activePaymentRecoveryTimer) {
-        clearInterval(activePaymentRecoveryTimer);
-        activePaymentRecoveryTimer = null;
-      }
       if (isSubmittingOrder) return;
       isSubmittingOrder = true;
       let isRedirectingToPayment = false;
       let shouldClearTurnstile = false;
+      if (btnPlaceOrderFinal.innerHTML && !btnPlaceOrderFinal.innerHTML.includes('fa-spinner')) {
+        lastSavedPlaceOrderBtnHtml = btnPlaceOrderFinal.innerHTML;
+      }
       btnPlaceOrderFinal.disabled = true;
-      const originalBtnHtml = btnPlaceOrderFinal.innerHTML;
       btnPlaceOrderFinal.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Submitting Order...';
 
-      const resetSubmitState = (clearTurnstile = false) => {
-        isSubmittingOrder = false;
-        if (btnPlaceOrderFinal) {
-          btnPlaceOrderFinal.disabled = false;
-          btnPlaceOrderFinal.innerHTML = originalBtnHtml;
-          if (selectedCheckoutPayment === 'online') {
-            const lbl = document.getElementById('btn-place-order-label') || btnPlaceOrderLabel;
-            if (lbl) lbl.textContent = 'Place Order • Pay Online';
-          }
-        }
-        if (clearTurnstile) {
-          activeTurnstileToken = '';
-          if (typeof window.turnstile !== 'undefined' && turnstileWidgetId !== null) {
-            try {
-              window.turnstile.reset(turnstileWidgetId);
-            } catch (_) {}
-          }
-        }
-      };
+      const resetSubmitState = resetCheckoutSubmitState;
 
       try {
         // 0. Kitchen Master Store Open / Closed Check
@@ -10869,6 +10957,86 @@ function initStorefrontApp() {
           renderCartOrderLimitUI(activeOrders, maxAllowed);
           openOrderModal(firstOrder.id, false);
           return;
+        }
+
+        // 6b. Prevent creating a second #QB- order while a non-terminal Cashfree payment is still verifying/recovering
+        let existingPendingDraft = null;
+        try {
+          const rawPendingDraft = sessionStorage.getItem('savera_pending_online_order') || localStorage.getItem('savera_pending_online_order');
+          if (rawPendingDraft) {
+            const parsedDraft = JSON.parse(rawPendingDraft);
+            if (parsedDraft && parsedDraft.cfOrderId) {
+              const draftAgeMs = parsedDraft.createdAt ? (Date.now() - Number(parsedDraft.createdAt)) : 0;
+              if (draftAgeMs <= 2 * 60 * 60 * 1000) {
+                existingPendingDraft = { draft: parsedDraft, ageMs: draftAgeMs };
+              }
+            }
+          }
+        } catch {}
+
+        if (activePaymentRecoveryTimer || (existingPendingDraft && existingPendingDraft.ageMs < 90000)) {
+          const pendingDraft = existingPendingDraft?.draft;
+          if (pendingDraft?.cfOrderId) {
+            if (btnPlaceOrderFinal) {
+              btnPlaceOrderFinal.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Verifying Previous Payment...';
+            }
+            try {
+              const preVerifyResp = await fetch('/api/cashfree-create-order', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  action: 'verify_payment',
+                  cfOrderId: pendingDraft.cfOrderId,
+                  orderId: pendingDraft.id,
+                  trackingToken: pendingDraft.trackingToken || ''
+                })
+              });
+              const preVerifyData = await preVerifyResp.json().catch(() => null);
+              if (preVerifyResp.ok && preVerifyData?.paid) {
+                await finalizeVerifiedOnlineOrder(preVerifyData.order, pendingDraft, pendingDraft.id);
+                resetSubmitState(false);
+                return;
+              }
+              const preStatus = String(preVerifyData?.paymentStatus || '').toUpperCase();
+              const isPreTerminal = Boolean(
+                preVerifyData &&
+                preVerifyData.paid === false &&
+                ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(preStatus)
+              );
+              if (isPreTerminal || preVerifyData?.conflictRefundInitiated) {
+                if (activePaymentRecoveryTimer) {
+                  clearInterval(activePaymentRecoveryTimer);
+                  activePaymentRecoveryTimer = null;
+                }
+                try {
+                  sessionStorage.removeItem('savera_pending_online_order');
+                  localStorage.removeItem('savera_pending_online_order');
+                } catch {}
+              } else {
+                if (!activePaymentRecoveryTimer) {
+                  startOnlinePaymentRecoveryPoller(
+                    pendingDraft,
+                    pendingDraft.id,
+                    pendingDraft.cfOrderId,
+                    pendingDraft.trackingToken || ''
+                  );
+                }
+                showToast(`⏳ Still verifying your previous online payment for ${pendingDraft.id}. Please wait a moment.`, 'warning');
+                resetSubmitState(false);
+                return;
+              }
+            } catch {
+              if (activePaymentRecoveryTimer) {
+                showToast('⏳ Verifying your previous online payment. Please wait a few seconds before trying again.', 'warning');
+                resetSubmitState(false);
+                return;
+              }
+            }
+          } else if (activePaymentRecoveryTimer) {
+            showToast('⏳ Verifying your previous online payment. Please wait a few seconds before trying again.', 'warning');
+            resetSubmitState(false);
+            return;
+          }
         }
 
         // 7. PLACE ORDER WITH CASH ON DELIVERY (COD)
@@ -11317,6 +11485,7 @@ function initStorefrontApp() {
                 showToast(`⚠️ ${cfResult.error.message || 'Payment was cancelled or could not be completed. Your basket is still saved.'}`, 'warning');
               } else {
                 showToast(`⏳ ${cfResult.error.message || 'Payment window closed. If money was debited, your order will auto-confirm shortly once verified.'}`, 'info');
+                startOnlinePaymentRecoveryPoller(newOrder, newOrder.id, pgData.cfOrderId, newOrder.trackingToken || '');
               }
               resetSubmitState(true);
               return;
@@ -11354,36 +11523,7 @@ function initStorefrontApp() {
           resetSubmitState(true);
 
           // Background recovery poller for settling payments
-          const pollStart = Date.now();
-          const recoveryOrderId = newOrder.id;
-          const recoveryCfOrderId = pgData.cfOrderId;
-          const recoveryToken = newOrder.trackingToken || '';
-          const recoveryTimer = setInterval(async () => {
-            if (Date.now() - pollStart > 90000) {
-              clearInterval(recoveryTimer);
-              activePaymentRecoveryTimer = null;
-              return;
-            }
-            try {
-              const pResp = await fetch('/api/cashfree-create-order', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  action: 'verify_payment',
-                  cfOrderId: recoveryCfOrderId,
-                  orderId: recoveryOrderId,
-                  trackingToken: recoveryToken
-                })
-              });
-              const pData = await pResp.json().catch(() => ({}));
-              if (pResp.ok && pData.success && pData.paid) {
-                clearInterval(recoveryTimer);
-                activePaymentRecoveryTimer = null;
-                await finalizeVerifiedOnlineOrder(pData.order, newOrder, recoveryOrderId);
-              }
-            } catch {}
-          }, 4000);
-          activePaymentRecoveryTimer = recoveryTimer;
+          startOnlinePaymentRecoveryPoller(newOrder, newOrder.id, pgData.cfOrderId, newOrder.trackingToken || '');
           return;
         }
 
@@ -16452,11 +16592,14 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
   let isRecoveringPendingPayment = false;
   let lastPendingRecoveryCheckAt = 0;
+  let forceRecoveryPollerOnNextCheck = false;
 
   async function recoverPendingOnlinePaymentIfAny() {
     if (typeof window === 'undefined' || isRecoveringPendingPayment) return;
     const now = Date.now();
     if (now - lastPendingRecoveryCheckAt < 5000) return;
+    const shouldStartPoller = forceRecoveryPollerOnNextCheck;
+    forceRecoveryPollerOnNextCheck = false;
 
     let rawPending = null;
     try {
@@ -16527,6 +16670,8 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
             sessionStorage.removeItem('savera_pending_online_order');
             localStorage.removeItem('savera_pending_online_order');
           } catch {}
+        } else if (shouldStartPoller && !checkoutBtnBusy && !activePaymentRecoveryTimer && typeof startOnlinePaymentRecoveryPoller === 'function') {
+          startOnlinePaymentRecoveryPoller(pendingDraft, orderId, cfOrderId, pendingDraft.trackingToken || '');
         }
       }
     } catch {} finally {
@@ -16654,6 +16799,21 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
   if (typeof window !== 'undefined') {
     window.addEventListener('pageshow', (evt) => {
+      let hasPendingOnlineDraft = false;
+      try {
+        hasPendingOnlineDraft = Boolean(
+          sessionStorage.getItem('savera_pending_online_order') ||
+          localStorage.getItem('savera_pending_online_order')
+        );
+      } catch {}
+      if (evt?.persisted || isSubmittingOrder || hasPendingOnlineDraft) {
+        if (evt?.persisted || isSubmittingOrder) {
+          resetCheckoutSubmitState(Boolean(evt?.persisted));
+        }
+        lastPendingRecoveryCheckAt = 0;
+        forceRecoveryPollerOnNextCheck = true;
+        recoverPendingOnlinePaymentIfAny();
+      }
       if (evt?.persisted || isRedirectingMidPay || isProcessingMidPay) {
         resetMidPayButtonsState();
         recoverPendingMidPayIfAny();

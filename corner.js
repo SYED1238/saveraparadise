@@ -769,9 +769,6 @@ function renderCornerOrders() {
       btn.disabled = true;
       const reasonSel = grid.querySelector(`.corner-reject-select[data-reject-reason-for="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
       const reason = reasonSel ? reasonSel.value : 'Item(s) out of stock at corner';
-      acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: true });
-      stopAllCornerAlarms({ stopNative: true });
-      openRejectBoxOrderIds.delete(key);
       try {
         await dataService.cornerOrderAction({
           cornerId: currentCornerId,
@@ -779,11 +776,20 @@ function renderCornerOrders() {
           cornerStatus: 'rejected',
           reason
         });
+        openRejectBoxOrderIds.delete(key);
+        const hasOtherUnacked = getScopedOrders().some(
+          o => o && normOrderKey(o.id) !== key && !isOrderTerminalForCorner(o) && getOrderCornerStatus(o) === 'pending' && !isOrderAcked(o.id)
+        );
+        acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: !hasOtherUnacked });
+        if (!hasOtherUnacked) {
+          stopAllCornerAlarms({ stopNative: true });
+        }
         showToast(`Order ${orderId} rejected & Savera Kitchen alerted`);
         await refreshPortalState(true);
       } catch (err) {
         btn.disabled = false;
         showToast(err?.message || 'Could not reject order');
+        checkCornerAlarm(getScopedOrders());
       }
     });
   });
@@ -798,9 +804,6 @@ function renderCornerOrders() {
       const prepSel = grid.querySelector(`.corner-prep-select[data-prep-order-id="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
       const prepVal = prepSel?.value ? Number(prepSel.value) : (selectedPrepMinsByOrder.get(key) || null);
       if (prepVal) selectedPrepMinsByOrder.set(key, prepVal);
-      openRejectBoxOrderIds.delete(key);
-      acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: true });
-      stopAllCornerAlarms({ stopNative: true });
       try {
         await dataService.cornerOrderAction({
           cornerId: currentCornerId,
@@ -808,11 +811,20 @@ function renderCornerOrders() {
           cornerStatus: nextStatus,
           ...(prepVal ? { prepMins: prepVal } : {})
         });
+        openRejectBoxOrderIds.delete(key);
+        const hasOtherUnacked = getScopedOrders().some(
+          o => o && normOrderKey(o.id) !== key && !isOrderTerminalForCorner(o) && getOrderCornerStatus(o) === 'pending' && !isOrderAcked(o.id)
+        );
+        acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: !hasOtherUnacked });
+        if (!hasOtherUnacked) {
+          stopAllCornerAlarms({ stopNative: true });
+        }
         showToast(`Order ${orderId} updated to ${nextStatus.replace(/_/g, ' ')}`);
         await refreshPortalState(true);
       } catch (err) {
         btn.disabled = false;
         showToast(err?.message || 'Could not update order status');
+        checkCornerAlarm(getScopedOrders());
       }
     });
   });

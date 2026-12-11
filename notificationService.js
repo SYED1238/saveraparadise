@@ -1247,6 +1247,7 @@ export const DEFAULT_KITCHEN_ALARM_URL = '/api/r2-audio';
 
 let activeKitchenAudio = null;
 let currentSoundMode = null;
+let wasKitchenAlarmStoppedExplicitly = false;
 
 export function getKitchenAlarmSoundMode() {
   if (currentSoundMode !== null) return currentSoundMode;
@@ -1298,6 +1299,14 @@ export function getKitchenAlarmAudio() {
       if (activeKitchenAudio && activeKitchenAudio.src && !activeKitchenAudio.src.includes(DEFAULT_KITCHEN_ALARM_URL)) {
         activeKitchenAudio.src = DEFAULT_KITCHEN_ALARM_URL;
         activeKitchenAudio.load();
+        if (!wasKitchenAlarmStoppedExplicitly) {
+          try {
+            const fallbackPlay = activeKitchenAudio.play();
+            if (fallbackPlay && typeof fallbackPlay.catch === 'function') {
+              fallbackPlay.catch(() => {});
+            }
+          } catch {}
+        }
       }
     };
   }
@@ -1305,6 +1314,7 @@ export function getKitchenAlarmAudio() {
 }
 
 export async function startKitchenAlarmAudio({ onFallback = null } = {}) {
+  wasKitchenAlarmStoppedExplicitly = false;
   const mode = getKitchenAlarmSoundMode();
   if (mode === KITCHEN_ALARM_MODES.CLASSIC_CHIME) {
     if (typeof onFallback === 'function') onFallback();
@@ -1341,6 +1351,7 @@ export async function startKitchenAlarmAudio({ onFallback = null } = {}) {
 }
 
 export function stopKitchenAlarmAudio() {
+  wasKitchenAlarmStoppedExplicitly = true;
   try {
     if (activeKitchenAudio) {
       activeKitchenAudio.pause();

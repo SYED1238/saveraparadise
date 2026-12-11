@@ -3,9 +3,19 @@
  * POST /api/cashfree-payout
  */
 import { verifyAdminToken } from './_auth.js';
-import { initiateRiderPayout } from './_cashfree.js';
+import { initiateRiderPayout, savePayoutRollbackSnapshot } from './_cashfree.js';
 import { purgeRidersListEdgeCache } from './admin-store.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
+
+function getIstShiftStartMs(nowMs = Date.now()) {
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const d = new Date(nowMs + istOffsetMs);
+  if (d.getUTCHours() < 1) {
+    d.setUTCDate(d.getUTCDate() - 1);
+  }
+  d.setUTCHours(1, 0, 0, 0);
+  return d.getTime() - istOffsetMs;
+}
 
 const inFlightRiderPayouts = new Set();
 const recentCompletedPayoutTransfers = new Map();
@@ -60,7 +70,7 @@ export async function onRequest(context) {
       return jsonResponse({ error: 'Invalid JSON', message: 'Request body must be valid JSON' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
-    const { riderPin, amount, upiVpa, bankAccountNo, bankIfsc, phone, name, expectedLastPaidAt } = body || {};
+    const { riderPin, amount, upiVpa, bankAccountNo, bankIfsc, phone, name, expectedLastPaidAt, settledUntilTs } = body || {};
 
     const cleanPin = String(riderPin || '').trim();
     const parsedAmount = Number(amount);
@@ -106,7 +116,7 @@ export async function onRequest(context) {
         try {
           const { data: rider, error: riderErr } = await sb
             .from('riders')
-            .select('pin, name, phone, upi_vpa, bank_account_no, bank_ifsc, payout_paid_at, payout_amount_paid')
+            .select('pin, name, phone, upi_vpa, bank_account_no, bank_ifsc, payout_paid_at, payout_amount_paid, payout_method_pref')
             .eq('pin', cleanPin)
             .maybeSingle();
 
@@ -188,28 +198,67 @@ export async function onRequest(context) {
         return jsonResponse({ error: 'Payout Failed', message: result.error }, 500, Object.fromEntries(corsHeaders.entries()));
       }
 
-      if (!result.isMock) {
-        recentCompletedPayoutTransfers.set(cacheKey, { ts: Date.now(), result });
+      const prevPaidMs = Number(riderRecord?.payout_paid_at) || 0;
+      const shiftStartMs = getIstShiftStartMs(Date.now());
+      const rawCutoffTs = Number(settledUntilTs);
+      const hasCutoffTs = Number.isFinite(rawCutoffTs) && rawCutoffTs > 0;
+      let serverPaidAt = hasCutoffTs
+        ? Math.min(rawCutoffTs, Date.now() + 60 * 1000)
+        : Date.now();
+      if (hasCutoffTs && serverPaidAt < shiftStartMs && prevPaidMs < shiftStartMs) {
+        serverPaidAt = Math.min(Date.now(), shiftStartMs);
+      }
+      if (prevPaidMs > 0 && serverPaidAt < prevPaidMs) {
+        serverPaidAt = prevPaidMs;
       }
 
+      let serverSaved = false;
+      let casConflict = false;
       if (sb && result.success) {
         try {
-          const prevPaidMs = Number(riderRecord?.payout_paid_at) || 0;
-          const isSameShift = prevPaidMs > 0 && (Date.now() - prevPaidMs < 16 * 3600 * 1000);
+          const isSameShift = prevPaidMs > 0 && prevPaidMs >= shiftStartMs;
+          const prevAmountPaid = Number(riderRecord?.payout_amount_paid) || 0;
           const nextAmountPaid = isSameShift
-            ? Math.round(((Number(riderRecord?.payout_amount_paid) || 0) + parsedAmount) * 100) / 100
+            ? Math.round((prevAmountPaid + parsedAmount) * 100) / 100
             : parsedAmount;
-          const { error: paidAtErr } = await sb
+          const riderPatch = {
+            payout_paid_at: serverPaidAt,
+            payout_amount_paid: nextAmountPaid,
+            payout_method_pref: 'cashfree_upi'
+          };
+          let updateQuery = sb
             .from('riders')
-            .update({
-              payout_paid_at: Date.now(),
-              payout_amount_paid: nextAmountPaid,
-              payout_method_pref: 'cashfree_upi'
-            })
+            .update(riderPatch)
             .eq('pin', cleanPin);
+          const useCas = Boolean(
+            riderRecord &&
+            typeof updateQuery?.or === 'function' &&
+            typeof updateQuery?.select === 'function'
+          );
+          if (useCas) {
+            const casFilter = (riderRecord.payout_paid_at === null || riderRecord.payout_paid_at === undefined || Number(riderRecord.payout_paid_at) === 0)
+              ? 'payout_paid_at.is.null,payout_paid_at.eq.0'
+              : `payout_paid_at.eq.${Number(riderRecord.payout_paid_at)}`;
+            updateQuery = updateQuery.or(casFilter).select();
+          }
+          const { data: updatedRows, error: paidAtErr } = await updateQuery;
+          casConflict = Boolean(useCas && !paidAtErr && (!Array.isArray(updatedRows) || updatedRows.length === 0));
           if (paidAtErr) {
             console.error('[Cashfree Payout] Failed to persist payout_paid_at:', paidAtErr.message);
+          } else if (casConflict) {
+            console.warn('[Cashfree Payout] Concurrent CAS conflict saving rider payout for PIN:', cleanPin);
           } else {
+            serverSaved = true;
+            await savePayoutRollbackSnapshot({
+              transferId: cleanTransferId,
+              riderPin: cleanPin,
+              prevPaidAt: prevPaidMs > 0 ? prevPaidMs : null,
+              prevAmountPaid,
+              prevMethodPref: riderRecord?.payout_method_pref || 'cash',
+              amount: parsedAmount,
+              newPaidAt: serverPaidAt,
+              sb
+            });
             await purgeRidersListEdgeCache(request, context, cleanPin);
           }
         } catch (saveErr) {
@@ -217,7 +266,19 @@ export async function onRequest(context) {
         }
       }
 
-      return jsonResponse(result, 200, Object.fromEntries(corsHeaders.entries()));
+      const finalResponse = {
+        ...result,
+        paidAt: serverPaidAt,
+        settledUntilTs: hasCutoffTs ? rawCutoffTs : serverPaidAt,
+        serverSaved,
+        ...(casConflict ? { casConflict: true } : {})
+      };
+
+      if (!result.isMock) {
+        recentCompletedPayoutTransfers.set(cacheKey, { ts: Date.now(), result: finalResponse });
+      }
+
+      return jsonResponse(finalResponse, 200, Object.fromEntries(corsHeaders.entries()));
     } finally {
       inFlightRiderPayouts.delete(cleanPin);
     }

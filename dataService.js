@@ -5083,6 +5083,7 @@ class QuickBiteDataService {
         if (pendingOrders.length === 0 && pendingStatusOrders.length === 0) return;
 
         let anySynced = false;
+        const rejectedOfflineOrders = [];
 
         if (pendingOrders.length > 0) {
           console.log(`[DataService] Draining ${pendingOrders.length} pending offline orders to Supabase...`);
@@ -5156,12 +5157,35 @@ class QuickBiteDataService {
               } catch {}
             } else {
               console.warn(`[DataService] Failed to sync offline order ${orderData.id}:`, syncErr || syncRes);
-              const statusCode = syncErr?.status || syncRes?.status;
-              if (statusCode === 400 || statusCode === 401 || statusCode === 403 || statusCode === 409 || String(syncErr?.message || '').includes('expired')) {
-                console.warn(`[DataService] Offline order ${orderData.id} rejected by server with ${statusCode}. Dropping pendingRemoteSync.`);
+              const statusCode = Number(syncErr?.status || syncErr?.statusCode || syncRes?.status || syncRes?.statusCode) || 0;
+              const errMsgRaw = String(syncErr?.message || syncErr?.error || syncRes?.message || syncRes?.error || '').trim();
+              const errMsgLower = errMsgRaw.toLowerCase();
+              const isPermanentReject =
+                statusCode === 400 ||
+                statusCode === 401 ||
+                statusCode === 403 ||
+                statusCode === 409 ||
+                errMsgLower.includes('expired');
+              if (isPermanentReject) {
+                console.warn(`[DataService] Offline order ${orderData.id} permanently rejected by server (${statusCode || 'expired'}). Marking cancelled.`);
+                const cancelReason = errMsgRaw
+                  ? `Order could not be confirmed online (${statusCode || 'expired'}): ${errMsgRaw}`
+                  : `Order could not be confirmed online (${statusCode || 'rejected'})`;
                 delete orderData.pendingRemoteSync;
+                orderData.status = 'cancelled';
+                orderData.statusLabel = 'Cancelled (Sync Failed)';
+                orderData.stepIndex = -1;
+                orderData.cancelledAt = Date.now();
+                orderData.cancelledBy = 'system';
+                orderData.cancellationReason = cancelReason;
+                orderData.syncFailedReason = cancelReason;
+                rejectedOfflineOrders.push({
+                  id: orderData.id,
+                  statusCode: statusCode || null,
+                  reason: cancelReason
+                });
                 anySynced = true;
-              } else if (String(syncErr?.message || '').toLowerCase().includes('fetch failed') || String(syncErr?.message || '').toLowerCase().includes('networkerror')) {
+              } else if (errMsgLower.includes('fetch failed') || errMsgLower.includes('networkerror')) {
                 break;
               }
             }
@@ -5359,6 +5383,15 @@ class QuickBiteDataService {
             if (synced && !synced.pendingRemoteSync && freshOrder.pendingRemoteSync) {
               delete freshOrder.pendingRemoteSync;
               if (synced.trackingToken) freshOrder.trackingToken = synced.trackingToken;
+              if (synced.status === 'cancelled' && synced.syncFailedReason) {
+                freshOrder.status = 'cancelled';
+                freshOrder.statusLabel = synced.statusLabel || 'Cancelled (Sync Failed)';
+                freshOrder.stepIndex = -1;
+                freshOrder.cancelledAt = synced.cancelledAt || Date.now();
+                freshOrder.cancelledBy = synced.cancelledBy || 'system';
+                freshOrder.cancellationReason = synced.cancellationReason || synced.syncFailedReason;
+                freshOrder.syncFailedReason = synced.syncFailedReason;
+              }
             }
             if (synced && !synced.pendingStatusSync && freshOrder.pendingStatusSync) {
               delete freshOrder.pendingStatusSync;
@@ -5368,7 +5401,14 @@ class QuickBiteDataService {
             }
           });
           this.saveOrders(freshList, { action: 'offline_orders_synced', timestamp: Date.now() });
-          this.notifyChange('orders', { action: 'offline_orders_synced' });
+          this.notifyChange('orders', { action: 'offline_orders_synced', rejectedOrders: rejectedOfflineOrders });
+          if (rejectedOfflineOrders.length > 0 && typeof window !== 'undefined' && typeof window.showToast === 'function') {
+            const summaryIds = rejectedOfflineOrders.map(r => r.id).join(', ');
+            const firstReason = rejectedOfflineOrders[0]?.reason || 'Please place a fresh order.';
+            try {
+              window.showToast(`⚠️ Offline order ${summaryIds} could not be placed and was cancelled: ${firstReason}`, 'error', 6000);
+            } catch {}
+          }
         }
       } catch (e) {
         console.warn('[DataService] syncOfflinePendingOrders error:', e);
@@ -13495,12 +13535,24 @@ class QuickBiteDataService {
       const snapshotMaxTs = hasValidCutoff
         ? riderOrders.map(getOrderSettlementTs).filter(ts => ts <= cutoffTs).reduce((mx, ts) => Math.max(mx, ts), 0)
         : maxOrderTs;
-      // Guard against device clock drift so paidTime covers settled orders, while never swallowing post-modal deliveries
-      const paidTime = (hasValidCutoff && earliestPostCutoffTs > 0)
-        ? Math.max(snapshotMaxTs, Math.min(cutoffTs, earliestPostCutoffTs - 1))
-        : Math.max(Date.now(), maxOrderTs + 1000);
       const shiftStartMs = typeof this.getShiftStartTimeMs === 'function' ? this.getShiftStartTimeMs() : 0;
       const prevPaidTs = this._parseSettlementTs(riders[idx].payoutPaidAt ?? riders[idx].payout_paid_at);
+      const prePersistedPaidAt = Number(options?.prePersistedPaidAt);
+      const hasPrePersistedPaidAt = Number.isFinite(prePersistedPaidAt) && prePersistedPaidAt > 0;
+      // Guard against device clock drift so paidTime covers settled orders, while never swallowing post-modal deliveries
+      let paidTime;
+      if (hasPrePersistedPaidAt) {
+        paidTime = prePersistedPaidAt;
+      } else if (hasValidCutoff) {
+        paidTime = earliestPostCutoffTs > 0
+          ? Math.max(snapshotMaxTs, Math.min(cutoffTs, earliestPostCutoffTs - 1))
+          : Math.max(snapshotMaxTs, cutoffTs);
+        if (shiftStartMs > 0 && paidTime < shiftStartMs && prevPaidTs < shiftStartMs && earliestPostCutoffTs === 0) {
+          paidTime = Math.min(Date.now(), shiftStartMs);
+        }
+      } else {
+        paidTime = Math.max(Date.now(), maxOrderTs + 1000);
+      }
       const isSameShift = Boolean(shiftStartMs && prevPaidTs >= shiftStartMs);
       const prevAmount = isSameShift ? Number(riders[idx].payoutAmountPaid || 0) : 0;
       const settledAmount = (amount !== undefined && amount !== null && amount !== '' && !isNaN(Number(amount)))
@@ -13517,16 +13569,16 @@ class QuickBiteDataService {
       this.saveRiders(riders);
       this.saveOrUpdateRider(riders[idx]);
       let serverPromise = null;
-      if (this.isStaffAuthorized() || (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token')))) {
-        const expectedLastPaidAtParam = (options?.expectedLastPaidAt !== undefined && options?.expectedLastPaidAt !== null)
+      if (!hasPrePersistedPaidAt && (this.isStaffAuthorized() || (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token'))))) {
+        const casExpectedPaidAt = (options?.expectedLastPaidAt !== undefined && options?.expectedLastPaidAt !== null)
           ? Number(options.expectedLastPaidAt)
-          : undefined;
+          : prevPaidTs;
         serverPromise = this._adminStoreAction('record_rider_payout', {
           riderPin: cleanPin,
           paidAt: paidTime,
           amount: newPaidAmount,
           payoutMethod: normalizedMethod,
-          ...(expectedLastPaidAtParam !== undefined && Number.isFinite(expectedLastPaidAtParam) ? { expectedLastPaidAt: expectedLastPaidAtParam } : {}),
+          ...(Number.isFinite(casExpectedPaidAt) ? { expectedLastPaidAt: casExpectedPaidAt } : {}),
           ...(cleanUtr ? { utr: cleanUtr } : {})
         }).catch(err => {
           console.warn('[DataService] Background record_rider_payout error:', err?.message || err);

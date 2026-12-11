@@ -1173,6 +1173,130 @@ export function cleanPhone(phone) {
   return digits.length >= 10 ? digits.slice(-10) : '';
 }
 
+const payoutRollbackSnapshotCache = new Map();
+
+function prunePayoutRollbackCache() {
+  const now = Date.now();
+  for (const [k, entry] of payoutRollbackSnapshotCache.entries()) {
+    if (!entry || (now - (Number(entry.ts) || 0)) > 7 * 24 * 3600 * 1000) {
+      payoutRollbackSnapshotCache.delete(k);
+    }
+  }
+  while (payoutRollbackSnapshotCache.size > 200) {
+    const firstKey = payoutRollbackSnapshotCache.keys().next().value;
+    if (!firstKey) break;
+    payoutRollbackSnapshotCache.delete(firstKey);
+  }
+}
+
+function getRidersRosterStore(sb) {
+  if (!sb || typeof sb.from !== 'function') return null;
+  const tbl = sb.from('store_settings');
+  if (!tbl || typeof tbl.select !== 'function' || typeof tbl.eq !== 'function') return null;
+  return tbl;
+}
+
+async function readPayoutSnapshotsState(sb) {
+  const tbl = getRidersRosterStore(sb);
+  if (!tbl) return null;
+  const { data: row } = await tbl
+    .select('settings')
+    .eq('id', 'riders_roster')
+    .maybeSingle();
+  const curSettings = (row?.settings && typeof row.settings === 'object' && !Array.isArray(row.settings))
+    ? { ...row.settings }
+    : {};
+  const map = (curSettings.payoutRollbackSnapshots && typeof curSettings.payoutRollbackSnapshots === 'object')
+    ? { ...curSettings.payoutRollbackSnapshots }
+    : {};
+  return { tbl, curSettings, map };
+}
+
+export async function savePayoutRollbackSnapshot({
+  transferId,
+  riderPin,
+  prevPaidAt = null,
+  prevAmountPaid = 0,
+  prevMethodPref = 'cash',
+  amount = 0,
+  newPaidAt = null,
+  sb = null
+}) {
+  const cleanTid = String(transferId || '').trim();
+  const cleanPin = String(riderPin || '').trim();
+  if (!cleanTid || !cleanPin) return null;
+  const entry = {
+    transferId: cleanTid,
+    riderPin: cleanPin,
+    prevPaidAt: (prevPaidAt !== null && prevPaidAt !== undefined && Number(prevPaidAt) > 0) ? Number(prevPaidAt) : null,
+    prevAmountPaid: Math.max(0, Number(prevAmountPaid) || 0),
+    prevMethodPref: String(prevMethodPref || 'cash'),
+    amount: Math.max(0, Number(amount) || 0),
+    newPaidAt: (newPaidAt !== null && newPaidAt !== undefined && Number(newPaidAt) > 0) ? Number(newPaidAt) : null,
+    reverted: false,
+    ts: Date.now()
+  };
+  prunePayoutRollbackCache();
+  payoutRollbackSnapshotCache.set(cleanTid, entry);
+
+  try {
+    const state = await readPayoutSnapshotsState(sb);
+    if (state && typeof state.tbl.upsert === 'function') {
+      const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+      const prunedMap = {};
+      const sortedEntries = Object.entries(state.map)
+        .filter(([, v]) => v && (Number(v.ts) || 0) >= cutoff)
+        .sort((a, b) => (Number(a[1]?.ts) || 0) - (Number(b[1]?.ts) || 0))
+        .slice(-49);
+      for (const [k, v] of sortedEntries) prunedMap[k] = v;
+      prunedMap[cleanTid] = entry;
+      await sb.from('store_settings').upsert({
+        id: 'riders_roster',
+        settings: { ...state.curSettings, payoutRollbackSnapshots: prunedMap },
+        updated_at: new Date().toISOString()
+      });
+    }
+  } catch {}
+  return entry;
+}
+
+async function loadPayoutRollbackSnapshot(transferId, sb = null) {
+  const cleanTid = String(transferId || '').trim();
+  if (!cleanTid) return null;
+  const cached = payoutRollbackSnapshotCache.get(cleanTid);
+  if (cached) return cached;
+  try {
+    const state = await readPayoutSnapshotsState(sb);
+    const snap = state?.map?.[cleanTid] || null;
+    if (snap) {
+      payoutRollbackSnapshotCache.set(cleanTid, snap);
+      return snap;
+    }
+  } catch {}
+  return null;
+}
+
+async function markPayoutRollbackSnapshotReverted(transferId, sb = null) {
+  const cleanTid = String(transferId || '').trim();
+  if (!cleanTid) return;
+  const cached = payoutRollbackSnapshotCache.get(cleanTid);
+  if (cached) {
+    cached.reverted = true;
+    payoutRollbackSnapshotCache.set(cleanTid, cached);
+  }
+  try {
+    const state = await readPayoutSnapshotsState(sb);
+    if (state && state.map[cleanTid] && typeof state.tbl.upsert === 'function') {
+      state.map[cleanTid] = { ...state.map[cleanTid], reverted: true };
+      await sb.from('store_settings').upsert({
+        id: 'riders_roster',
+        settings: { ...state.curSettings, payoutRollbackSnapshots: state.map },
+        updated_at: new Date().toISOString()
+      });
+    }
+  } catch {}
+}
+
 export async function recordVerifiedCashfreePayoutWebhook({
   transferId,
   transferStatus,
@@ -1224,12 +1348,74 @@ export async function recordVerifiedCashfreePayoutWebhook({
   }
 
   if (['FAILED', 'REJECTED', 'REVERSED'].includes(upperStatus)) {
-    const { error } = await sb.from('riders').update({
+    const snapshot = await loadPayoutRollbackSnapshot(transferId, sb);
+    if (snapshot?.reverted) {
+      return { updated: false, idempotent: true, riderPin, status: upperStatus };
+    }
+
+    let existing = null;
+    try {
+      const ridersTable = sb.from('riders');
+      if (ridersTable && typeof ridersTable.select === 'function') {
+        const { data } = await ridersTable
+          .select('pin, payout_paid_at, payout_amount_paid, payout_method_pref')
+          .eq('pin', riderPin)
+          .maybeSingle();
+        existing = data || null;
+      }
+    } catch {}
+
+    const failedAmt = Number(amount) || Number(snapshot?.amount) || 0;
+    let rollbackPatch = {
       payout_paid_at: null,
       payout_amount_paid: 0
-    }).eq('pin', riderPin);
+    };
+
+    if (snapshot) {
+      const currentPaidMs = Number(existing?.payout_paid_at) || 0;
+      const basePaidAmt = (existing && existing.payout_amount_paid !== undefined && existing.payout_amount_paid !== null)
+        ? (Number(existing.payout_amount_paid) || 0)
+        : (Number(snapshot.prevAmountPaid) + failedAmt);
+      const nextAmt = failedAmt > 0
+        ? Math.max(0, Math.round((basePaidAmt - failedAmt) * 100) / 100)
+        : Math.max(0, Number(snapshot.prevAmountPaid) || 0);
+      const newerSettlementOccurred = Boolean(
+        existing &&
+        snapshot.newPaidAt &&
+        currentPaidMs > Number(snapshot.newPaidAt) + 1000
+      );
+      if (newerSettlementOccurred) {
+        rollbackPatch = {
+          payout_paid_at: currentPaidMs || null,
+          payout_amount_paid: nextAmt
+        };
+      } else {
+        const restoredPaidAt = (snapshot.prevPaidAt && nextAmt > 0) ? Number(snapshot.prevPaidAt) : null;
+        rollbackPatch = {
+          payout_paid_at: restoredPaidAt,
+          payout_amount_paid: restoredPaidAt ? nextAmt : 0,
+          ...(restoredPaidAt && snapshot.prevMethodPref ? { payout_method_pref: snapshot.prevMethodPref } : {})
+        };
+      }
+    } else if (existing) {
+      const currentPaidAmt = Number(existing.payout_amount_paid) || 0;
+      const remainingAmt = (failedAmt > 0 && currentPaidAmt > failedAmt)
+        ? Math.max(0, Math.round((currentPaidAmt - failedAmt) * 100) / 100)
+        : 0;
+      if (remainingAmt > 0) {
+        rollbackPatch = {
+          payout_paid_at: existing.payout_paid_at || null,
+          payout_amount_paid: remainingAmt
+        };
+      }
+    }
+
+    const { error } = await sb.from('riders').update(rollbackPatch).eq('pin', riderPin);
     if (error) throw error;
-    return { updated: true, riderPin, status: upperStatus };
+    if (snapshot) {
+      await markPayoutRollbackSnapshotReverted(transferId, sb);
+    }
+    return { updated: true, riderPin, status: upperStatus, restoredPatch: rollbackPatch };
   }
 
   return { updated: false, riderPin, status: upperStatus };
