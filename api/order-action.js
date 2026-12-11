@@ -86,6 +86,11 @@ let codCornersCache = null;
 let codCornersCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
 const syncOrdersCacheByKey = new Map();
+const UNSETTLED_RIDER_ORDER_COLUMNS = 'id,created_at,delivered_at,claimed_at,rider_assigned_at,status,status_label,step_index,eta,customer_name,customer_phone,user_id,delivery_address,pickup_code,lat,lng,address_details,total,payment_method,payment_status,is_paid_online,doorstep_upi,cash_collected,cf_order_id,cf_payment_id,cf_payment_status,assigned_rider_pin,assigned_rider_name,assigned_rider_phone,assigned_rider_vehicle,rider_notes,cancellation_reason,tip_amount,order_scope,corner_statuses,pickup_location_type,pickup_corner_id,settled_corners';
+const UNSETTLED_ORDERS_MAX_LOOKBACK_MS = 180 * 24 * 60 * 60 * 1000;
+const OWNER_UNSETTLED_SETTLEMENT_STALE_MS = 46 * 60 * 60 * 1000;
+const UNSETTLED_ORDERS_CACHE_TTL_MS = 120000;
+const unsettledOrdersCacheByKey = new Map();
 let lastPendingCashfreeSweepAt = 0;
 let pendingCashfreeEmptyUntil = 0;
 
@@ -199,6 +204,9 @@ export function invalidateOrderActionMemoryCache(options = {}) {
   }
   if (options?.preserveSyncOrders !== true) {
     syncOrdersCacheByKey.clear();
+  }
+  if (!(options?.preserveSyncOrders === true && options?.invalidateSettings === true)) {
+    unsettledOrdersCacheByKey.clear();
   }
   riderProfileCache.clear();
   if (options?.invalidateRiderDuty === true) {
@@ -463,6 +471,194 @@ function parseOrderCreatedAtMs(val) {
   if (/^\d+$/.test(str)) return Number(str);
   const parsed = Date.parse(str);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function parseSettlementCutoffMs(val) {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val === 'number') return Number.isFinite(val) && val > 0 ? val : 0;
+  const str = String(val).trim();
+  if (!str) return 0;
+  if (/^\d+$/.test(str)) {
+    const n = Number(str);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function getOrderSettlementTimestampMs(order) {
+  if (!order) return 0;
+  return parseSettlementCutoffMs(
+    order.delivered_at ?? order.deliveredAt ??
+    order.address_details?.undeliveredAt ?? order.addressDetails?.undeliveredAt ??
+    order.undelivered_at ?? order.undeliveredAt ??
+    order.claimed_at ?? order.claimedAt ??
+    order.created_at ?? order.createdAt
+  );
+}
+
+function isOrderCodForCashSettlement(order) {
+  if (!order) return false;
+  if (order.doorstep_upi === true || order.doorstepUpi === true) return false;
+  if (order.is_paid_online === true || order.isPaidOnline === true) return false;
+  if (String(order.cf_payment_status || order.cfPaymentStatus || '').trim().toUpperCase() === 'SUCCESS') return false;
+  if (order.address_details?.paidMidDelivery === true || order.addressDetails?.paidMidDelivery === true) return false;
+  const pay = String(order.payment_method || order.paymentMethod || '').toLowerCase();
+  if (pay.includes('online') || pay.includes('upi') || pay.includes('card') || pay.includes('prepaid')) {
+    return false;
+  }
+  return pay.includes('cash') || pay.includes('cod') || !pay;
+}
+
+function isOrderUnsettledForRiderRow(order, riderRow, now = Date.now()) {
+  if (!order) return false;
+  const status = String(order.status || '').trim().toLowerCase();
+  if (status !== 'delivered' && status !== 'undelivered') return false;
+  const effTs = getOrderSettlementTimestampMs(order);
+  if (!effTs || (now - effTs) > UNSETTLED_ORDERS_MAX_LOOKBACK_MS) return false;
+  if (!riderRow) return true;
+  const payTs = parseSettlementCutoffMs(riderRow.payout_paid_at ?? riderRow.payoutPaidAt);
+  const cashTs = parseSettlementCutoffMs(riderRow.cash_settled_at ?? riderRow.cashSettledAt ?? riderRow.cashTakenAt);
+  if (!payTs || effTs > payTs) return true;
+  if (status === 'delivered' && isOrderCodForCashSettlement(order)) {
+    return !cashTs || effTs > cashTs;
+  }
+  return false;
+}
+
+function getRiderMinSettlementCutoffMs(riderRow) {
+  if (!riderRow) return 0;
+  const payTs = parseSettlementCutoffMs(riderRow.payout_paid_at ?? riderRow.payoutPaidAt);
+  const cashTs = parseSettlementCutoffMs(riderRow.cash_settled_at ?? riderRow.cashSettledAt ?? riderRow.cashTakenAt);
+  if (payTs > 0 && cashTs > 0) return Math.min(payTs, cashTs);
+  return 0;
+}
+
+function mergeUniqueOrdersById(baseOrders, extraOrders) {
+  const merged = Array.isArray(baseOrders) ? [...baseOrders] : [];
+  if (!Array.isArray(extraOrders) || extraOrders.length === 0) return merged;
+  const seen = new Set(merged.map(r => String(r?.id || '').trim()).filter(Boolean));
+  for (const r of extraOrders) {
+    const id = String(r?.id || '').trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      merged.push(r);
+    }
+  }
+  return merged;
+}
+
+async function fetchTargetedUnsettledOrders({ sb, role, riderPin = '', recentCutoffMs, now = Date.now(), bypassCache = false }) {
+  if (!sb || typeof sb.from !== 'function') return [];
+  const cleanPin = String(riderPin || '').trim();
+  const cacheKey = role === 'rider' ? `rider:${cleanPin}` : 'owner:unsettled';
+  if (!bypassCache) {
+    const cached = unsettledOrdersCacheByKey.get(cacheKey);
+    if (cached && (now - cached.cachedAt) < UNSETTLED_ORDERS_CACHE_TTL_MS && Math.abs(now - cached.recentCutoffRefNow) < 60000) {
+      return cached.orders;
+    }
+  }
+
+  const riderMap = new Map();
+  let targetPins = [];
+
+  if (role === 'rider') {
+    if (!cleanPin || !/^[A-Za-z0-9_-]+$/.test(cleanPin)) return [];
+    let riderRow = null;
+    const cachedProf = !bypassCache ? riderProfileCache.get(`rider:${cleanPin}`) : null;
+    if (cachedProf && (now - cachedProf.cachedAt) < RIDER_PROFILE_CACHE_TTL_MS && Array.isArray(cachedProf.riders) && cachedProf.riders[0]) {
+      riderRow = cachedProf.riders[0];
+    } else {
+      try {
+        const { data: rRow } = await sb
+          .from('riders')
+          .select('pin,status,payout_paid_at,cash_settled_at')
+          .eq('pin', cleanPin)
+          .maybeSingle();
+        if (rRow) riderRow = rRow;
+      } catch {}
+    }
+    if (riderRow) {
+      riderMap.set(cleanPin, riderRow);
+      const minCutoff = getRiderMinSettlementCutoffMs(riderRow);
+      if (minCutoff >= recentCutoffMs) {
+        unsettledOrdersCacheByKey.set(cacheKey, { orders: [], cachedAt: now, recentCutoffRefNow: now });
+        return [];
+      }
+    }
+    targetPins = [cleanPin];
+  } else if (role === 'owner') {
+    try {
+      const { data: rRows } = await sb
+        .from('riders')
+        .select('pin,status,payout_paid_at,cash_settled_at');
+      const staleCutoff = now - OWNER_UNSETTLED_SETTLEMENT_STALE_MS;
+      for (const r of (rRows || [])) {
+        const pin = String(r?.pin || '').trim();
+        if (!pin || !/^[A-Za-z0-9_-]+$/.test(pin)) continue;
+        const payTs = parseSettlementCutoffMs(r.payout_paid_at);
+        const cashTs = parseSettlementCutoffMs(r.cash_settled_at);
+        if (!payTs || payTs < staleCutoff || !cashTs || cashTs < staleCutoff) {
+          riderMap.set(pin, r);
+          targetPins.push(pin);
+        }
+      }
+    } catch {}
+    if (targetPins.length === 0) {
+      unsettledOrdersCacheByKey.set(cacheKey, { orders: [], cachedAt: now, recentCutoffRefNow: now });
+      return [];
+    }
+  } else {
+    return [];
+  }
+
+  let minQueryCutoff = Infinity;
+  for (const pin of targetPins) {
+    const r = riderMap.get(pin);
+    const minC = r ? getRiderMinSettlementCutoffMs(r) : 0;
+    if (minC === 0) {
+      minQueryCutoff = 0;
+      break;
+    }
+    if (minC < minQueryCutoff) minQueryCutoff = minC;
+  }
+  if (!Number.isFinite(minQueryCutoff)) minQueryCutoff = 0;
+
+  let query = sb
+    .from('orders')
+    .select(UNSETTLED_RIDER_ORDER_COLUMNS)
+    .in('status', ['delivered', 'undelivered'])
+    .lt('created_at', recentCutoffMs)
+    .order('created_at', { ascending: false })
+    .limit(role === 'rider' ? 100 : 200);
+
+  if (targetPins.length === 1) {
+    query = query.eq('assigned_rider_pin', targetPins[0]);
+  } else {
+    query = query.in('assigned_rider_pin', targetPins);
+  }
+
+  if (minQueryCutoff > 0) {
+    const sqlSlackFloor = Math.max(0, minQueryCutoff - 4 * 60 * 60 * 1000);
+    query = query.or(`delivered_at.gt.${minQueryCutoff},and(delivered_at.is.null,created_at.gte.${sqlSlackFloor})`);
+  } else {
+    query = query.gte('created_at', now - UNSETTLED_ORDERS_MAX_LOOKBACK_MS);
+  }
+
+  let extraOrders = [];
+  try {
+    const { data: uRows, error: uErr } = await query;
+    if (!uErr && Array.isArray(uRows)) {
+      extraOrders = uRows.filter(o => {
+        const oPin = String(o?.assigned_rider_pin || '').trim();
+        const rRow = riderMap.get(oPin) || null;
+        return isOrderUnsettledForRiderRow(o, rRow, now);
+      });
+    }
+  } catch {}
+
+  unsettledOrdersCacheByKey.set(cacheKey, { orders: extraOrders, cachedAt: now, recentCutoffRefNow: now });
+  return extraOrders;
 }
 
 function isOrderStatusActive(status) {
@@ -1414,8 +1610,13 @@ export default async function handler(req, res) {
 
       if (action === 'sync_orders') {
         const syncMode = body.mode === 'recent' ? 'recent' : (body.mode === 'history' ? 'history' : 'full');
-        const recentCutoffMs = Date.now() - RECENT_ORDERS_LOOKBACK_MS;
+        const now = Date.now();
+        const recentCutoffMs = now - RECENT_ORDERS_LOOKBACK_MS;
+        const riderPin = auth.payload?.role === 'rider' ? String(auth.payload.riderPin || '').trim() : '';
+        const wantsRiderUnsettled = auth.payload?.role === 'rider' && syncMode === 'recent' && Boolean(riderPin);
+        const wantsOwnerUnsettled = auth.payload?.role === 'owner' && syncMode === 'recent' && body.includeUnsettled === true;
         let effectiveTestOrders = testOrders;
+        let testUnsettledCount = 0;
         if (syncMode === 'recent') {
           effectiveTestOrders = testOrders.filter(o => {
             if (!o || o.status === 'pending_payment') return false;
@@ -1423,6 +1624,41 @@ export default async function handler(req, res) {
             const ts = parseOrderCreatedAtMs(o.created_at ?? o.createdAt);
             return ts === 0 || ts >= recentCutoffMs;
           });
+          if (wantsRiderUnsettled || wantsOwnerUnsettled) {
+            const simRiders = Array.isArray(body.simulateRiders) ? body.simulateRiders : [];
+            const simRiderMap = new Map();
+            const staleCutoff = now - OWNER_UNSETTLED_SETTLEMENT_STALE_MS;
+            if (wantsRiderUnsettled) {
+              const rRow = simRiders.find(r => String(r?.pin || '').trim() === riderPin) || null;
+              if (rRow) simRiderMap.set(riderPin, rRow);
+            } else {
+              for (const r of simRiders) {
+                const pin = String(r?.pin || '').trim();
+                if (!pin) continue;
+                const payTs = parseSettlementCutoffMs(r.payout_paid_at ?? r.payoutPaidAt);
+                const cashTs = parseSettlementCutoffMs(r.cash_settled_at ?? r.cashSettledAt ?? r.cashTakenAt);
+                if (!payTs || payTs < staleCutoff || !cashTs || cashTs < staleCutoff) {
+                  simRiderMap.set(pin, r);
+                }
+              }
+            }
+            const extraUnsettled = testOrders.filter(o => {
+              if (!o || o.status === 'pending_payment') return false;
+              const oPin = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
+              if (!oPin) return false;
+              if (wantsRiderUnsettled) {
+                if (oPin !== riderPin) return false;
+                return isOrderUnsettledForRiderRow(o, simRiderMap.get(riderPin) || null, now);
+              }
+              if (simRiders.length > 0) {
+                const rRow = simRiderMap.get(oPin);
+                return rRow ? isOrderUnsettledForRiderRow(o, rRow, now) : false;
+              }
+              return isOrderUnsettledForRiderRow(o, null, now);
+            });
+            testUnsettledCount = extraUnsettled.length;
+            effectiveTestOrders = mergeUniqueOrdersById(effectiveTestOrders, extraUnsettled);
+          }
         }
         if (auth.payload?.role === 'corner') {
           const cid = String(auth.payload.cornerId || '').trim().toLowerCase();
@@ -1435,7 +1671,6 @@ export default async function handler(req, res) {
           return res.status(200).json({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
         }
         if (auth.payload?.role === 'rider') {
-          const riderPin = String(auth.payload.riderPin || '').trim();
           const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
           const filtered = effectiveTestOrders
             .filter(o => {
@@ -1449,9 +1684,23 @@ export default async function handler(req, res) {
               delete copy.trackingToken;
               return copy;
             });
-          return res.status(200).json({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
+          return res.status(200).json({
+            success: true,
+            orders: filtered,
+            version: 1,
+            mode: syncMode,
+            cutoffMs: syncMode === 'recent' ? recentCutoffMs : null,
+            ...(wantsRiderUnsettled ? { unsettledBackfilled: true, unsettledCount: testUnsettledCount } : {})
+          });
         }
-        return res.status(200).json({ success: true, orders: effectiveTestOrders, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
+        return res.status(200).json({
+          success: true,
+          orders: effectiveTestOrders,
+          version: 1,
+          mode: syncMode,
+          cutoffMs: syncMode === 'recent' ? recentCutoffMs : null,
+          ...(wantsOwnerUnsettled ? { unsettledBackfilled: true, unsettledCount: testUnsettledCount } : {})
+        });
       }
 
       if (action === 'corner_order_action') {
@@ -2452,13 +2701,33 @@ export default async function handler(req, res) {
           ? SYNC_ORDERS_HISTORY_CACHE_TTL_MS
           : (hasRecentActiveOrderInMemory(now) ? SYNC_ORDERS_CACHE_TTL_MS : SYNC_ORDERS_IDLE_CACHE_TTL_MS);
 
+        const riderPinForSync = auth.payload?.role === 'rider' ? String(auth.payload.riderPin || '').trim() : '';
+        const wantsRiderUnsettled = auth.payload?.role === 'rider' && syncMode === 'recent' && Boolean(riderPinForSync);
+        const wantsOwnerUnsettled = auth.payload?.role === 'owner' && syncMode === 'recent' && body.includeUnsettled === true;
+        const wantsTargetedUnsettled = wantsRiderUnsettled || wantsOwnerUnsettled;
+        let targetedUnsettledOrders = [];
+        let unsettledVersion = '0';
+        if (wantsTargetedUnsettled) {
+          targetedUnsettledOrders = await fetchTargetedUnsettledOrders({
+            sb,
+            role: auth.payload.role,
+            riderPin: riderPinForSync,
+            recentCutoffMs,
+            now,
+            bypassCache: body.bypassUnsettledCache === true
+          });
+          unsettledVersion = String(computeOrdersVersion(targetedUnsettledOrders));
+        }
+        const buildClientVersion = (baseVer) => (wantsTargetedUnsettled ? `${baseVer}_u:${unsettledVersion}` : String(baseVer || '0'));
+
         let sourceOrders = null;
         let resolvedVersion = '0';
         const ramHit = syncOrdersCacheByKey.get(cacheKey);
         if (ramHit && (now - ramHit.cachedAt < syncTtlMs) && limit <= ramHit.limit) {
           resolvedVersion = String(ramHit.version);
-          if (clientVersion && clientVersion === resolvedVersion) {
-            return res.status(200).json({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode });
+          const effectiveResolvedVersion = buildClientVersion(resolvedVersion);
+          if (clientVersion && clientVersion === effectiveResolvedVersion) {
+            return res.status(200).json({ success: true, unchanged: true, version: effectiveResolvedVersion, mode: syncMode });
           }
           sourceOrders = (syncMode === 'history' && limit >= cacheBucket && ramHit.orders.length > limit)
             ? ramHit.orders
@@ -2532,8 +2801,9 @@ export default async function handler(req, res) {
           });
           updateActiveOrderTracker(rows, now);
 
-          if (clientVersion && clientVersion === resolvedVersion) {
-            return res.status(200).json({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode });
+          const effectiveResolvedVersion = buildClientVersion(resolvedVersion);
+          if (clientVersion && clientVersion === effectiveResolvedVersion) {
+            return res.status(200).json({ success: true, unchanged: true, version: effectiveResolvedVersion, mode: syncMode });
           }
           sourceOrders = supplementalHistoryFetched ? rows : rows.slice(0, limit);
         }
@@ -2553,12 +2823,14 @@ export default async function handler(req, res) {
           const filteredCornerOrders = (sourceOrders || [])
             .filter(o => o && o.status !== 'pending_payment' && extractOrderCornerIds(o).includes(tokenCid))
             .map(o => projectOrderForCorner(o, tokenCid, pricingMap));
-          return res.status(200).json({ success: true, orders: filteredCornerOrders, version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
+          return res.status(200).json({ success: true, orders: filteredCornerOrders, version: buildClientVersion(resolvedVersion), mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
         }
 
         if (auth.payload?.role === 'rider') {
           const riderPin = String(auth.payload.riderPin || '').trim();
-          let riderOrdersSource = sourceOrders;
+          let riderOrdersSource = wantsRiderUnsettled && targetedUnsettledOrders.length > 0
+            ? mergeUniqueOrdersById(sourceOrders, targetedUnsettledOrders)
+            : sourceOrders;
           if (syncMode === 'history' && riderPin && /^[A-Za-z0-9_-]+$/.test(riderPin) && sourceOrders.length >= limit) {
             try {
               const { data: riderExtra, error: riderExtraErr } = await sb
@@ -2569,7 +2841,7 @@ export default async function handler(req, res) {
                 .order('created_at', { ascending: false })
                 .limit(500);
               if (!riderExtraErr && Array.isArray(riderExtra) && riderExtra.length > 0) {
-                const merged = [...sourceOrders];
+                const merged = [...riderOrdersSource];
                 const seen = new Set(merged.map(r => String(r?.id || '')));
                 for (const r of riderExtra) {
                   const id = String(r?.id || '');
@@ -2582,10 +2854,27 @@ export default async function handler(req, res) {
               }
             } catch (_) {}
           }
-          return res.status(200).json({ success: true, orders: filterOrdersForRider(riderOrdersSource, riderPin), version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
+          return res.status(200).json({
+            success: true,
+            orders: filterOrdersForRider(riderOrdersSource, riderPin),
+            version: buildClientVersion(resolvedVersion),
+            mode: syncMode,
+            cutoffMs: syncMode === 'recent' ? recentCutoffMs : null,
+            ...(wantsRiderUnsettled ? { unsettledBackfilled: true, unsettledCount: targetedUnsettledOrders.length } : {})
+          });
         }
 
-        return res.status(200).json({ success: true, orders: sourceOrders, version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
+        const responseOrders = wantsOwnerUnsettled && targetedUnsettledOrders.length > 0
+          ? mergeUniqueOrdersById(sourceOrders, targetedUnsettledOrders)
+          : sourceOrders;
+        return res.status(200).json({
+          success: true,
+          orders: responseOrders,
+          version: buildClientVersion(resolvedVersion),
+          mode: syncMode,
+          cutoffMs: syncMode === 'recent' ? recentCutoffMs : null,
+          ...(wantsOwnerUnsettled ? { unsettledBackfilled: true, unsettledCount: targetedUnsettledOrders.length } : {})
+        });
       }
 
       case 'sync_rider_profile': {

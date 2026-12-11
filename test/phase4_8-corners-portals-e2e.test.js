@@ -44,7 +44,7 @@ test('Phase 5: /corner partner portal routing, 2-mode stock UI, isolation & Play
   assert.match(viteConfig, /'\/corner':\s*'\/corner\.html'/);
   assert.match(viteConfig, /corner:\s*resolve\(__dirname,\s*'corner\.html'\)/);
   assert.ok(swJs.includes("'/corner.html'"));
-  assert.equal(manifestCorner.start_url, '/corner.html');
+  assert.equal(manifestCorner.start_url, '/corner');
   assert.ok(manifestCorner.icons.every(i => i.purpose === 'any' || i.purpose === 'maskable'));
 
   // Strict UI minimalism & two out-of-stock modes

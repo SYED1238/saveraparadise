@@ -125,6 +125,8 @@ let isPayoutSettingsOpen = false;
 let lastFleetTabSyncAt = 0;
 let ownerHistoryLoaded = false;
 let ownerHistoryLoadPromise = null;
+let ownerSettlementsLoaded = false;
+let ownerSettlementsLoadPromise = null;
 let activeModalOrder = null;
 let activeOwnerReturnOrderId = null;
 let selectedOwnerReturnReason = 'Rider called: Customer did not answer calls';
@@ -172,6 +174,29 @@ async function ensureOwnerHistoricalOrdersLoaded(force = false) {
     }
   })();
   return ownerHistoryLoadPromise;
+}
+
+async function ensureOwnerSettlementOrdersLoaded(force = false) {
+  if ((ownerSettlementsLoaded || ownerHistoryLoaded) && !force) return true;
+  if (ownerSettlementsLoadPromise) return ownerSettlementsLoadPromise;
+  ownerSettlementsLoadPromise = (async () => {
+    try {
+      if (typeof dataService.syncUnsettledSettlementOrders === 'function') {
+        await dataService.syncUnsettledSettlementOrders(true, { bypassCache: Boolean(force) });
+        const hasFlag = '_hasLoadedUnsettledSettlements' in dataService;
+        const ok = hasFlag ? Boolean(dataService._hasLoadedUnsettledSettlements) : true;
+        ownerSettlementsLoaded = ok;
+        return ok;
+      }
+      return ensureOwnerHistoricalOrdersLoaded(force);
+    } catch (err) {
+      console.warn('[Owner] Targeted unsettled settlement sync failed:', err?.message || err);
+      return false;
+    } finally {
+      ownerSettlementsLoadPromise = null;
+    }
+  })();
+  return ownerSettlementsLoadPromise;
 }
 
 // --- CALENDAR & HISTORICAL AUDIT STATE ---
@@ -807,12 +832,17 @@ function unlockOwnerPortal() {
       const pTs = parseOrderTimestampMs(r.payoutPaidAt ?? r.payout_paid_at);
       return !cTs || cTs < cutoff || !pTs || pTs < cutoff;
     });
-    const isSettlementOrReportTab = activeView === 'view-fleet' || activeView === 'view-cash' || activeView === 'view-payouts' || activeView === 'view-reports';
-    if (
-      !ownerHistoryLoaded &&
-      (needsSettlementHist || hasUnsettledInactiveRider || isSettlementOrReportTab)
-    ) {
+    const isSettlementTab = activeView === 'view-fleet' || activeView === 'view-cash' || activeView === 'view-payouts';
+    if (!ownerHistoryLoaded && activeView === 'view-reports') {
       ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+        if (loaded) renderDashboard();
+      });
+    } else if (
+      !ownerSettlementsLoaded &&
+      !ownerHistoryLoaded &&
+      (needsSettlementHist || hasUnsettledInactiveRider || isSettlementTab)
+    ) {
+      ensureOwnerSettlementOrdersLoaded().then((loaded) => {
         if (loaded) renderDashboard();
       });
     }
@@ -4014,13 +4044,16 @@ function switchOwnerView(viewId, recordStep = true) {
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
   renderDashboard();
-  if (
-    viewId === 'view-reports' ||
+  if (viewId === 'view-reports') {
+    ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+      if (loaded) renderDashboard();
+    });
+  } else if (
     viewId === 'view-fleet' ||
     viewId === 'view-cash' ||
     viewId === 'view-payouts'
   ) {
-    ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+    ensureOwnerSettlementOrdersLoaded().then((loaded) => {
       if (loaded) renderDashboard();
     });
   }
@@ -4828,7 +4861,8 @@ export function renderKmPayoutsView(orders) {
         : riderOrders.filter(o => String(o?.status || '').toLowerCase() === 'undelivered').length;
       const hasUnpaidPriorShift = (isLiveShift && payoutSummary) ? Boolean(payoutSummary.hasUnpaidPriorShift) : false;
       const priorUnpaidCount = (isLiveShift && payoutSummary) ? safeNumber(payoutSummary.priorUnpaidCount) : 0;
-      const needsHistSync = Boolean(isLiveShift && !ownerHistoryLoaded && (!paidTs || paidTs < (Date.now() - 46 * 60 * 60 * 1000)));
+      const settlementsReady = Boolean(ownerHistoryLoaded || ownerSettlementsLoaded || dataService._hasLoadedFullOrderHistory || dataService._hasLoadedUnsettledSettlements);
+      const needsHistSync = Boolean(isLiveShift && !settlementsReady && (!paidTs || paidTs < (Date.now() - 46 * 60 * 60 * 1000)));
 
       return {
         pin: riderPinStr,
@@ -4863,7 +4897,7 @@ export function renderKmPayoutsView(orders) {
       const priorBadgeLabel = st.hasUnpaidPriorShift
         ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
         : 'Unpaid';
-      const isLoadingHist = Boolean(ownerHistoryLoadPromise);
+      const isLoadingHist = Boolean(ownerHistoryLoadPromise || ownerSettlementsLoadPromise);
       const isPaidViaUpi = st.paidMethod === 'upi_direct' || st.paidMethod === 'cashfree_upi' || st.paidMethod === 'upi';
       const paidMethodTag = isPaidViaUpi ? 'via UPI' : 'via Cash';
       const paidRefSuffix = st.paidRef ? ` • ${escapeHtml(st.paidRef)}` : '';
@@ -5070,7 +5104,7 @@ export function renderKmPayoutsView(orders) {
     document.querySelectorAll('.btn-retry-payout-history').forEach(btn => {
       btn.onclick = (e) => {
         e.stopPropagation();
-        ensureOwnerHistoricalOrdersLoaded(true).then(() => renderDashboard());
+        ensureOwnerSettlementOrdersLoaded(true).then(() => renderDashboard());
       };
     });
 

@@ -371,6 +371,7 @@ const initDeliveryApp = () => {
   let currentDoorstepCashfreeSession = null;
   let doorstepPollTimer = null;
   let isSubmittingDelivery = false;
+  let isInitialRiderBalanceSyncing = false;
 
   // Cash Summary Modal Elements
   const modalCashBackdrop = document.getElementById('modal-cash-summary-backdrop');
@@ -503,6 +504,8 @@ const initDeliveryApp = () => {
       if (token && typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
         try { window.AndroidNative.setStaffAuthToken(token); } catch {}
       }
+      const isOnlineStartup = typeof navigator === 'undefined' || navigator.onLine !== false;
+      isInitialRiderBalanceSyncing = isOnlineStartup;
       dataService.setActiveRiderPin(cleanPin, rider);
       syncDutyStateFromRiderProfile(rider);
       updateRiderProfileHeader();
@@ -525,16 +528,13 @@ const initDeliveryApp = () => {
       (async () => {
         await Promise.allSettled([
           dataService.syncPendingRiderDutyStatus(),
-          dataService.syncPendingRiderAvatar()
+          dataService.syncPendingRiderAvatar(),
+          dataService.syncOrdersFromSupabase(true, { bypassUnsettledCache: true }),
+          dataService.syncSettingsFromSupabase(true),
+          dataService.syncRidersFromSupabase(true)
         ]);
-        if (!dataService.isRiderOnBreakIdle()) {
-          await Promise.allSettled([
-            dataService.syncOrdersFromSupabase(true),
-            dataService.syncSettingsFromSupabase(true),
-            dataService.syncRidersFromSupabase(true)
-          ]);
-        }
       })().finally(() => {
+        isInitialRiderBalanceSyncing = false;
         const latestRider = dataService.getActiveRider();
         syncDutyStateFromRiderProfile(latestRider);
         updateRiderProfileHeader();
@@ -546,7 +546,9 @@ const initDeliveryApp = () => {
         if (!isRiderBreakSilenceActive()) {
           scanRiderNewOrders();
         }
-        maybeSyncRiderSettlementHistory(latestRider);
+        if (!dataService._hasLoadedUnsettledSettlements && !dataService._hasLoadedFullOrderHistory) {
+          maybeSyncRiderSettlementHistory(latestRider);
+        }
         if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       });
     }
@@ -596,6 +598,8 @@ const initDeliveryApp = () => {
         riderLockOverlay.classList.add('unlocked');
         riderLockOverlay.style.display = 'none';
       }
+      const isOnlineRestore = typeof navigator === 'undefined' || navigator.onLine !== false;
+      isInitialRiderBalanceSyncing = isOnlineRestore;
       syncNativeRestaurantBaseUrl();
       syncDutyStateFromRiderProfile(activeRider);
       updateRiderProfileHeader();
@@ -619,17 +623,14 @@ const initDeliveryApp = () => {
       (async () => {
         await Promise.allSettled([
           dataService.syncPendingRiderDutyStatus(),
-          dataService.syncPendingRiderAvatar()
+          dataService.syncPendingRiderAvatar(),
+          dataService.syncOrdersFromSupabase(true, { bypassUnsettledCache: true }),
+          dataService.syncSettingsFromSupabase(true),
+          dataService.syncRidersFromSupabase(true)
         ]);
-        if (!dataService.isRiderOnBreakIdle()) {
-          await Promise.allSettled([
-            dataService.syncOrdersFromSupabase(true),
-            dataService.syncSettingsFromSupabase(true),
-            dataService.syncRidersFromSupabase(true)
-          ]);
-        }
         await maybeProactivelyRefreshRiderToken();
       })().finally(() => {
+        isInitialRiderBalanceSyncing = false;
         const latestRider = dataService.getActiveRider();
         syncDutyStateFromRiderProfile(latestRider);
         updateRiderProfileHeader();
@@ -641,7 +642,9 @@ const initDeliveryApp = () => {
         if (!isRiderBreakSilenceActive()) {
           scanRiderNewOrders();
         }
-        maybeSyncRiderSettlementHistory(latestRider);
+        if (!dataService._hasLoadedUnsettledSettlements && !dataService._hasLoadedFullOrderHistory) {
+          maybeSyncRiderSettlementHistory(latestRider);
+        }
         if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
       });
     } else {
@@ -792,6 +795,15 @@ const initDeliveryApp = () => {
   }
 
   function updateRiderEarningsUI(currentRider) {
+    if (isInitialRiderBalanceSyncing) {
+      if (topPayoutAmount) topPayoutAmount.textContent = '₹...';
+      if (heroPayoutAmount) heroPayoutAmount.textContent = '₹...';
+      if (heroPayoutStatus) {
+        heroPayoutStatus.className = 'earnings-status-badge badge-unpaid';
+        heroPayoutStatus.innerHTML = `<i class="fa-regular fa-clock"></i> Syncing...`;
+      }
+      return null;
+    }
     const rider = currentRider || dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
     const summary = dataService.getRiderPayoutSummary(rider.pin);
 
@@ -4808,16 +4820,22 @@ const initDeliveryApp = () => {
         targetRider = dataService.getActiveRider() || targetRider;
       } catch {}
     }
+    const alreadySyncedUnsettled = Boolean(dataService._hasLoadedUnsettledSettlements || dataService._hasLoadedFullOrderHistory);
     if (
       targetRider &&
+      !alreadySyncedUnsettled &&
       typeof dataService.needsRiderSettlementHistory === 'function' &&
-      dataService.needsRiderSettlementHistory(targetRider) &&
-      typeof dataService.loadOrderHistory === 'function'
+      dataService.needsRiderSettlementHistory(targetRider)
     ) {
-      return dataService.loadOrderHistory(true).then(() => renderPortal()).catch(() => {});
+      if (typeof dataService.syncUnsettledSettlementOrders === 'function') {
+        return dataService.syncUnsettledSettlementOrders(true, { bypassCache: true }).then(() => renderPortal()).catch(() => {});
+      }
+      if (typeof dataService.loadOrderHistory === 'function') {
+        return dataService.loadOrderHistory(true).then(() => renderPortal()).catch(() => {});
+      }
     }
     if (targetRider && dataService.isRiderOnBreakIdle() && typeof dataService.syncOrdersFromSupabase === 'function') {
-      return dataService.syncOrdersFromSupabase(false).then(() => renderPortal()).catch(() => {});
+      return dataService.syncOrdersFromSupabase(true, { bypassUnsettledCache: true }).then(() => renderPortal()).catch(() => {});
     }
     return Promise.resolve();
   }
@@ -4829,13 +4847,14 @@ const initDeliveryApp = () => {
       const needsHist = Boolean(
         activeR &&
         typeof dataService.needsRiderSettlementHistory === 'function' &&
-        dataService.needsRiderSettlementHistory(activeR) &&
-        typeof dataService.loadOrderHistory === 'function'
+        dataService.needsRiderSettlementHistory(activeR)
       );
-      if (needsHist) {
+      if (needsHist && typeof dataService.syncUnsettledSettlementOrders === 'function') {
+        await dataService.syncUnsettledSettlementOrders(true, { bypassCache: true });
+      } else if (needsHist && typeof dataService.loadOrderHistory === 'function') {
         await dataService.loadOrderHistory(true);
       } else {
-        await dataService.syncOrdersFromSupabase(false);
+        await dataService.syncOrdersFromSupabase(true, { bypassUnsettledCache: true });
       }
     } catch {}
   }
@@ -5094,13 +5113,14 @@ const initDeliveryApp = () => {
     const needsHist = Boolean(
       activeR &&
       typeof dataService.needsRiderSettlementHistory === 'function' &&
-      dataService.needsRiderSettlementHistory(activeR) &&
-      typeof dataService.loadOrderHistory === 'function'
+      dataService.needsRiderSettlementHistory(activeR)
     );
-    if (needsHist) {
+    if (needsHist && typeof dataService.syncUnsettledSettlementOrders === 'function') {
+      await dataService.syncUnsettledSettlementOrders(true, { bypassCache: true });
+    } else if (needsHist && typeof dataService.loadOrderHistory === 'function') {
       await dataService.loadOrderHistory(true);
     } else {
-      await dataService.syncOrdersFromSupabase(forceRecent);
+      await dataService.syncOrdersFromSupabase(forceRecent, { bypassUnsettledCache: Boolean(forceRecent) });
     }
   }
 

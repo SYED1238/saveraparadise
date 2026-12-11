@@ -1,9 +1,9 @@
 {
   "name": "Savera Paradise Kitchen — Restaurant Control Hub",
   "short_name": "Savera Admin",
-  "start_url": "/admin.html",
+  "start_url": "/admin",
   "id": "/kitchen-admin-app",
-  "scope": "/admin.html",
+  "scope": "/admin",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0F172A",

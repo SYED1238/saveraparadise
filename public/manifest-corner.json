@@ -1,9 +1,9 @@
 {
   "name": "FoodBliz Corner — Partner Order & Stock Hub",
   "short_name": "FoodBliz Corner",
-  "start_url": "/corner.html",
+  "start_url": "/corner",
   "id": "/foodbliz-corner-app",
-  "scope": "/corner.html",
+  "scope": "/corner",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#F5F0E7",

@@ -1,9 +1,9 @@
 {
   "name": "Savera Paradise — Owner Executive Portal",
   "short_name": "Savera Owner",
-  "start_url": "/owner.html",
+  "start_url": "/owner",
   "id": "/owner-executive-app",
-  "scope": "/owner.html",
+  "scope": "/owner",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0B0F17",

@@ -60,7 +60,7 @@ export function getPortalConfig() {
       welcomeTitle: '👨‍🍳 Savera Paradise Kitchen Hub Active!',
       welcomeBody: 'Kitchen beeper alarms, live orders & stock management active on your device.',
       welcomeTag: 'crispy-kitchen-welcome',
-      startUrl: '/admin.html',
+      startUrl: '/admin',
       notifPromptTitle: 'Turn on Kitchen Sound Alerts',
       notifPromptDesc: 'Get loud sound beeps & background alerts whenever a new order is placed.',
       featurePills: [
@@ -83,7 +83,7 @@ export function getPortalConfig() {
       welcomeTitle: '🏍️ Savera Paradise Rider Partner App Active!',
       welcomeBody: 'Dispatch alerts, customer navigation & live COD cash tracking active on your device.',
       welcomeTag: 'crispy-rider-welcome',
-      startUrl: '/delivery.html',
+      startUrl: '/delivery',
       notifPromptTitle: 'Turn on Rider Dispatch Alerts',
       notifPromptDesc: 'Get instant notifications for assigned deliveries, pickup calls & live navigation.',
       featurePills: [
@@ -106,7 +106,7 @@ export function getPortalConfig() {
       welcomeTitle: '👑 Savera Paradise Owner Portal Active!',
       welcomeBody: 'Live sales, cash settlements, and fleet payouts active on your device.',
       welcomeTag: 'savera-owner-welcome',
-      startUrl: '/owner.html',
+      startUrl: '/owner',
       notifPromptTitle: 'Turn on Owner Live Alerts',
       notifPromptDesc: 'Get instant alerts when cash handovers or orders are placed.',
       featurePills: [

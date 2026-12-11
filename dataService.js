@@ -2950,9 +2950,14 @@ class QuickBiteDataService {
     this._isSyncingOrders = null;
     this._isSyncingOrderMode = null;
     this._lastOrdersSyncTime = 0;
+    this._hasLoadedFullOrderHistory = false;
+    this._hasLoadedUnsettledSettlements = false;
     this._pendingOrdersResync = false;
+    this._pendingUnsettledResync = false;
+    this._pendingUnsettledBypass = false;
     this._pendingHistoryResync = false;
     this._pendingHistoryResyncPromise = null;
+    this._cachedLivePayoutConfig = null;
     this._isSyncingCustomerOrders = null;
     this._lastCustomerOrdersSyncTime = 0;
     this._pendingCustomerOrdersResync = false;
@@ -3716,6 +3721,14 @@ class QuickBiteDataService {
     return this.syncOrdersFromSupabase(force, { mode: 'history' });
   }
 
+  async syncUnsettledSettlementOrders(force = true, options = {}) {
+    return this.syncOrdersFromSupabase(force, {
+      mode: 'recent',
+      includeUnsettled: true,
+      bypassUnsettledCache: Boolean(options?.bypassCache ?? options?.bypassUnsettledCache)
+    });
+  }
+
   async syncOrdersFromSupabase(force = false, options = {}) {
     if (this.portalType === 'admin' || this.portalType === 'delivery' || this.portalType === 'owner') {
       if (!this.isStaffAuthorized()) {
@@ -3723,7 +3736,9 @@ class QuickBiteDataService {
       }
     }
     const syncMode = options?.mode === 'history' ? 'history' : 'recent';
-    if (!force && syncMode !== 'history' && Date.now() - this._lastOrdersSyncTime < 4000) {
+    const includeUnsettled = Boolean(options?.includeUnsettled);
+    const bypassUnsettledCache = Boolean(options?.bypassUnsettledCache);
+    if (!force && syncMode !== 'history' && !includeUnsettled && Date.now() - this._lastOrdersSyncTime < 4000) {
       return this.getOrders();
     }
     if (this._isSyncingOrders) {
@@ -3753,11 +3768,40 @@ class QuickBiteDataService {
         }
         return this._pendingHistoryResyncPromise;
       }
+      if (includeUnsettled && (!this._isSyncingIncludeUnsettled || bypassUnsettledCache)) {
+        this._pendingUnsettledResync = true;
+        if (bypassUnsettledCache) this._pendingUnsettledBypass = true;
+        if (!this._pendingUnsettledResyncPromise) {
+          const inFlightSync = this._isSyncingOrders;
+          this._pendingUnsettledResyncPromise = Promise.resolve(inFlightSync)
+            .catch(() => {})
+            .then(() => {
+              const useBypass = Boolean(this._pendingUnsettledBypass);
+              this._pendingUnsettledResync = false;
+              this._pendingUnsettledBypass = false;
+              if (this._isSyncingOrders === inFlightSync) {
+                this._isSyncingOrders = null;
+                this._isSyncingOrderMode = null;
+                this._isSyncingIncludeUnsettled = false;
+              }
+              return this.syncOrdersFromSupabase(true, {
+                mode: 'recent',
+                includeUnsettled: true,
+                bypassUnsettledCache: useBypass
+              });
+            })
+            .finally(() => {
+              this._pendingUnsettledResyncPromise = null;
+            });
+        }
+        return this._pendingUnsettledResyncPromise;
+      }
       this._pendingOrdersResync = true;
       return this._isSyncingOrders;
     }
 
     this._isSyncingOrderMode = syncMode;
+    this._isSyncingIncludeUnsettled = includeUnsettled;
     this._isSyncingOrders = (async () => {
       try {
         // Drain pending offline orders to Supabase first so remote query reflects them
@@ -3772,15 +3816,24 @@ class QuickBiteDataService {
           const clientSinceVersion = syncMode === 'history'
             ? (this._lastHistoryOrdersSyncVersion || 0)
             : (this._lastOrdersSyncVersion || 0);
-          const actionRes = await this._orderAction('sync_orders', {
+          const actionPayload = {
             limit: reqLimit,
             mode: syncMode,
-            sinceVersion: clientSinceVersion
-          });
+            sinceVersion: clientSinceVersion,
+            ...(includeUnsettled ? { includeUnsettled: true } : {}),
+            ...(bypassUnsettledCache ? { bypassUnsettledCache: true } : {})
+          };
+          const actionRes = await this._orderAction('sync_orders', actionPayload);
           if (actionRes && Number.isFinite(Number(actionRes.cutoffMs))) {
             serverCutoffMs = Number(actionRes.cutoffMs);
           }
-          if (actionRes && actionRes.unchanged && this.getOrders().length > 0 && (syncMode !== 'history' || this._hasLoadedFullOrderHistory)) {
+          if (
+            actionRes &&
+            actionRes.unchanged &&
+            this.getOrders().length > 0 &&
+            (syncMode !== 'history' || this._hasLoadedFullOrderHistory) &&
+            (!includeUnsettled || this._hasLoadedUnsettledSettlements)
+          ) {
             this._lastOrdersSyncTime = Date.now();
             return this.getOrders();
           }
@@ -3795,6 +3848,9 @@ class QuickBiteDataService {
             }
             if (syncMode === 'history') {
               this._hasLoadedFullOrderHistory = true;
+              this._hasLoadedUnsettledSettlements = true;
+            } else if (actionRes.unsettledBackfilled === true || includeUnsettled) {
+              this._hasLoadedUnsettledSettlements = true;
             }
             fromAuthoritativeApi = true;
           }
@@ -4188,10 +4244,22 @@ class QuickBiteDataService {
     })().finally(() => {
       this._isSyncingOrders = null;
       this._isSyncingOrderMode = null;
+      this._isSyncingIncludeUnsettled = false;
       if (this._pendingHistoryResync) {
         if (!this._pendingHistoryResyncPromise) {
           this._pendingHistoryResync = false;
           this.syncOrdersFromSupabase(true, { mode: 'history' });
+        }
+      } else if (this._pendingUnsettledResync) {
+        if (!this._pendingUnsettledResyncPromise) {
+          const useBypass = Boolean(this._pendingUnsettledBypass);
+          this._pendingUnsettledResync = false;
+          this._pendingUnsettledBypass = false;
+          this.syncOrdersFromSupabase(true, {
+            mode: 'recent',
+            includeUnsettled: true,
+            bypassUnsettledCache: useBypass
+          });
         }
       } else if (this._pendingOrdersResync) {
         this._pendingOrdersResync = false;
@@ -4270,9 +4338,12 @@ class QuickBiteDataService {
             const raw = payload.new.settings;
             if (raw && typeof raw === 'object' && Object.keys(raw).length > 0) {
               const phone = raw.restaurantPhone || raw.helpline || DEFAULT_SETTINGS.restaurantPhone;
+              const existingPayoutCfg = this._getStoredLivePayoutConfig();
+              const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, raw.payoutConfig);
               const merged = {
                 ...DEFAULT_SETTINGS,
                 ...raw,
+                ...(this._isMeaningfulPayoutConfig(effectivePayoutCfg) ? { payoutConfig: effectivePayoutCfg } : {}),
                 restaurantPhone: phone,
                 helpline: phone
               };
@@ -4286,15 +4357,19 @@ class QuickBiteDataService {
               if (typeof this.refreshDishesEffectiveStock === 'function') {
                 this.refreshDishesEffectiveStock(merged);
               }
-              if (raw.payoutConfig && typeof raw.payoutConfig === 'object') {
+              if (this._isMeaningfulPayoutConfig(effectivePayoutCfg)) {
+                this._cachedLivePayoutConfig = effectivePayoutCfg;
                 try {
-                  localStorage.setItem('quickbite_payout_config', JSON.stringify(raw.payoutConfig));
-                  if (raw.kmPayoutRate) {
-                    localStorage.setItem('quickbite_owner_km_rate', String(raw.kmPayoutRate));
+                  localStorage.setItem('quickbite_payout_config', JSON.stringify(effectivePayoutCfg));
+                  const effectiveKmRate = raw.kmPayoutRate || effectivePayoutCfg?.flatLinear?.ratePerKm;
+                  if (effectiveKmRate) {
+                    localStorage.setItem('quickbite_owner_km_rate', String(effectiveKmRate));
                   }
                 } catch {}
-                this.notifyChange('payout_config_updated', raw.payoutConfig);
-                this.notifyChange('km_rate_updated', { rate: raw.kmPayoutRate || raw.payoutConfig?.flatLinear?.ratePerKm });
+                if (this._isMeaningfulPayoutConfig(raw.payoutConfig)) {
+                  this.notifyChange('payout_config_updated', effectivePayoutCfg);
+                  this.notifyChange('km_rate_updated', { rate: raw.kmPayoutRate || effectivePayoutCfg?.flatLinear?.ratePerKm });
+                }
               }
               this.notifyChange('settings', { settings: merged, source: 'realtime' });
               this._lastSettingsSyncTime = Date.now();
@@ -5417,11 +5492,11 @@ class QuickBiteDataService {
                 await this.syncPendingRiderDutyStatus().catch(() => {});
               }
               await this.syncRidersFromSupabase().catch(() => {});
-              if (!this._hasLoadedFullOrderHistory && (
+              if (!this._hasLoadedFullOrderHistory && !this._hasLoadedUnsettledSettlements && (
                 (this.portalType === 'owner' && this.needsRiderSettlementHistory(this.getRiders())) ||
                 (this.portalType === 'delivery' && this.needsRiderSettlementHistory(this.getActiveRider()))
               )) {
-                await this.loadOrderHistory(true).catch(() => {});
+                await this.syncUnsettledSettlementOrders(true).catch(() => {});
               }
             }
           }
@@ -6368,6 +6443,63 @@ class QuickBiteDataService {
     }
   }
 
+  _isMeaningfulPayoutConfig(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    const nestedKeys = ['tieredStandard', 'tieredMilestone', 'flatLinear', 'undeliveredCompensation'];
+    const scalarKeys = ['activeMethod', 'minCashfreeUpiPayout', 'upiPayoutMode'];
+    for (const k of scalarKeys) {
+      if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return true;
+    }
+    for (const k of nestedKeys) {
+      if (obj[k] && typeof obj[k] === 'object' && !Array.isArray(obj[k]) && Object.keys(obj[k]).length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _mergePayoutConfigLayers(...layers) {
+    const isNonEmptyObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0);
+    const out = {};
+    for (const layer of layers) {
+      if (!this._isMeaningfulPayoutConfig(layer)) continue;
+      if (layer.activeMethod) out.activeMethod = layer.activeMethod;
+      if (layer.minCashfreeUpiPayout !== undefined && layer.minCashfreeUpiPayout !== null && layer.minCashfreeUpiPayout !== '') {
+        out.minCashfreeUpiPayout = layer.minCashfreeUpiPayout;
+      }
+      if (layer.upiPayoutMode) out.upiPayoutMode = layer.upiPayoutMode;
+      for (const nestedKey of ['tieredStandard', 'tieredMilestone', 'flatLinear', 'undeliveredCompensation']) {
+        if (isNonEmptyObj(layer[nestedKey])) {
+          out[nestedKey] = { ...(isNonEmptyObj(out[nestedKey]) ? out[nestedKey] : {}), ...layer[nestedKey] };
+        }
+      }
+    }
+    return out;
+  }
+
+  _getStoredLivePayoutConfig() {
+    let settingsRaw = null;
+    let payoutRaw = null;
+    let hasAnyStorageKey = false;
+    try {
+      const sStr = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      const pStr = localStorage.getItem('quickbite_payout_config');
+      hasAnyStorageKey = sStr !== null || pStr !== null;
+      if (sStr) {
+        const sObj = JSON.parse(sStr);
+        if (this._isMeaningfulPayoutConfig(sObj?.payoutConfig)) settingsRaw = sObj.payoutConfig;
+      }
+      if (pStr) {
+        const pObj = JSON.parse(pStr);
+        if (this._isMeaningfulPayoutConfig(pObj)) payoutRaw = pObj;
+      }
+    } catch {}
+    const memRaw = hasAnyStorageKey && this._isMeaningfulPayoutConfig(this._cachedLivePayoutConfig)
+      ? this._cachedLivePayoutConfig
+      : null;
+    return this._mergePayoutConfigLayers(memRaw, payoutRaw, settingsRaw);
+  }
+
   async syncSettingsFromSupabase(force = false) {
     if (!force && Date.now() - this._lastSettingsSyncTime < 120000) {
       return this.getSettings();
@@ -6419,9 +6551,12 @@ class QuickBiteDataService {
 
         if (raw && typeof raw === 'object') {
             const phone = raw.restaurantPhone || raw.helpline || DEFAULT_SETTINGS.restaurantPhone;
+            const existingPayoutCfg = this._getStoredLivePayoutConfig();
+            const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, raw.payoutConfig);
             const merged = {
               ...DEFAULT_SETTINGS,
               ...raw,
+              ...(this._isMeaningfulPayoutConfig(effectivePayoutCfg) ? { payoutConfig: effectivePayoutCfg } : {}),
               codEnabled: raw?.codEnabled !== false,
               restaurantPhone: phone,
               helpline: phone
@@ -6436,15 +6571,19 @@ class QuickBiteDataService {
             if (typeof this.refreshDishesEffectiveStock === 'function') {
               this.refreshDishesEffectiveStock(merged);
             }
-            if (raw.payoutConfig && typeof raw.payoutConfig === 'object') {
+            if (this._isMeaningfulPayoutConfig(effectivePayoutCfg)) {
+              this._cachedLivePayoutConfig = effectivePayoutCfg;
               try {
-                localStorage.setItem('quickbite_payout_config', JSON.stringify(raw.payoutConfig));
-                if (raw.kmPayoutRate) {
-                  localStorage.setItem('quickbite_owner_km_rate', String(raw.kmPayoutRate));
+                localStorage.setItem('quickbite_payout_config', JSON.stringify(effectivePayoutCfg));
+                const effectiveKmRate = raw.kmPayoutRate || effectivePayoutCfg?.flatLinear?.ratePerKm;
+                if (effectiveKmRate) {
+                  localStorage.setItem('quickbite_owner_km_rate', String(effectiveKmRate));
                 }
               } catch {}
-              this.notifyChange('payout_config_updated', raw.payoutConfig);
-              this.notifyChange('km_rate_updated', { rate: raw.kmPayoutRate || raw.payoutConfig?.flatLinear?.ratePerKm });
+              if (this._isMeaningfulPayoutConfig(raw.payoutConfig)) {
+                this.notifyChange('payout_config_updated', effectivePayoutCfg);
+                this.notifyChange('km_rate_updated', { rate: raw.kmPayoutRate || effectivePayoutCfg?.flatLinear?.ratePerKm });
+              }
             }
             this.notifyChange('settings', { settings: merged, source: 'supabase' });
             this._lastSettingsSyncTime = Date.now();
@@ -9722,7 +9861,14 @@ class QuickBiteDataService {
 
   saveSettings(settings) {
     const existing = typeof this.getSettings === 'function' ? this.getSettings() : { ...DEFAULT_SETTINGS };
+    const existingPayoutCfg = this._getStoredLivePayoutConfig();
     const mergedInput = (settings && typeof settings === 'object') ? { ...existing, ...settings } : { ...existing };
+    const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, mergedInput.payoutConfig);
+    if (this._isMeaningfulPayoutConfig(effectivePayoutCfg)) {
+      mergedInput.payoutConfig = effectivePayoutCfg;
+    } else {
+      delete mergedInput.payoutConfig;
+    }
     if (typeof mergedInput.directDispatchOnPrep !== 'undefined') {
       this._directDispatchOnPrep = Boolean(mergedInput.directDispatchOnPrep);
     }
@@ -12524,31 +12670,34 @@ class QuickBiteDataService {
     const parseUpiMode = (val) => (val === 'cashfree_api' ? 'cashfree_api' : 'direct_upi');
     try {
       const s = this.getSettings();
-      if (s && s.payoutConfig && typeof s.payoutConfig === 'object') {
-        return {
-          activeMethod: s.payoutConfig.activeMethod || 'tiered_standard',
-          tieredStandard: { ...DEFAULT_PAYOUT_CONFIG.tieredStandard, ...(s.payoutConfig.tieredStandard || {}) },
-          tieredMilestone: { ...DEFAULT_PAYOUT_CONFIG.tieredMilestone, ...(s.payoutConfig.tieredMilestone || {}) },
-          flatLinear: { ...DEFAULT_PAYOUT_CONFIG.flatLinear, ...(s.payoutConfig.flatLinear || {}) },
-          undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(s.payoutConfig.undeliveredCompensation || {}) },
-          minCashfreeUpiPayout: parseMinThreshold(s.payoutConfig.minCashfreeUpiPayout),
-          upiPayoutMode: parseUpiMode(s.payoutConfig.upiPayoutMode)
-        };
-      }
-      const raw = localStorage.getItem('quickbite_payout_config');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          return {
-            activeMethod: parsed.activeMethod || 'tiered_standard',
-            tieredStandard: { ...DEFAULT_PAYOUT_CONFIG.tieredStandard, ...(parsed.tieredStandard || {}) },
-            tieredMilestone: { ...DEFAULT_PAYOUT_CONFIG.tieredMilestone, ...(parsed.tieredMilestone || {}) },
-            flatLinear: { ...DEFAULT_PAYOUT_CONFIG.flatLinear, ...(parsed.flatLinear || {}) },
-            undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(parsed.undeliveredCompensation || {}) },
-            minCashfreeUpiPayout: parseMinThreshold(parsed.minCashfreeUpiPayout),
-            upiPayoutMode: parseUpiMode(parsed.upiPayoutMode)
-          };
+      let hasStorageAnchor = false;
+      let rawLsPayout = null;
+      try {
+        const sStr = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+        const pStr = localStorage.getItem('quickbite_payout_config');
+        hasStorageAnchor = sStr !== null || pStr !== null;
+        if (pStr) {
+          const parsed = JSON.parse(pStr);
+          if (this._isMeaningfulPayoutConfig(parsed)) rawLsPayout = parsed;
         }
+      } catch {}
+      const sPayout = this._isMeaningfulPayoutConfig(s?.payoutConfig) ? s.payoutConfig : null;
+      const memPayout = hasStorageAnchor && this._isMeaningfulPayoutConfig(this._cachedLivePayoutConfig)
+        ? this._cachedLivePayoutConfig
+        : null;
+      const resolvedLayer = this._mergePayoutConfigLayers(memPayout, rawLsPayout, sPayout);
+      if (this._isMeaningfulPayoutConfig(resolvedLayer)) {
+        const resolved = {
+          activeMethod: resolvedLayer.activeMethod || 'tiered_standard',
+          tieredStandard: { ...DEFAULT_PAYOUT_CONFIG.tieredStandard, ...(resolvedLayer.tieredStandard || {}) },
+          tieredMilestone: { ...DEFAULT_PAYOUT_CONFIG.tieredMilestone, ...(resolvedLayer.tieredMilestone || {}) },
+          flatLinear: { ...DEFAULT_PAYOUT_CONFIG.flatLinear, ...(resolvedLayer.flatLinear || {}) },
+          undeliveredCompensation: { ...DEFAULT_PAYOUT_CONFIG.undeliveredCompensation, ...(resolvedLayer.undeliveredCompensation || {}) },
+          minCashfreeUpiPayout: parseMinThreshold(resolvedLayer.minCashfreeUpiPayout),
+          upiPayoutMode: parseUpiMode(resolvedLayer.upiPayoutMode)
+        };
+        this._cachedLivePayoutConfig = resolved;
+        return resolved;
       }
     } catch {}
 
@@ -12601,6 +12750,7 @@ class QuickBiteDataService {
 
     let syncPromise = null;
     try {
+      this._cachedLivePayoutConfig = cleanConfig;
       localStorage.setItem('quickbite_payout_config', JSON.stringify(cleanConfig));
       localStorage.setItem('quickbite_owner_km_rate', String(cleanConfig.flatLinear.ratePerKm));
       const settings = this.getSettings();

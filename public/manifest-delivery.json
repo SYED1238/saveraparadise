@@ -1,9 +1,9 @@
 {
   "name": "Savera Paradise — Delivery Partner",
   "short_name": "Savera Rider",
-  "start_url": "/delivery.html",
+  "start_url": "/delivery",
   "id": "/rider-delivery-app",
-  "scope": "/delivery.html",
+  "scope": "/delivery",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#064E3B",
