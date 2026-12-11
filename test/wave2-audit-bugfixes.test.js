@@ -639,4 +639,234 @@ describe('PHASE 2 WAVE 2 AUDIT BUG FIXES (BUG-005, 006, 007, 008, 011, 013, 014)
     assert.match(deliverySrc, /function getOrderPickupTargets\(order\)/);
     assert.match(deliverySrc, /Multi-Stop Direct Pickup/);
   });
+
+  test('sync_orders & update_status avoid live DB 42703 on missing orders.tip_amount and empty local cache resets sinceVersion', async () => {
+    const cfOrderActionSrc = readProjectFile('functions/api/order-action.js');
+    const nodeOrderActionSrc = readProjectFile('api/order-action.js');
+
+    const cfUnsettledMatch = cfOrderActionSrc.match(/const UNSETTLED_RIDER_ORDER_COLUMNS = '([^']+)';/);
+    const nodeUnsettledMatch = nodeOrderActionSrc.match(/const UNSETTLED_RIDER_ORDER_COLUMNS = '([^']+)';/);
+    const cfSyncColsMatch = cfOrderActionSrc.match(/const SYNC_ORDERS_COLUMNS = `([^`]+)`;/);
+    const nodeSyncColsMatch = nodeOrderActionSrc.match(/const SYNC_ORDERS_COLUMNS = `([^`]+)`;/);
+    assert.ok(cfUnsettledMatch && nodeUnsettledMatch, 'UNSETTLED_RIDER_ORDER_COLUMNS must be defined in both APIs');
+    assert.equal(cfUnsettledMatch[1], nodeUnsettledMatch[1], 'UNSETTLED_RIDER_ORDER_COLUMNS must have Node/CF parity');
+    assert.equal(cfSyncColsMatch?.[1], nodeSyncColsMatch?.[1], 'SYNC_ORDERS_COLUMNS must have Node/CF parity');
+    assert.ok(!cfUnsettledMatch[1].split(',').includes('tip_amount'), 'UNSETTLED_RIDER_ORDER_COLUMNS must not reference un-migrated orders.tip_amount');
+    assert.ok(!cfSyncColsMatch?.[1].split(',').includes('tip_amount'), 'SYNC_ORDERS_COLUMNS must not reference un-migrated orders.tip_amount');
+
+    const testSessionSecret = 'test-wave2-session-secret-min-32-characters-long';
+    const prevSessionSecret = process.env.SESSION_SECRET;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSbUrl = process.env.VITE_SUPABASE_URL;
+    const prevSbKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const prevFetch = globalThis.fetch;
+    const prevCaches = globalThis.caches;
+    const prevLS = globalThis.localStorage;
+    const prevSS = globalThis.sessionStorage;
+
+    process.env.SESSION_SECRET = testSessionSecret;
+    process.env.NODE_ENV = 'production';
+    process.env.VITE_SUPABASE_URL = 'https://mock-sb.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key-for-test';
+    const adminNodeToken = createNodeAdminToken(undefined, 'admin', { name: 'Kitchen' });
+    const adminCfToken = createCfAdminToken(undefined, 'admin', { SESSION_SECRET: testSessionSecret }, { name: 'Kitchen' });
+    const ownerNodeToken = createNodeAdminToken(undefined, 'owner', { name: 'Owner' });
+    const ownerCfToken = createCfAdminToken(undefined, 'owner', { SESSION_SECRET: testSessionSecret }, { name: 'Owner' });
+    invalidateNodeOrderCache();
+    invalidateCfOrderCache();
+
+    const patchPayloads = [];
+    const liveKitchenOrder = {
+      id: '#QB-LIVE-KITCHEN-1',
+      status: 'accepted',
+      status_label: 'Kitchen Accepted',
+      step_index: 1,
+      assigned_rider_pin: '8801',
+      created_at: Date.now() - 5000,
+      total: '₹250',
+      payment_method: 'cod',
+      payment_status: 'Pending',
+      is_paid_online: false
+    };
+    const codTipOrder = {
+      id: '#QB-COD-TIP-1',
+      status: 'on_the_way',
+      status_label: 'Out for Delivery',
+      step_index: 2,
+      assigned_rider_pin: '8801',
+      created_at: Date.now() - 30000,
+      total: '₹250',
+      payment_method: 'cod',
+      payment_status: 'Pending',
+      is_paid_online: false
+    };
+
+    try {
+      globalThis.caches = {
+        default: {
+          async match() { return null; },
+          async put() {},
+          async delete() { return true; }
+        }
+      };
+      globalThis.fetch = async (input, init = {}) => {
+        const rawUrl = typeof input === 'string' ? input : (input?.url || String(input));
+        const method = String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+        const u = new URL(rawUrl);
+        if (u.pathname.endsWith('/orders')) {
+          const selectParam = u.searchParams.get('select') || '';
+          if (selectParam.split(',').includes('tip_amount')) {
+            return new Response(JSON.stringify({ code: '42703', message: 'column orders.tip_amount does not exist' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' }
+            });
+          }
+          if (method === 'PATCH') {
+            let parsedBody = {};
+            try { parsedBody = JSON.parse(String(init?.body || '{}')); } catch {}
+            patchPayloads.push(parsedBody);
+            if (Object.prototype.hasOwnProperty.call(parsedBody, 'tip_amount')) {
+              return new Response(JSON.stringify({ code: '42703', message: 'column orders.tip_amount does not exist' }), {
+                status: 400,
+                headers: { 'content-type': 'application/json' }
+              });
+            }
+            const deliveredRow = { ...codTipOrder, ...parsedBody };
+            return new Response(JSON.stringify([deliveredRow]), {
+              status: 200,
+              headers: { 'content-type': 'application/json' }
+            });
+          }
+          if ((u.searchParams.get('status') || '') === 'eq.pending_payment') {
+            return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+          }
+          if (u.search.includes('QB-COD-TIP-1')) {
+            return new Response(JSON.stringify(u.search.includes('limit=1') || (u.headers?.get?.('accept') || '').includes('vnd.pgrst.object') ? codTipOrder : [codTipOrder]), {
+              status: 200,
+              headers: { 'content-type': 'application/json' }
+            });
+          }
+          return new Response(JSON.stringify([liveKitchenOrder]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+        if (u.pathname.endsWith('/riders')) {
+          const body = [{ pin: '8801', status: 'online', payout_paid_at: 0, cash_settled_at: 0 }];
+          return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+
+      // 1. Node & CF sync_orders must succeed and deliver accepted order to Kitchen
+      const nodeSync = createMockReqRes({
+        headers: { authorization: `Bearer ${adminNodeToken}` },
+        body: { action: 'sync_orders', mode: 'recent', limit: 100 }
+      });
+      await nodeOrderActionHandler(nodeSync.req, nodeSync.res);
+      assert.equal(nodeSync.res.statusCode, 200);
+      assert.ok(nodeSync.res.data.orders.some(o => o.id === '#QB-LIVE-KITCHEN-1'), 'Node sync_orders must return pending kitchen order');
+
+      const cfSyncRes = await cfOrderActionHandler(createCfContext({
+        headers: { authorization: `Bearer ${adminCfToken}` },
+        body: { action: 'sync_orders', mode: 'recent', limit: 100 },
+        env: {
+          NODE_ENV: 'production',
+          SESSION_SECRET: testSessionSecret,
+          VITE_SUPABASE_URL: 'https://mock-sb.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key-for-test'
+        }
+      }));
+      assert.equal(cfSyncRes.status, 200);
+      const cfSyncData = await cfSyncRes.json();
+      assert.ok(cfSyncData.orders.some(o => o.id === '#QB-LIVE-KITCHEN-1'), 'CF sync_orders must return pending kitchen order');
+
+      // 2. Node & CF update_status with cashCollected > orderTotal recovers on 42703 missing tip_amount
+      const nodeUpd = createMockReqRes({
+        headers: { authorization: `Bearer ${ownerNodeToken}` },
+        body: { action: 'update_status', orderId: '#QB-COD-TIP-1', status: 'delivered', cashCollected: 300 }
+      });
+      await nodeOrderActionHandler(nodeUpd.req, nodeUpd.res);
+      assert.equal(nodeUpd.res.statusCode, 200, 'Node update_status must retry without tip_amount on 42703');
+      assert.equal(nodeUpd.res.data.order?.cash_collected, 300);
+
+      const cfUpdRes = await cfOrderActionHandler(createCfContext({
+        headers: { authorization: `Bearer ${ownerCfToken}` },
+        body: { action: 'update_status', orderId: '#QB-COD-TIP-1', status: 'delivered', cashCollected: 300 },
+        env: {
+          NODE_ENV: 'production',
+          SESSION_SECRET: testSessionSecret,
+          VITE_SUPABASE_URL: 'https://mock-sb.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key-for-test'
+        }
+      }));
+      assert.equal(cfUpdRes.status, 200, 'CF update_status must retry without tip_amount on 42703');
+      const cfUpdData = await cfUpdRes.json();
+      assert.equal(cfUpdData.order?.cash_collected, 300);
+      assert.ok(patchPayloads.some(p => !Object.prototype.hasOwnProperty.call(p, 'tip_amount')), 'Retry PATCH payload must strip missing tip_amount');
+
+      // 3. Client dataService.syncOrdersFromSupabase must reset sinceVersion to 0 when local cache is empty
+      globalThis.localStorage = makeStorageMock();
+      globalThis.sessionStorage = makeStorageMock();
+      const prevOrdersCache = dataService.ordersCache;
+      const prevSyncVer = dataService._lastOrdersSyncVersion;
+      const prevHistVer = dataService._lastHistoryOrdersSyncVersion;
+      const prevStaffAuth = dataService.isStaffAuthorized;
+      const prevOrderAction = dataService._orderAction;
+      const prevSyncOffline = dataService.syncOfflinePendingOrders;
+      const prevSyncLock = dataService._syncInFlightPromise;
+      const prevSyncMode = dataService._syncInFlightMode;
+      const capturedSyncPayloads = [];
+      try {
+        dataService.ordersCache = [];
+        dataService._syncInFlightPromise = null;
+        dataService._syncInFlightMode = null;
+        dataService._lastOrdersSyncVersion = 'stale-version-99';
+        dataService._lastHistoryOrdersSyncVersion = 'stale-history-99';
+        dataService.isStaffAuthorized = () => true;
+        dataService.syncOfflinePendingOrders = async () => {};
+        dataService._orderAction = async (act, payload) => {
+          if (act === 'sync_orders') {
+            capturedSyncPayloads.push(payload);
+            if (payload.sinceVersion && payload.sinceVersion !== 0) {
+              return { unchanged: true, version: payload.sinceVersion };
+            }
+            return {
+              orders: [{ ...liveKitchenOrder }],
+              version: 'fresh-version-100'
+            };
+          }
+          return {};
+        };
+        const synced = await dataService.syncOrdersFromSupabase('recent');
+        assert.equal(capturedSyncPayloads.length, 1);
+        assert.equal(capturedSyncPayloads[0].sinceVersion, 0, 'Empty local orders cache must force sinceVersion: 0');
+        assert.ok(Array.isArray(synced) && synced.some(o => o.id === '#QB-LIVE-KITCHEN-1'), 'Empty cache sync must hydrate orders instead of silently returning []');
+      } finally {
+        dataService.ordersCache = prevOrdersCache;
+        dataService._lastOrdersSyncVersion = prevSyncVer;
+        dataService._lastHistoryOrdersSyncVersion = prevHistVer;
+        dataService.isStaffAuthorized = prevStaffAuth;
+        dataService._orderAction = prevOrderAction;
+        dataService.syncOfflinePendingOrders = prevSyncOffline;
+        dataService._syncInFlightPromise = prevSyncLock;
+        dataService._syncInFlightMode = prevSyncMode;
+      }
+    } finally {
+      invalidateNodeOrderCache();
+      invalidateCfOrderCache();
+      globalThis.fetch = prevFetch;
+      globalThis.caches = prevCaches;
+      globalThis.localStorage = prevLS;
+      globalThis.sessionStorage = prevSS;
+      if (prevSessionSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = prevSessionSecret;
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevSbUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+      else process.env.VITE_SUPABASE_URL = prevSbUrl;
+      if (prevSbKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevSbKey;
+    }
+  });
 });

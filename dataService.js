@@ -3816,9 +3816,14 @@ class QuickBiteDataService {
         let serverCutoffMs = Date.now() - 52 * 60 * 60 * 1000;
         try {
           const reqLimit = syncMode === 'history' ? 500 : 100;
-          const clientSinceVersion = syncMode === 'history'
-            ? (this._lastHistoryOrdersSyncVersion || 0)
-            : (this._lastOrdersSyncVersion || 0);
+          const canUseSinceVersion = this.getOrders().length > 0 &&
+            (syncMode !== 'history' || this._hasLoadedFullOrderHistory) &&
+            (!includeUnsettled || this._hasLoadedUnsettledSettlements);
+          const clientSinceVersion = !canUseSinceVersion
+            ? 0
+            : (syncMode === 'history'
+              ? (this._lastHistoryOrdersSyncVersion || 0)
+              : (this._lastOrdersSyncVersion || 0));
           const actionPayload = {
             limit: reqLimit,
             mode: syncMode,
@@ -9962,6 +9967,9 @@ class QuickBiteDataService {
     }
 
     this._lastOrdersSyncVersion = 0;
+    this._lastHistoryOrdersSyncVersion = 0;
+    this._hasLoadedFullOrderHistory = false;
+    this._hasLoadedUnsettledSettlements = false;
     this.ordersCache = [];
     try {
       localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify([]));

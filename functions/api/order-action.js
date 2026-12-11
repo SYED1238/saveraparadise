@@ -79,7 +79,7 @@ let codCornersCache = null;
 let codCornersCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
 const syncOrdersCacheByKey = new Map();
-const UNSETTLED_RIDER_ORDER_COLUMNS = 'id,created_at,delivered_at,claimed_at,rider_assigned_at,status,status_label,step_index,eta,customer_name,customer_phone,user_id,delivery_address,pickup_code,lat,lng,address_details,total,payment_method,payment_status,is_paid_online,doorstep_upi,cash_collected,cf_order_id,cf_payment_id,cf_payment_status,assigned_rider_pin,assigned_rider_name,assigned_rider_phone,assigned_rider_vehicle,rider_notes,cancellation_reason,tip_amount,order_scope,corner_statuses,pickup_location_type,pickup_corner_id,settled_corners';
+const UNSETTLED_RIDER_ORDER_COLUMNS = 'id,created_at,delivered_at,claimed_at,rider_assigned_at,status,status_label,step_index,eta,customer_name,customer_phone,user_id,delivery_address,pickup_code,lat,lng,address_details,total,payment_method,payment_status,is_paid_online,doorstep_upi,cash_collected,cf_order_id,cf_payment_id,cf_payment_status,assigned_rider_pin,assigned_rider_name,assigned_rider_phone,assigned_rider_vehicle,rider_notes,cancellation_reason,order_scope,corner_statuses,pickup_location_type,pickup_corner_id,settled_corners';
 const SYNC_ORDERS_COLUMNS = `${UNSETTLED_RIDER_ORDER_COLUMNS},items,items_summary,customer_email,tracking_token`;
 const UNSETTLED_ORDERS_MAX_LOOKBACK_MS = 180 * 24 * 60 * 60 * 1000;
 const OWNER_UNSETTLED_SETTLEMENT_STALE_MS = 46 * 60 * 60 * 1000;
@@ -688,22 +688,30 @@ function isOrderWaitingForCorner(order, targetCornerId) {
 function stripMissingCornerOrderColumns(payload, error) {
   if (!error || !payload || typeof payload !== 'object') return false;
   const msg = String(error.message || '');
-  if (
-    error.code === '42703' ||
+  const isUndefinedColumn = error.code === '42703' || error.code === 'PGRST204';
+  const mentionsCorner =
     msg.includes('order_scope') ||
     msg.includes('corner_statuses') ||
     msg.includes('pickup_location_type') ||
     msg.includes('pickup_corner_id') ||
-    msg.includes('settled_corners')
-  ) {
+    msg.includes('settled_corners');
+  const mentionsTip = msg.includes('tip_amount');
+  let stripped = false;
+  if (mentionsTip || (isUndefinedColumn && !mentionsCorner)) {
+    if (Object.prototype.hasOwnProperty.call(payload, 'tip_amount')) {
+      delete payload.tip_amount;
+      stripped = true;
+    }
+  }
+  if (mentionsCorner || (isUndefinedColumn && !mentionsTip)) {
     delete payload.order_scope;
     delete payload.corner_statuses;
     delete payload.pickup_location_type;
     delete payload.pickup_corner_id;
     delete payload.settled_corners;
-    return true;
+    stripped = true;
   }
-  return false;
+  return stripped;
 }
 
 function getKitchenPollCacheRequest(request, isAuthKey = false) {
