@@ -28,6 +28,7 @@ import {
   computeCornerUnsettledAndLedger,
   getOperationalDayKey,
   resolveEffectiveDishInStock,
+  buildCornerStockTogglePatch,
   applyCornerPrepTimesMap,
   applyCornerDistanceConfigsMap,
   parseOptionalPrepMins
@@ -1237,7 +1238,7 @@ export default async function handler(req, res) {
         const todayKey = getOperationalDayKey();
         const simDishes = (Array.isArray(body.simulateDishes) ? body.simulateDishes : []).map(d => ({
           ...d,
-          in_stock: resolveEffectiveDishInStock(d, null)
+          in_stock: resolveEffectiveDishInStock(d, body.simulateSettings || null)
         }));
         const simPricing = Array.isArray(body.simulatePricing) ? body.simulatePricing : [];
         const dishes = buildCornerPortalDishes(simDishes, simPricing, scope.cornerId);
@@ -1292,13 +1293,15 @@ export default async function handler(req, res) {
         if (existingDish && String(existingDish.corner_id ?? existingDish.cornerId ?? '').trim().toLowerCase() !== scope.cornerId) {
           return res.status(403).json({ error: 'Forbidden: Dish belongs to another kitchen or corner' });
         }
-        const rawMode = String(body.mode || (body.in_stock === true ? 'on' : (body.stock_out_mode || 'today'))).trim().toLowerCase();
-        const isOn = rawMode === 'on' || body.in_stock === true;
-        const stockOutMode = isOn ? null : (rawMode === 'manual' ? 'manual' : 'today');
-        const stockOutDate = isOn ? null : (stockOutMode === 'today' ? getOperationalDayKey() : null);
+        const togglePatch = buildCornerStockTogglePatch(existingDish || null, body);
         return res.status(200).json({
           success: true,
-          dish: { id: dishId, corner_id: scope.cornerId, in_stock: isOn, stock_out_mode: stockOutMode, stock_out_date: stockOutDate }
+          dish: {
+            ...(existingDish || {}),
+            id: dishId,
+            corner_id: scope.cornerId,
+            ...togglePatch.updateFields
+          }
         });
       }
       if (action === 'list_corner_payouts') {
@@ -1625,6 +1628,21 @@ export default async function handler(req, res) {
           error = retry.error;
         }
         if (error) throw error;
+        if (Array.isArray(data) && data.length > 0) {
+          for (const row of data) {
+            const normP = normalizePortionVariants(row?.portion_variants ?? row?.portionVariants);
+            if (normP && !normP.portions.some(p => p.inStock !== false)) {
+              const restockedPv = {
+                ...normP,
+                portions: normP.portions.map(p => ({ ...p, inStock: true }))
+              };
+              row.portion_variants = restockedPv;
+              try {
+                await sb.from('dishes').update({ portion_variants: restockedPv }).eq('id', row.id);
+              } catch {}
+            }
+          }
+        }
         invalidatePublicMenuCache();
         return res.status(200).json({ success: true, data: data || [], restockedCount: Array.isArray(data) ? data.length : 0 });
       }
@@ -1876,19 +1894,38 @@ export default async function handler(req, res) {
         if (!data || data.length === 0) {
           return res.status(404).json({ error: `Category '${id}' not found in database to update` });
         }
+        const catSlug = cleanUpdates.slug || data?.[0]?.slug || id;
+        const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const safeSlug = String(catSlug || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const orClauses = [
+          safeId ? `category.eq.${safeId}` : '',
+          (safeSlug && safeSlug !== safeId) ? `category.eq.${safeSlug}` : ''
+        ].filter(Boolean).join(',');
         if (cleanUpdates.name) {
-          const catSlug = cleanUpdates.slug || id;
-          const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
-          const safeSlug = String(catSlug || '').replace(/[^a-zA-Z0-9_-]/g, '');
-          const orClauses = [
-            safeId ? `category.eq.${safeId}` : '',
-            (safeSlug && safeSlug !== safeId) ? `category.eq.${safeSlug}` : ''
-          ].filter(Boolean).join(',');
           if (orClauses) {
             await sb.from('dishes')
               .update({ category_name: cleanUpdates.name })
               .or(orClauses);
           }
+        }
+        if (cleanUpdates.corner_id !== undefined && orClauses) {
+          try {
+            await sb.from('dishes')
+              .update({ corner_id: cleanUpdates.corner_id })
+              .or(orClauses);
+          } catch {}
+          try {
+            const { data: catDishes } = await sb.from('dishes').select('id').or(orClauses);
+            const dishIds = (catDishes || []).map(r => r?.id).filter(Boolean);
+            if (dishIds.length > 0) {
+              if (cleanUpdates.corner_id === null) {
+                await sb.from('corner_dish_pricing').delete().in('dish_id', dishIds);
+              } else {
+                await sb.from('corner_dish_pricing').update({ corner_id: cleanUpdates.corner_id }).in('dish_id', dishIds);
+              }
+            }
+          } catch {}
+          invalidatePublicCornersCache();
         }
         invalidatePublicMenuCache();
         return res.status(200).json({ success: true, data });
@@ -2606,7 +2643,7 @@ export default async function handler(req, res) {
         const todayKey = getOperationalDayKey();
         const effectiveDishes = (rawDishes || []).map(d => ({
           ...d,
-          in_stock: resolveEffectiveDishInStock(d, null)
+          in_stock: resolveEffectiveDishInStock(d, rawSettings || null)
         }));
         const dishes = buildCornerPortalDishes(effectiveDishes, pricingRows || [], scope.cornerId);
         return res.status(200).json({
@@ -2665,25 +2702,31 @@ export default async function handler(req, res) {
         if (String(existingDish.corner_id || '').trim().toLowerCase() !== scope.cornerId) {
           return res.status(403).json({ error: 'Forbidden: Dish belongs to another kitchen or corner' });
         }
-        const rawMode = String(body.mode || (body.in_stock === true ? 'on' : (body.stock_out_mode || 'today'))).trim().toLowerCase();
-        const isOn = rawMode === 'on' || body.in_stock === true;
-        const stockOutMode = isOn ? null : (rawMode === 'manual' ? 'manual' : 'today');
-        const stockOutDate = isOn ? null : (stockOutMode === 'today' ? getOperationalDayKey() : null);
+        const togglePatch = buildCornerStockTogglePatch(existingDish, body);
+        let updateFields = { ...togglePatch.updateFields };
 
         let { data: updatedRows, error: uErr } = await sb
           .from('dishes')
-          .update({ in_stock: isOn, stock_out_mode: stockOutMode, stock_out_date: stockOutDate })
+          .update(updateFields)
           .eq('id', dishId)
           .select();
-        if (uErr && (uErr.code === '42703' || String(uErr.message || '').includes('stock_out_mode') || String(uErr.message || '').includes('stock_out_date'))) {
-          const retry = await sb.from('dishes').update({ in_stock: isOn }).eq('id', dishId).select();
-          updatedRows = retry.data;
-          uErr = retry.error;
+        if (uErr && (uErr.code === '42703' || isMissingColumnError(uErr) || String(uErr.message || '').includes('stock_out_mode') || String(uErr.message || '').includes('stock_out_date') || String(uErr.message || '').includes('portion_variants'))) {
+          if (String(uErr.message || '').includes('portion_variants') && Object.prototype.hasOwnProperty.call(updateFields, 'portion_variants')) {
+            delete updateFields.portion_variants;
+            const retryPortion = await sb.from('dishes').update(updateFields).eq('id', dishId).select();
+            updatedRows = retryPortion.data;
+            uErr = retryPortion.error;
+          }
+          if (uErr && (uErr.code === '42703' || String(uErr.message || '').includes('stock_out_mode') || String(uErr.message || '').includes('stock_out_date'))) {
+            const retry = await sb.from('dishes').update(togglePatch.fallbackFields).eq('id', dishId).select();
+            updatedRows = retry.data;
+            uErr = retry.error;
+          }
         }
         if (uErr) throw uErr;
         invalidatePublicMenuCache();
         await bumpCornerStateVersion(null, null, scope.cornerId);
-        return res.status(200).json({ success: true, dish: updatedRows?.[0] || { id: dishId, corner_id: scope.cornerId, in_stock: isOn, stock_out_mode: stockOutMode, stock_out_date: stockOutDate } });
+        return res.status(200).json({ success: true, dish: updatedRows?.[0] || { id: dishId, corner_id: scope.cornerId, ...updateFields } });
       }
 
       case 'list_corner_payouts': {

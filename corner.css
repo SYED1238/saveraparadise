@@ -583,6 +583,58 @@ body.corner-body select:focus-visible {
   color: var(--fb-charcoal);
 }
 
+.corner-item-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.corner-item-mods,
+.corner-item-combo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.corner-item-mod-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.corner-item-mod-chip.is-spice {
+  background: #FEF2F2;
+  border: 1px solid #FCA5A5;
+  color: #991B1B;
+}
+
+.corner-item-mod-chip.is-sauce {
+  background: #FFFBEB;
+  border: 1px solid #FCD34D;
+  color: #92400E;
+}
+
+.corner-item-combo-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #9A3412;
+}
+
+.corner-item-combo-chip {
+  background: #FFFFFF;
+  border: 1px solid #FDBA74;
+  color: #1F2937;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
 .corner-order-total-box {
   background: var(--fb-silk);
   border: 1px solid #EFE6D5;
@@ -954,6 +1006,46 @@ body.corner-body select:focus-visible {
   background: linear-gradient(135deg, #059669 0%, #047857 100%);
   border-color: #059669;
   color: #FFFFFF;
+}
+
+.corner-portion-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.corner-portion-toggle-btn {
+  flex: 1 1 110px;
+  min-height: 34px;
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1.5px solid #A7F3D0;
+  background: #ECFDF5;
+  color: #065F46;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.corner-portion-toggle-btn.is-out {
+  border-color: #FCA5A5;
+  background: #FEE2E2;
+  color: #991B1B;
+}
+
+.corner-portion-toggle-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.corner-portion-toggle-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 /* ==========================================================================

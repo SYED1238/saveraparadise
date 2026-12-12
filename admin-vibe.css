@@ -2633,6 +2633,18 @@ html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .combo-breakdo
   color: #F8FAFC;
 }
 
+html[data-kitchen-theme="dim-black"] body.admin-body .order-item-mod-chip.is-spice {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(252, 165, 165, 0.4);
+  color: #FECACA;
+}
+
+html[data-kitchen-theme="dim-black"] body.admin-body .order-item-mod-chip.is-sauce {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(252, 211, 77, 0.4);
+  color: #FDE68A;
+}
+
 html[data-kitchen-theme="dim-black"] body.admin-body #view-orders .order-terminal-summary-line {
   border-top: 1px solid rgba(255, 255, 255, 0.10);
   color: #9BA5B8;

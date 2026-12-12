@@ -441,7 +441,14 @@ function isPortalLocalDevHost() {
 function isPortalUnsafeToAutoReload() {
   if (typeof document === 'undefined' || typeof window === 'undefined') return true;
   if (document.body?.classList?.contains('is-grid-reordering')) return true;
+  if (document.body?.classList?.contains('kitchen-alarm-ringing')) return true;
   if ((window.location?.search || '').includes('payment_return=1')) return true;
+  const isAlarmBannerShown = (id) => {
+    const disp = document.getElementById(id)?.style?.display;
+    return Boolean(disp && disp !== 'none');
+  };
+  if (isAlarmBannerShown('kitchen-alarm-banner') || isAlarmBannerShown('corner-alarm-banner')) return true;
+  if (typeof window.speechSynthesis !== 'undefined' && window.speechSynthesis?.speaking === true) return true;
   if (document.querySelector('.admin-modal-backdrop.open, .modal-backdrop.open, .drawer.open, #cart-drawer.open, .checkout-overlay.open, [aria-busy="true"]')) {
     return true;
   }
@@ -449,6 +456,8 @@ function isPortalUnsafeToAutoReload() {
   if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return true;
   return false;
 }
+
+export { isPortalUnsafeToAutoReload };
 
 async function executePortalUpdateReload(newBuildId) {
   if (portalUpdateReloading || typeof window === 'undefined') return;
@@ -1399,12 +1408,19 @@ export function buildKitchenOrderSpeechText(order, { resolveComboParts = null } 
       const qty = Math.max(1, parseInt(it.quantity, 10) || 1);
       const itemName = cleanSpeechText(it.name || '');
       if (!itemName) return;
+      const spiceMod = cleanSpeechText(it.spice || '');
+      const sauceMod = cleanSpeechText(it.sauce || '');
+      const modsText = [
+        spiceMod ? `spice ${spiceMod}` : '',
+        sauceMod ? `sauce ${sauceMod}` : ''
+      ].filter(Boolean).join(', ');
       const comboParts = (getCombo(it) || []).map(cleanSpeechText).filter(Boolean);
+      const itemPrefix = modsText ? `${qty} ${itemName}, ${modsText}` : `${qty} ${itemName}`;
       if (comboParts.length > 0) {
         const prefix = qty > 1 ? 'each combo includes' : 'combo items';
-        parts.push(`${qty} ${itemName}, ${prefix}: ${comboParts.join(', ')}`);
+        parts.push(`${itemPrefix}, ${prefix}: ${comboParts.join(', ')}`);
       } else {
-        parts.push(`${qty} ${itemName}`);
+        parts.push(itemPrefix);
       }
     });
   }

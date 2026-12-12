@@ -2,4 +2,13 @@
 <resources>
     <color name="statusBarColor">#0F172A</color>
     <color name="colorPrimary">#FF5A26</color>
+
+    <!-- Rider Live Delivery Progress Notification Colors (Light) -->
+    <color name="rider_trip_coral">#E66B50</color>
+    <color name="rider_trip_emerald">#10B981</color>
+    <color name="rider_trip_title">#111827</color>
+    <color name="rider_trip_subtitle">#4B5563</color>
+    <color name="rider_trip_progress_bg">#E5E7EB</color>
+    <color name="rider_trip_pill_bg">#FFF1EC</color>
+    <color name="rider_trip_pill_stroke">#F9C4B7</color>
 </resources>

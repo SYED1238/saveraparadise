@@ -2,20 +2,26 @@ package com.sascrispy.portal;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
 import android.location.LocationManager;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -49,13 +55,16 @@ import androidx.core.content.ContextCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.google.android.gms.common.api.ResolvableApiException;
+import com.google.android.gms.location.FusedLocationProviderClient;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.location.LocationSettingsRequest;
 import com.google.android.gms.location.LocationSettingsResponse;
 import com.google.android.gms.location.Priority;
 import com.google.android.gms.location.SettingsClient;
+import com.google.android.gms.tasks.CancellationTokenSource;
 import com.google.android.gms.tasks.Task;
+import org.json.JSONObject;
 import com.google.android.play.core.appupdate.AppUpdateInfo;
 import com.google.android.play.core.appupdate.AppUpdateManager;
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
@@ -92,6 +101,15 @@ public class MainActivity extends AppCompatActivity {
         );
     private static java.lang.ref.WeakReference<MainActivity> activeActivityRef = null;
     private volatile String lastKnownUrl = "";
+    private String pendingNativeAcceptOrderId = null;
+    private String pendingNativeAcceptGpsJson = null;
+    private boolean pendingNativeAcceptGpsResolved = false;
+    private int pendingNativeAcceptSeq = 0;
+    private int pendingNativeAcceptRetries = 0;
+    private boolean isPortalPageFinished = false;
+    private int nativeAcceptSeq = 0;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private CancellationTokenSource activeAcceptGpsCancelSource = null;
 
     public static void triggerWebAlarmStop() {
         MainActivity act = activeActivityRef != null ? activeActivityRef.get() : null;
@@ -269,6 +287,7 @@ public class MainActivity extends AppCompatActivity {
             webView.loadUrl(targetUrl);
         } else {
             webView.restoreState(savedInstanceState);
+            isPortalPageFinished = true;
         }
 
         swipeRefresh.setOnRefreshListener(() -> {
@@ -289,6 +308,8 @@ public class MainActivity extends AppCompatActivity {
                 webView.reload();
             }
         });
+
+        handleNativeAcceptOrderIntent(getIntent());
     }
 
     private String resolveTargetPortalUrl() {
@@ -541,6 +562,7 @@ public class MainActivity extends AppCompatActivity {
                 if (url != null && !url.isEmpty()) {
                     lastKnownUrl = url;
                 }
+                isPortalPageFinished = false;
                 mainFrameLoadFailed = false;
             }
 
@@ -593,10 +615,12 @@ public class MainActivity extends AppCompatActivity {
                     renderCrashCount = 0;
                     hideWebErrorOverlay();
                 }
+                isPortalPageFinished = true;
                 syncNativeAcknowledgedAlarmsToWebView();
                 if (OrderMonitorService.consumePendingWebAlarmStopSync()) {
                     triggerWebAlarmStop();
                 }
+                dispatchPendingNativeAcceptToWebViewIfReady();
             }
 
             @Override
@@ -1011,10 +1035,226 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void handleNativeAcceptOrderIntent(@Nullable Intent intent) {
+        if (intent == null || !OrderMonitorService.ACTION_ACCEPT_ORDER.equals(intent.getAction())) {
+            return;
+        }
+        final String orderId = intent.getStringExtra("order_id");
+        final int notifId = intent.getIntExtra("notif_id", -1);
+        intent.setAction(null);
+
+        if (orderId != null && !orderId.trim().isEmpty()) {
+            OrderMonitorService.markOrderAlarmAcknowledged(orderId);
+        }
+        OrderMonitorService.acknowledgeAllActiveAlarms();
+        OrderMonitorService.consumePendingWebAlarmStopSync();
+        OrderMonitorService.stopNativeAlarm();
+        if (notifId != -1) {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(notifId);
+                }
+            } catch (Exception ignored) {}
+        }
+        triggerWebAlarmStop();
+
+        if (orderId == null || orderId.trim().isEmpty()) {
+            return;
+        }
+
+        pendingNativeAcceptOrderId = orderId.trim();
+        pendingNativeAcceptGpsJson = null;
+        pendingNativeAcceptGpsResolved = false;
+        pendingNativeAcceptRetries = 0;
+        final int currentSeq = ++nativeAcceptSeq;
+        pendingNativeAcceptSeq = currentSeq;
+
+        if (activeAcceptGpsCancelSource != null) {
+            try { activeAcceptGpsCancelSource.cancel(); } catch (Exception ignored) {}
+            activeAcceptGpsCancelSource = null;
+        }
+
+        fetchInstantForegroundGpsThenDispatch(currentSeq);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void fetchInstantForegroundGpsThenDispatch(final int seq) {
+        boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        boolean hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if ((!hasFine && !hasCoarse) || !isDeviceLocationEnabled()) {
+            completeNativeAcceptGpsResolution(seq, null);
+            return;
+        }
+
+        try {
+            final FusedLocationProviderClient fusedClient = LocationServices.getFusedLocationProviderClient(this);
+            fusedClient.getLastLocation()
+                .addOnSuccessListener(this, loc -> {
+                    if (seq != nativeAcceptSeq) return;
+                    if (isLocationFreshAndAccurate(loc)) {
+                        completeNativeAcceptGpsResolution(seq, buildNativeGpsJson(loc));
+                    } else {
+                        requestSingleCurrentGpsFix(fusedClient, seq);
+                    }
+                })
+                .addOnFailureListener(this, e -> {
+                    if (seq != nativeAcceptSeq) return;
+                    requestSingleCurrentGpsFix(fusedClient, seq);
+                });
+        } catch (Exception e) {
+            completeNativeAcceptGpsResolution(seq, null);
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void requestSingleCurrentGpsFix(final FusedLocationProviderClient fusedClient, final int seq) {
+        if (seq != nativeAcceptSeq || isFinishing() || isDestroyed()) {
+            return;
+        }
+        final CancellationTokenSource cts = new CancellationTokenSource();
+        activeAcceptGpsCancelSource = cts;
+        final AtomicBoolean finished = new AtomicBoolean(false);
+        final Runnable timeoutRunnable = () -> {
+            if (seq != nativeAcceptSeq || !finished.compareAndSet(false, true)) return;
+            try { cts.cancel(); } catch (Exception ignored) {}
+            if (activeAcceptGpsCancelSource == cts) {
+                activeAcceptGpsCancelSource = null;
+            }
+            completeNativeAcceptGpsResolution(seq, null);
+        };
+        mainHandler.postDelayed(timeoutRunnable, 2500L);
+        try {
+            fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.getToken())
+                .addOnSuccessListener(this, loc -> {
+                    if (seq != nativeAcceptSeq || !finished.compareAndSet(false, true)) return;
+                    mainHandler.removeCallbacks(timeoutRunnable);
+                    if (activeAcceptGpsCancelSource == cts) {
+                        activeAcceptGpsCancelSource = null;
+                    }
+                    completeNativeAcceptGpsResolution(seq, buildNativeGpsJson(loc));
+                })
+                .addOnFailureListener(this, e -> {
+                    if (seq != nativeAcceptSeq || !finished.compareAndSet(false, true)) return;
+                    mainHandler.removeCallbacks(timeoutRunnable);
+                    if (activeAcceptGpsCancelSource == cts) {
+                        activeAcceptGpsCancelSource = null;
+                    }
+                    completeNativeAcceptGpsResolution(seq, null);
+                });
+        } catch (Exception e) {
+            if (seq == nativeAcceptSeq && finished.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(timeoutRunnable);
+                if (activeAcceptGpsCancelSource == cts) {
+                    activeAcceptGpsCancelSource = null;
+                }
+                completeNativeAcceptGpsResolution(seq, null);
+            }
+        }
+    }
+
+    private boolean isLocationFreshAndAccurate(@Nullable Location loc) {
+        if (loc == null) return false;
+        double lat = loc.getLatitude();
+        double lng = loc.getLongitude();
+        if (Double.isNaN(lat) || Double.isNaN(lng) || (lat == 0.0 && lng == 0.0)) {
+            return false;
+        }
+        long ageMs = Long.MAX_VALUE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && loc.getElapsedRealtimeNanos() > 0L) {
+            ageMs = (SystemClock.elapsedRealtimeNanos() - loc.getElapsedRealtimeNanos()) / 1_000_000L;
+        } else if (loc.getTime() > 0L) {
+            ageMs = System.currentTimeMillis() - loc.getTime();
+        }
+        float accuracy = loc.hasAccuracy() ? loc.getAccuracy() : 9999f;
+        return ageMs >= 0L && ageMs <= 45_000L && accuracy > 0f && accuracy <= 150.0f;
+    }
+
+    @Nullable
+    private String buildNativeGpsJson(@Nullable Location loc) {
+        if (loc == null) return null;
+        double lat = loc.getLatitude();
+        double lng = loc.getLongitude();
+        if (Double.isNaN(lat) || Double.isNaN(lng) || (lat == 0.0 && lng == 0.0)) {
+            return null;
+        }
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("lat", lat);
+            obj.put("lng", lng);
+            obj.put("accuracy", loc.hasAccuracy() ? Math.round(loc.getAccuracy()) : 20);
+            obj.put("timestamp", System.currentTimeMillis());
+            return obj.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void completeNativeAcceptGpsResolution(final int seq, @Nullable final String gpsJson) {
+        runOnUiThread(() -> {
+            if (seq != nativeAcceptSeq || pendingNativeAcceptOrderId == null || isFinishing() || isDestroyed()) {
+                return;
+            }
+            pendingNativeAcceptGpsJson = gpsJson;
+            pendingNativeAcceptGpsResolved = true;
+            dispatchPendingNativeAcceptToWebViewIfReady();
+        });
+    }
+
+    private void dispatchPendingNativeAcceptToWebViewIfReady() {
+        if (pendingNativeAcceptOrderId == null || !pendingNativeAcceptGpsResolved || !isPortalPageFinished || webView == null || mainFrameLoadFailed || isFinishing() || isDestroyed()) {
+            return;
+        }
+        try {
+            if (lastKnownUrl != null && !lastKnownUrl.isEmpty()) {
+                Uri uri = Uri.parse(lastKnownUrl);
+                String host = uri != null ? uri.getHost() : null;
+                if (host != null && !isTrustedPortalHost(host)) {
+                    return;
+                }
+            }
+        } catch (Exception ignored) {}
+
+        final int seqToDispatch = pendingNativeAcceptSeq;
+        final String orderIdToDispatch = pendingNativeAcceptOrderId;
+        final String gpsArg = (pendingNativeAcceptGpsJson != null && !pendingNativeAcceptGpsJson.isEmpty())
+            ? pendingNativeAcceptGpsJson
+            : "null";
+        final String jsOrderId = JSONObject.quote(orderIdToDispatch);
+        final String script =
+            "(function(){ try {" +
+            " if (typeof window.__handleNativeAcceptOrder === 'function') {" +
+            "   if (window.__pendingNativeAccept && window.__pendingNativeAccept.seq === " + seqToDispatch + ") { window.__pendingNativeAccept = null; }" +
+            "   window.__handleNativeAcceptOrder(" + jsOrderId + ", " + gpsArg + ", " + seqToDispatch + ");" +
+            "   return 'dispatched';" +
+            " }" +
+            " window.__pendingNativeAccept = { orderId: " + jsOrderId + ", gps: " + gpsArg + ", seq: " + seqToDispatch + ", ts: Date.now() };" +
+            " return 'queued';" +
+            "} catch(e) { return 'error'; } })();";
+        webView.evaluateJavascript(script, value -> {
+            if (seqToDispatch != nativeAcceptSeq || !orderIdToDispatch.equals(pendingNativeAcceptOrderId)) {
+                return;
+            }
+            if (value != null && value.contains("dispatched")) {
+                pendingNativeAcceptOrderId = null;
+                pendingNativeAcceptGpsJson = null;
+                pendingNativeAcceptGpsResolved = false;
+                pendingNativeAcceptRetries = 0;
+            } else if (value != null && value.contains("queued") && pendingNativeAcceptRetries < 12) {
+                pendingNativeAcceptRetries++;
+                mainHandler.postDelayed(this::dispatchPendingNativeAcceptToWebViewIfReady, 250L);
+            }
+        });
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && OrderMonitorService.ACTION_ACCEPT_ORDER.equals(intent.getAction())) {
+            handleNativeAcceptOrderIntent(intent);
+            return;
+        }
         if (intent != null && OrderMonitorService.ACTION_STOP_ALARM.equals(intent.getAction())) {
             String orderId = intent.getStringExtra("order_id");
             if (orderId != null && !orderId.isEmpty()) {
@@ -1079,6 +1319,11 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (activeAcceptGpsCancelSource != null) {
+            try { activeAcceptGpsCancelSource.cancel(); } catch (Exception ignored) {}
+            activeAcceptGpsCancelSource = null;
+        }
+        mainHandler.removeCallbacksAndMessages(null);
         if (activeActivityRef != null && activeActivityRef.get() == this) {
             activeActivityRef = null;
         }

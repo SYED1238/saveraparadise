@@ -12,6 +12,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.content.res.AssetFileDescriptor;
+import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioFocusRequest;
@@ -30,8 +32,10 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.RemoteViews;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
@@ -40,13 +44,16 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -63,8 +70,10 @@ public class OrderMonitorService extends Service {
     public static final String CHANNEL_ID_SERVICE = "sas_service_channel";
     public static final String CHANNEL_ID_ALERTS = "sas_orders_channel_v5";
     public static final String ACTION_STOP_ALARM = "com.sascrispy.portal.ACTION_STOP_ALARM";
+    public static final String ACTION_ACCEPT_ORDER = "com.sascrispy.portal.ACTION_ACCEPT_ORDER";
     private static final int SERVICE_NOTIFICATION_ID = 1001;
     private static final long ALARM_AUTO_STOP_MS = 3 * 60 * 1000L;
+    private static final String PREF_RIDER_TRIP_JSON = "rider_trip_state_json";
 
     private static final Object alarmLock = new Object();
     private static MediaPlayer alarmPlayer = null;
@@ -103,6 +112,7 @@ public class OrderMonitorService extends Service {
     private static volatile Context appContextRef = null;
     private static volatile boolean isAppInForeground = false;
     private static volatile long lastAlarmStartedElapsedMs = 0L;
+    private static volatile String lastFailedRefreshToken = "";
 
     public static void registerAppContext(Context ctx) {
         if (ctx != null) {
@@ -329,6 +339,7 @@ public class OrderMonitorService extends Service {
 
         if (!onDuty) {
             Log.i(TAG, "syncDutyServiceLifecycle: Rider On Break -> stopping OrderMonitorService & cancelling watchdogs");
+            clearRiderTripStateStorageOnly(appCtx);
             cancelKeepAliveWatchdogs(appCtx);
             OrderMonitorService instance = activeInstance;
             if (instance != null) {
@@ -492,6 +503,7 @@ public class OrderMonitorService extends Service {
 
         if (isRiderApp && !isRiderOnDuty(this)) {
             Log.i(TAG, "onCreate: Rider is Off Duty / On Break; cancelling watchdogs and stopping service");
+            clearRiderTripStateStorageOnly(this);
             cancelKeepAliveWatchdogs(this);
             stopServiceAndDismissForeground();
             return;
@@ -570,6 +582,456 @@ public class OrderMonitorService extends Service {
     }
 
     private volatile String lastNotificationMode = "";
+    private static volatile RiderTripState activeRiderTripState = null;
+    private static volatile String lastRiderTripJson = "";
+
+    private static final class RiderTripState {
+        final String orderId;
+        final String stage;
+        final int progress;
+        final String pickupName;
+        final String pickupCode;
+        final String customerName;
+        final String customerPhone;
+        final String shortAddress;
+        final double distanceKm;
+        final double estimatedPayout;
+        final String paymentMode;
+        final double codAmount;
+        final double navLat;
+        final double navLng;
+        final int extraActiveCount;
+
+        RiderTripState(
+                String orderId,
+                String stage,
+                int progress,
+                String pickupName,
+                String pickupCode,
+                String customerName,
+                String customerPhone,
+                String shortAddress,
+                double distanceKm,
+                double estimatedPayout,
+                String paymentMode,
+                double codAmount,
+                double navLat,
+                double navLng,
+                int extraActiveCount
+        ) {
+            this.orderId = orderId;
+            this.stage = stage;
+            this.progress = progress;
+            this.pickupName = pickupName;
+            this.pickupCode = pickupCode;
+            this.customerName = customerName;
+            this.customerPhone = customerPhone;
+            this.shortAddress = shortAddress;
+            this.distanceKm = distanceKm;
+            this.estimatedPayout = estimatedPayout;
+            this.paymentMode = paymentMode;
+            this.codAmount = codAmount;
+            this.navLat = navLat;
+            this.navLng = navLng;
+            this.extraActiveCount = extraActiveCount;
+        }
+
+        @Nullable
+        static RiderTripState fromJson(@Nullable String rawJson) {
+            if (rawJson == null || rawJson.trim().isEmpty()) return null;
+            try {
+                JSONObject obj = new JSONObject(rawJson);
+                String orderId = obj.optString("orderId", "").trim();
+                String stage = obj.optString("stage", "").trim().toLowerCase(Locale.US);
+                if (orderId.isEmpty() && stage.isEmpty()) return null;
+                int defaultProgress = "on_the_way".equals(stage) ? 75 : ("ready_for_pickup".equals(stage) ? 50 : ("delivered".equals(stage) ? 100 : 30));
+                int rawProgress = obj.has("progress") && !obj.isNull("progress") ? obj.optInt("progress", defaultProgress) : defaultProgress;
+                int progress = Math.max(0, Math.min(100, rawProgress));
+                String pickupName = obj.optString("pickupName", "").trim();
+                if (pickupName.isEmpty()) pickupName = "Pickup Point";
+                String pickupCode = obj.optString("pickupCode", "").trim();
+                String customerName = obj.optString("customerName", "").trim();
+                if (customerName.isEmpty()) customerName = "Customer";
+                String customerPhone = obj.optString("customerPhone", "").trim();
+                String shortAddress = obj.optString("shortAddress", "").trim();
+                double distanceKm = (!obj.isNull("distanceKm") && obj.has("distanceKm")) ? obj.optDouble("distanceKm", -1.0) : -1.0;
+                double estimatedPayout = (!obj.isNull("estimatedPayout") && obj.has("estimatedPayout")) ? obj.optDouble("estimatedPayout", -1.0) : -1.0;
+                String paymentMode = obj.optString("paymentMode", "cod").trim().toLowerCase(Locale.US);
+                double codAmount = (!obj.isNull("codAmount") && obj.has("codAmount")) ? obj.optDouble("codAmount", 0.0) : 0.0;
+                double navLat = (!obj.isNull("navLat") && obj.has("navLat")) ? obj.optDouble("navLat", Double.NaN) : Double.NaN;
+                double navLng = (!obj.isNull("navLng") && obj.has("navLng")) ? obj.optDouble("navLng", Double.NaN) : Double.NaN;
+                int extraActiveCount = Math.max(0, obj.optInt("extraActiveCount", 0));
+                return new RiderTripState(
+                    orderId,
+                    stage.isEmpty() ? "heading_to_pickup" : stage,
+                    progress,
+                    pickupName,
+                    pickupCode,
+                    customerName,
+                    customerPhone,
+                    shortAddress,
+                    distanceKm,
+                    estimatedPayout,
+                    paymentMode,
+                    codAmount,
+                    navLat,
+                    navLng,
+                    extraActiveCount
+                );
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        boolean hasValidNavCoords() {
+            return !Double.isNaN(navLat) && !Double.isNaN(navLng) &&
+                   !Double.isInfinite(navLat) && !Double.isInfinite(navLng) &&
+                   navLat >= -90.0 && navLat <= 90.0 &&
+                   navLng >= -180.0 && navLng <= 180.0 &&
+                   !(navLat == 0.0 && navLng == 0.0);
+        }
+
+        String sanitizedPhoneForDial() {
+            if (customerPhone == null || customerPhone.trim().isEmpty()) return "";
+            String cleaned = customerPhone.replaceAll("[^0-9+]", "");
+            String digitsOnly = cleaned.replaceAll("[^0-9]", "");
+            if (digitsOnly.length() < 7) return "";
+            return cleaned;
+        }
+    }
+
+    private static boolean isRiderPackage(@Nullable Context ctx) {
+        if (ctx == null || ctx.getPackageName() == null) return false;
+        return ctx.getPackageName().toLowerCase(Locale.US).contains("rider");
+    }
+
+    private static void clearRiderTripStateStorageOnly(@Nullable Context ctx) {
+        activeRiderTripState = null;
+        lastRiderTripJson = "";
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences("sas_monitor_prefs", Context.MODE_PRIVATE);
+            if (prefs != null) {
+                prefs.edit().remove(PREF_RIDER_TRIP_JSON).apply();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Nullable
+    private static RiderTripState getActiveRiderTripState(@Nullable Context ctx) {
+        if (ctx == null || !isRiderPackage(ctx) || !isRiderOnDuty(ctx)) {
+            return null;
+        }
+        RiderTripState current = activeRiderTripState;
+        if (current != null) {
+            return current;
+        }
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences("sas_monitor_prefs", Context.MODE_PRIVATE);
+            String savedJson = prefs != null ? prefs.getString(PREF_RIDER_TRIP_JSON, null) : null;
+            if (savedJson != null && !savedJson.trim().isEmpty()) {
+                RiderTripState restored = RiderTripState.fromJson(savedJson);
+                if (restored != null) {
+                    activeRiderTripState = restored;
+                    lastRiderTripJson = savedJson;
+                    return restored;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    public static void updateRiderTripState(@Nullable Context ctx, @Nullable String tripJson) {
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        if (!isRiderPackage(appCtx)) return;
+        if (!isRiderOnDuty(appCtx) || tripJson == null || tripJson.trim().isEmpty()) {
+            clearRiderTripState(appCtx);
+            return;
+        }
+        String trimmed = tripJson.trim();
+        RiderTripState parsed = RiderTripState.fromJson(trimmed);
+        if (parsed == null) {
+            clearRiderTripState(appCtx);
+            return;
+        }
+        if (trimmed.equals(lastRiderTripJson) && activeRiderTripState != null) {
+            return;
+        }
+        activeRiderTripState = parsed;
+        lastRiderTripJson = trimmed;
+        try {
+            SharedPreferences prefs = appCtx.getSharedPreferences("sas_monitor_prefs", Context.MODE_PRIVATE);
+            if (prefs != null) {
+                prefs.edit().putString(PREF_RIDER_TRIP_JSON, trimmed).apply();
+            }
+        } catch (Exception ignored) {}
+        refreshServiceNotificationForContext(appCtx);
+    }
+
+    private static boolean hasPersistedRiderTripState(@Nullable Context ctx) {
+        if (ctx == null) return false;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences("sas_monitor_prefs", Context.MODE_PRIVATE);
+            if (prefs == null) return false;
+            String saved = prefs.getString(PREF_RIDER_TRIP_JSON, null);
+            return saved != null && !saved.trim().isEmpty();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static void clearRiderTripState(@Nullable Context ctx) {
+        boolean hadState = activeRiderTripState != null ||
+            (lastRiderTripJson != null && !lastRiderTripJson.isEmpty()) ||
+            hasPersistedRiderTripState(ctx);
+        clearRiderTripStateStorageOnly(ctx);
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        if (hadState && isRiderPackage(appCtx) && isRiderOnDuty(appCtx) && isServiceRunning()) {
+            refreshServiceNotificationForContext(appCtx);
+        }
+    }
+
+    private static void refreshServiceNotificationForContext(@Nullable Context appCtx) {
+        if (appCtx == null || !isServiceRunning()) return;
+        try {
+            OrderMonitorService instance = activeInstance;
+            String mode = instance != null ? instance.getCurrentMonitorMode() : (isAppInForeground ? "foreground" : "background");
+            NotificationManager manager = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            Notification notif = instance != null
+                ? instance.buildServiceNotification(mode)
+                : buildServiceNotificationForContext(
+                    appCtx,
+                    isRiderPackage(appCtx),
+                    false,
+                    false,
+                    appCtx.getPackageName().toLowerCase(Locale.US).startsWith("com.foodbliz."),
+                    mode
+                );
+            manager.notify(SERVICE_NOTIFICATION_ID, notif);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to refresh service notification: " + e.getMessage());
+        }
+    }
+
+    private static String formatRupeeAmount(double amount) {
+        long roundedCents = Math.round(amount * 100.0);
+        if (roundedCents % 100 == 0) {
+            return String.valueOf(roundedCents / 100);
+        }
+        return String.format(Locale.US, "%.2f", roundedCents / 100.0);
+    }
+
+    private static String resolveRiderTripStageLabel(RiderTripState trip) {
+        if ("on_the_way".equals(trip.stage)) return "Out for Delivery";
+        if ("ready_for_pickup".equals(trip.stage)) return "Ready for Pickup";
+        if ("delivered".equals(trip.stage)) return "Delivered";
+        return "Heading to Pickup";
+    }
+
+    private static String resolveRiderTripShortCriticalText(RiderTripState trip) {
+        if ("on_the_way".equals(trip.stage)) return "Delivering";
+        if ("ready_for_pickup".equals(trip.stage)) {
+            return !trip.pickupCode.isEmpty() ? ("Code " + trip.pickupCode) : "Pickup";
+        }
+        if ("delivered".equals(trip.stage)) return "Done";
+        return "Pickup";
+    }
+
+    private static String resolveRiderTripBadgeText(RiderTripState trip) {
+        if ("on_the_way".equals(trip.stage)) {
+            if ("cod".equals(trip.paymentMode) && trip.codAmount > 0) {
+                return "COD ₹" + formatRupeeAmount(trip.codAmount);
+            }
+            if ("doorstep_upi".equals(trip.paymentMode)) {
+                return "UPI";
+            }
+            return "PAID";
+        }
+        if (!trip.pickupCode.isEmpty()) {
+            return "Code " + trip.pickupCode;
+        }
+        if ("cod".equals(trip.paymentMode) && trip.codAmount > 0) {
+            return "COD ₹" + formatRupeeAmount(trip.codAmount);
+        }
+        return "PAID";
+    }
+
+    private static String resolveRiderTripSummaryText(RiderTripState trip) {
+        StringBuilder sb = new StringBuilder();
+        if ("on_the_way".equals(trip.stage)) {
+            String target = !trip.customerName.isEmpty()
+                ? trip.customerName
+                : (!trip.shortAddress.isEmpty() ? trip.shortAddress : "Customer");
+            sb.append("Drop: ").append(target);
+        } else {
+            String pickup = !trip.pickupName.isEmpty() ? trip.pickupName : "Pickup Point";
+            sb.append("Pickup: ").append(pickup);
+        }
+        if (trip.distanceKm > 0.0 && !Double.isNaN(trip.distanceKm) && !Double.isInfinite(trip.distanceKm)) {
+            sb.append(" • ").append(String.format(Locale.US, "%.1f", trip.distanceKm)).append(" km");
+        }
+        if (trip.estimatedPayout > 0.0 && !Double.isNaN(trip.estimatedPayout) && !Double.isInfinite(trip.estimatedPayout)) {
+            sb.append(" • Earn ₹").append(formatRupeeAmount(trip.estimatedPayout));
+        }
+        if (trip.extraActiveCount > 0) {
+            sb.append(" • +").append(trip.extraActiveCount).append(" more");
+        }
+        return sb.toString();
+    }
+
+    @Nullable
+    private static PendingIntent createRiderTripNavPendingIntent(Context ctx, RiderTripState trip) {
+        if (ctx == null || trip == null || !trip.hasValidNavCoords()) return null;
+        try {
+            String label = "on_the_way".equals(trip.stage) ? trip.customerName : trip.pickupName;
+            if (label == null || label.trim().isEmpty()) {
+                label = "on_the_way".equals(trip.stage) ? "Customer" : "Pickup Point";
+            }
+            Uri geoUri = Uri.parse("geo:0,0?q=" + trip.navLat + "," + trip.navLng + "(" + Uri.encode(label) + ")");
+            Intent navIntent = new Intent(Intent.ACTION_VIEW, geoUri);
+            navIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            int orderSlot = (trip.orderId != null && !trip.orderId.isEmpty())
+                ? (trip.orderId.hashCode() & 0x0FFFFFFF)
+                : 0x000003F3;
+            return PendingIntent.getActivity(ctx, 0x40000000 | orderSlot, navIntent, pendingFlags);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static PendingIntent createRiderTripCallPendingIntent(Context ctx, RiderTripState trip) {
+        if (ctx == null || trip == null || !"on_the_way".equals(trip.stage)) return null;
+        String cleanPhone = trip.sanitizedPhoneForDial();
+        if (cleanPhone.isEmpty()) return null;
+        try {
+            Intent callIntent = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + cleanPhone));
+            callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            int orderSlot = (trip.orderId != null && !trip.orderId.isEmpty())
+                ? (trip.orderId.hashCode() & 0x0FFFFFFF)
+                : 0x000003F4;
+            return PendingIntent.getActivity(ctx, 0x50000000 | orderSlot, callIntent, pendingFlags);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @RequiresApi(36)
+    private static Notification buildAndroid16RiderTripNotification(
+            Context ctx,
+            RiderTripState trip,
+            PendingIntent contentIntent
+    ) {
+        int clampedProgress = Math.max(0, Math.min(100, trip.progress));
+        String stageLabel = resolveRiderTripStageLabel(trip);
+        String badgeText = resolveRiderTripBadgeText(trip);
+        String summaryText = resolveRiderTripSummaryText(trip);
+        String title = badgeText.isEmpty() ? stageLabel : (stageLabel + " • " + badgeText);
+        String shortCriticalText = resolveRiderTripShortCriticalText(trip);
+        boolean isDelivering = "on_the_way".equals(trip.stage);
+        int accentColor = Color.parseColor(isDelivering ? "#10B981" : "#E66B50");
+
+        Notification.ProgressStyle progressStyle = new Notification.ProgressStyle()
+            .setProgress(clampedProgress)
+            .setStyledByProgress(true)
+            .addProgressSegment(new Notification.ProgressStyle.Segment(34).setColor(Color.parseColor("#E66B50")))
+            .addProgressSegment(new Notification.ProgressStyle.Segment(33).setColor(Color.parseColor("#F59E0B")))
+            .addProgressSegment(new Notification.ProgressStyle.Segment(33).setColor(Color.parseColor("#10B981")));
+
+        Notification.Builder builder = new Notification.Builder(ctx, CHANNEL_ID_SERVICE)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(summaryText)
+            .setStyle(progressStyle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setColor(accentColor)
+            .setShortCriticalText(shortCriticalText)
+            .setRequestPromotedOngoing(true)
+            .setContentIntent(contentIntent);
+
+        PendingIntent navPending = createRiderTripNavPendingIntent(ctx, trip);
+        if (navPending != null) {
+            builder.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(ctx, android.R.drawable.ic_dialog_map),
+                "🗺️ Navigate",
+                navPending
+            ).build());
+        }
+        PendingIntent callPending = createRiderTripCallPendingIntent(ctx, trip);
+        if (callPending != null) {
+            builder.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(ctx, android.R.drawable.ic_menu_call),
+                "📞 Call",
+                callPending
+            ).build());
+        }
+        return builder.build();
+    }
+
+    private static Notification buildLegacyRiderTripNotification(
+            Context ctx,
+            RiderTripState trip,
+            PendingIntent contentIntent
+    ) {
+        int clampedProgress = Math.max(0, Math.min(100, trip.progress));
+        String stageLabel = resolveRiderTripStageLabel(trip);
+        String badgeText = resolveRiderTripBadgeText(trip);
+        String summaryText = resolveRiderTripSummaryText(trip);
+        String title = badgeText.isEmpty() ? stageLabel : (stageLabel + " • " + badgeText);
+        boolean isDelivering = "on_the_way".equals(trip.stage);
+        int accentColor = Color.parseColor(isDelivering ? "#10B981" : "#E66B50");
+
+        RemoteViews cardViews = new RemoteViews(ctx.getPackageName(), R.layout.notification_rider_trip);
+        cardViews.setTextViewText(R.id.tv_trip_stage, stageLabel);
+        if (badgeText.isEmpty()) {
+            cardViews.setViewVisibility(R.id.tv_trip_badge, android.view.View.GONE);
+        } else {
+            cardViews.setViewVisibility(R.id.tv_trip_badge, android.view.View.VISIBLE);
+            cardViews.setTextViewText(R.id.tv_trip_badge, badgeText);
+            cardViews.setTextColor(R.id.tv_trip_badge, accentColor);
+        }
+        cardViews.setTextViewText(R.id.tv_trip_summary, summaryText);
+        cardViews.setProgressBar(R.id.pb_trip_progress, 100, clampedProgress, false);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ID_SERVICE)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(summaryText)
+            .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(cardViews)
+            .setCustomBigContentView(cardViews)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setColor(accentColor)
+            .setContentIntent(contentIntent);
+
+        PendingIntent navPending = createRiderTripNavPendingIntent(ctx, trip);
+        if (navPending != null) {
+            builder.addAction(android.R.drawable.ic_dialog_map, "🗺️ Navigate", navPending);
+        }
+        PendingIntent callPending = createRiderTripCallPendingIntent(ctx, trip);
+        if (callPending != null) {
+            builder.addAction(android.R.drawable.ic_menu_call, "📞 Call", callPending);
+        }
+        return builder.build();
+    }
 
     private String getCurrentMonitorMode() {
         if (isNightQuietHoursIST()) return "quiet";
@@ -578,22 +1040,54 @@ public class OrderMonitorService extends Service {
     }
 
     private Notification buildServiceNotification(String mode) {
-        Intent openAppIntent = new Intent(this, MainActivity.class);
+        return buildServiceNotificationForContext(
+            this,
+            isRiderApp,
+            isCornerApp,
+            isOwnerApp,
+            isMultiTenantFoodBlizApp(),
+            mode
+        );
+    }
+
+    private static Notification buildServiceNotificationForContext(
+            Context ctx,
+            boolean riderApp,
+            boolean cornerApp,
+            boolean ownerApp,
+            boolean multiTenantFoodBliz,
+            String mode
+    ) {
+        Intent openAppIntent = new Intent(ctx, MainActivity.class);
         openAppIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
-        PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, openAppIntent, pendingFlags);
+        PendingIntent pendingIntent = PendingIntent.getActivity(ctx, 0, openAppIntent, pendingFlags);
+
+        if (riderApp && isRiderOnDuty(ctx)) {
+            RiderTripState trip = getActiveRiderTripState(ctx);
+            if (trip != null) {
+                if (Build.VERSION.SDK_INT >= 36) {
+                    try {
+                        return buildAndroid16RiderTripNotification(ctx, trip, pendingIntent);
+                    } catch (Throwable oemErr) {
+                        Log.w(TAG, "Android 16 ProgressStyle failed on this ROM; falling back to RemoteViews rider trip card.", oemErr);
+                    }
+                }
+                return buildLegacyRiderTripNotification(ctx, trip, pendingIntent);
+            }
+        }
 
         String portalLabel;
-        if (isMultiTenantFoodBlizApp()) {
-            portalLabel = isRiderApp ? "FoodBliz Rider" : (isCornerApp ? "FoodBliz Corner" : "FoodBliz Kitchen Monitor");
-        } else if (isRiderApp) {
-            portalLabel = "Savera Rider Dispatch";
-        } else if (isCornerApp) {
+        if (multiTenantFoodBliz) {
+            portalLabel = riderApp ? "FoodBliz Rider" : (cornerApp ? "FoodBliz Corner" : "FoodBliz Kitchen Monitor");
+        } else if (riderApp) {
+            portalLabel = "FoodBliz Rider";
+        } else if (cornerApp) {
             portalLabel = "Savera Corner Monitor";
-        } else if (isOwnerApp) {
+        } else if (ownerApp) {
             portalLabel = "Savera Owner Monitor";
         } else {
             portalLabel = "Savera Kitchen Monitor";
@@ -601,11 +1095,11 @@ public class OrderMonitorService extends Service {
 
         String title;
         String subtitle;
-        if (isRiderApp && !isRiderOnDuty(this)) {
-            title = isMultiTenantFoodBlizApp() ? "FoodBliz Rider" : "Savera Rider";
+        if (riderApp && !isRiderOnDuty(ctx)) {
+            title = "FoodBliz Rider";
             subtitle = "On Break • Order alerts paused";
-        } else if (isMultiTenantFoodBlizApp()) {
-            title = isRiderApp ? "FoodBliz Rider Live" : (isCornerApp ? "FoodBliz Corner Live" : "FoodBliz Kitchen Monitor Live");
+        } else if (multiTenantFoodBliz || riderApp) {
+            title = riderApp ? "FoodBliz Rider Live" : (cornerApp ? "FoodBliz Corner Live" : "FoodBliz Kitchen Monitor Live");
             subtitle = "quiet".equals(mode)
                 ? "Night quiet hours (1 AM – 9 AM IST)"
                 : ("foreground".equals(mode) ? "Screen active • Instant order alerts" : "Listening for new customer orders");
@@ -622,7 +1116,7 @@ public class OrderMonitorService extends Service {
             }
         }
 
-        return new NotificationCompat.Builder(this, CHANNEL_ID_SERVICE)
+        return new NotificationCompat.Builder(ctx, CHANNEL_ID_SERVICE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(subtitle)
@@ -817,6 +1311,65 @@ public class OrderMonitorService extends Service {
         pollingThread.start();
     }
 
+    private String tryRefreshStaffToken(android.content.SharedPreferences prefs, URL pollUrl, String currentToken) {
+        if (prefs == null || pollUrl == null || currentToken == null) return null;
+        String cleanToken = currentToken.trim();
+        if (cleanToken.isEmpty() || cleanToken.equals(lastFailedRefreshToken)) return null;
+
+        HttpURLConnection refreshConn = null;
+        try {
+            String portPart = pollUrl.getPort() > 0 ? (":" + pollUrl.getPort()) : "";
+            URL refreshUrl = new URL(pollUrl.getProtocol() + "://" + pollUrl.getHost() + portPart + "/api/admin-auth");
+            refreshConn = (HttpURLConnection) refreshUrl.openConnection();
+            refreshConn.setRequestMethod("POST");
+            refreshConn.setRequestProperty("Content-Type", "application/json");
+            refreshConn.setRequestProperty("Accept", "application/json");
+            refreshConn.setRequestProperty("Authorization", "Bearer " + cleanToken);
+            refreshConn.setConnectTimeout(5000);
+            refreshConn.setReadTimeout(5000);
+            refreshConn.setDoOutput(true);
+
+            byte[] payloadBytes = new JSONObject()
+                .put("action", "refresh")
+                .put("token", cleanToken)
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = refreshConn.getOutputStream()) {
+                os.write(payloadBytes);
+                os.flush();
+            }
+
+            int code = refreshConn.getResponseCode();
+            if (code == 200) {
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(refreshConn.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        sb.append(line);
+                    }
+                }
+                JSONObject resp = new JSONObject(sb.toString());
+                String nextToken = resp.optString("token", "").trim();
+                if (!nextToken.isEmpty()) {
+                    lastFailedRefreshToken = "";
+                    prefs.edit().putString("active_staff_token", nextToken).apply();
+                    Log.i(TAG, "Successfully refreshed staff session token for background polling");
+                    return nextToken;
+                }
+            } else if (code == 401 || code == 403) {
+                lastFailedRefreshToken = cleanToken;
+                Log.w(TAG, "Background staff token refresh rejected with HTTP " + code);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Background staff token refresh failed: " + e.getMessage());
+        } finally {
+            if (refreshConn != null) {
+                refreshConn.disconnect();
+            }
+        }
+        return null;
+    }
+
     private void pollKitchenOrders() {
         if (isRiderApp && !isRiderOnDuty(this)) {
             Log.i(TAG, "pollKitchenOrders: Rider is Off Duty / On Break; skipping poll");
@@ -860,51 +1413,67 @@ public class OrderMonitorService extends Service {
                 endpointUrl = savedBase.replaceAll("/+$", "") + "/api/order-action?action=kitchen_poll";
             }
 
-            // Priority 1: Cloudflare Edge-Cached endpoint (0 Supabase Log Ingestion)
-            URL url = new URL(endpointUrl);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("Accept", "application/json");
-
-            // Attach configured Kitchen Poll Secret or active staff token header
             String pollSecret = prefs != null ? prefs.getString("kitchen_poll_secret", "savera-kitchen-poll-2026") : "savera-kitchen-poll-2026";
-            if (pollSecret != null && !pollSecret.trim().isEmpty()) {
-                conn.setRequestProperty("X-Kitchen-Poll-Key", pollSecret.trim());
-            }
             String staffToken = prefs != null ? prefs.getString("active_staff_token", null) : null;
-            if (staffToken != null && !staffToken.trim().isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + staffToken.trim());
-            }
+            URL url = new URL(endpointUrl);
 
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(6000);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                // Priority 1: Cloudflare Edge-Cached endpoint (0 Supabase Log Ingestion)
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Accept", "application/json");
 
-            int responseCode = conn.getResponseCode();
-            if (responseCode == 200) {
-                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line);
+                // Attach configured Kitchen Poll Secret or active staff token header
+                if (pollSecret != null && !pollSecret.trim().isEmpty()) {
+                    conn.setRequestProperty("X-Kitchen-Poll-Key", pollSecret.trim());
                 }
-                reader.close();
+                if (staffToken != null && !staffToken.trim().isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + staffToken.trim());
+                }
 
-                String respStr = sb.toString().trim();
-                JSONArray orders = null;
-                if (respStr.startsWith("[")) {
-                    orders = new JSONArray(respStr);
-                } else if (respStr.startsWith("{")) {
-                    JSONObject obj = new JSONObject(respStr);
-                    orders = obj.optJSONArray("orders");
-                }
-                if (orders != null) {
-                    processIncomingOrders(orders);
-                    return;
-                }
-            } else if (responseCode == 401 || responseCode == 403) {
-                Log.w(TAG, "Cloudflare kitchen/corner poll rejected with HTTP " + responseCode);
-                if (isCornerApp && isAlarmRinging()) {
-                    stopNativeAlarm(false);
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+
+                int responseCode = conn.getResponseCode();
+                if (responseCode == 200) {
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        sb.append(line);
+                    }
+                    reader.close();
+
+                    String respStr = sb.toString().trim();
+                    JSONArray orders = null;
+                    if (respStr.startsWith("[")) {
+                        orders = new JSONArray(respStr);
+                    } else if (respStr.startsWith("{")) {
+                        JSONObject obj = new JSONObject(respStr);
+                        orders = obj.optJSONArray("orders");
+                    }
+                    if (orders != null) {
+                        processIncomingOrders(orders);
+                        return;
+                    }
+                    break;
+                } else if (responseCode == 401 || responseCode == 403) {
+                    conn.disconnect();
+                    conn = null;
+                    if (attempt == 0 && staffToken != null && !staffToken.trim().isEmpty()) {
+                        String refreshed = tryRefreshStaffToken(prefs, url, staffToken);
+                        if (refreshed != null && !refreshed.isEmpty()) {
+                            staffToken = refreshed;
+                            continue;
+                        }
+                    }
+                    Log.w(TAG, "Cloudflare kitchen/corner poll rejected with HTTP " + responseCode);
+                    if (isCornerApp && isAlarmRinging()) {
+                        stopNativeAlarm(false);
+                    }
+                    break;
+                } else {
+                    break;
                 }
             }
         } catch (Exception e) {
@@ -915,6 +1484,59 @@ public class OrderMonitorService extends Service {
                 conn = null;
             }
         }
+    }
+
+    private static String[] buildRiderReadyAlertCopy(JSONObject order) {
+        double payout = (order != null && !order.isNull("estimated_rider_payout"))
+            ? order.optDouble("estimated_rider_payout", -1.0)
+            : -1.0;
+        double distKm = (order != null && !order.isNull("delivery_distance_km"))
+            ? order.optDouble("delivery_distance_km", -1.0)
+            : -1.0;
+
+        StringBuilder titleSb = new StringBuilder("🛵 New Delivery");
+        boolean hasExtraMeta = false;
+        if (payout > 0.0 && !Double.isNaN(payout) && !Double.isInfinite(payout)) {
+            titleSb.append(" • Earn ₹").append(formatRupeeAmount(payout));
+            hasExtraMeta = true;
+        }
+        if (distKm > 0.0 && !Double.isNaN(distKm) && !Double.isInfinite(distKm)) {
+            titleSb.append(" • ").append(String.format(Locale.US, "%.1f", distKm)).append(" km");
+            hasExtraMeta = true;
+        }
+        String title = hasExtraMeta ? titleSb.toString() : "🛵 New Delivery Ready for Pickup";
+
+        String totalStr = order != null ? order.optString("total", "").trim() : "";
+        String cleanTotal = "";
+        if (!totalStr.isEmpty()) {
+            String digits = totalStr.replaceAll("[^0-9.]", "");
+            if (!digits.isEmpty()) {
+                try {
+                    double tVal = Double.parseDouble(digits);
+                    cleanTotal = "₹" + formatRupeeAmount(tVal);
+                } catch (Exception ignored) {
+                    cleanTotal = totalStr.startsWith("₹") ? totalStr : ("₹" + totalStr);
+                }
+            }
+        }
+
+        boolean isPaidOnline = order != null && order.optBoolean("is_paid_online", false);
+        boolean isDoorstepUpi = order != null && order.optBoolean("doorstep_upi", false);
+        String payMethod = order != null ? order.optString("payment_method", "").trim().toLowerCase(Locale.US) : "";
+        String payStatus = order != null ? order.optString("payment_status", "").trim().toLowerCase(Locale.US) : "";
+
+        String paymentLabel;
+        if (isDoorstepUpi || payMethod.contains("doorstep")) {
+            paymentLabel = "Doorstep UPI";
+        } else if (isPaidOnline || ("paid".equals(payStatus) && !payMethod.contains("cash") && !payMethod.contains("cod")) ||
+                   payMethod.contains("online") || payMethod.contains("prepaid") || payMethod.contains("card") || payMethod.contains("upi")) {
+            paymentLabel = "Paid Online";
+        } else {
+            paymentLabel = cleanTotal.isEmpty() ? "COD" : ("COD " + cleanTotal);
+        }
+
+        String body = "Pickup ready • " + paymentLabel + " — Tap Accept to take this order";
+        return new String[] { title, body };
     }
 
     private void processIncomingOrders(JSONArray orders) {
@@ -956,9 +1578,10 @@ public class OrderMonitorService extends Service {
                         addNormalizedOrderIdVariants(notifiedReadyIds, id);
                         boolean onDuty = isRiderOnDuty(getApplicationContext());
                         if (onDuty) {
+                            String[] riderCopy = buildRiderReadyAlertCopy(order);
                             fireHeadsUpNotification(
-                                "\uD83D\uDEF5 NEW PARCEL READY FOR PICKUP",
-                                "A food parcel is packed on the kitchen counter. Collect the bag to check the 4-digit code written inside.",
+                                riderCopy[0],
+                                riderCopy[1],
                                 id
                             );
                         }
@@ -1027,9 +1650,10 @@ public class OrderMonitorService extends Service {
                         addNormalizedOrderIdVariants(notifiedReadyIds, id);
                         addNormalizedOrderIdVariants(knownOrderIds, id);
                         if (onDuty && !isOrderAlarmAcknowledged(id)) {
+                            String[] riderCopy = buildRiderReadyAlertCopy(order);
                             fireHeadsUpNotification(
-                                "🛵 NEW PARCEL READY FOR PICKUP",
-                                "A food parcel is packed on the kitchen counter. Collect the bag to check the 4-digit code written inside.",
+                                riderCopy[0],
+                                riderCopy[1],
                                 id
                             );
                         }
@@ -1811,13 +2435,17 @@ public class OrderMonitorService extends Service {
             intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             intent.putExtra("order_id", orderId != null ? orderId : "");
 
+            int notifId = (orderId != null && !orderId.isEmpty())
+                ? (orderId.hashCode() & 0x7fffffff)
+                : ((int) (System.currentTimeMillis() & 0x7fffffff));
+            int reqSlot = notifId & 0x0FFFFFFF;
+
             int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
             }
-            PendingIntent pendingIntent = PendingIntent.getActivity(this, (int) System.currentTimeMillis(), intent, pendingFlags);
+            PendingIntent pendingIntent = PendingIntent.getActivity(this, 0x10000000 | reqSlot, intent, pendingFlags);
 
-            int notifId = orderId != null ? Math.abs(orderId.hashCode()) : (int) System.currentTimeMillis();
             setLastAlertNotifId(notifId);
             registerActiveAlertOrder(orderId);
 
@@ -1825,7 +2453,7 @@ public class OrderMonitorService extends Service {
             stopIntent.setAction(ACTION_STOP_ALARM);
             stopIntent.putExtra("notif_id", notifId);
             stopIntent.putExtra("order_id", orderId != null ? orderId : "");
-            PendingIntent stopPendingIntent = PendingIntent.getService(this, notifId + 1, stopIntent, pendingFlags);
+            PendingIntent stopPendingIntent = PendingIntent.getService(this, 0x20000000 | reqSlot, stopIntent, pendingFlags);
 
             Uri soundUri = null;
             if (isRiderApp || isOwnerApp) {
@@ -1860,6 +2488,16 @@ public class OrderMonitorService extends Service {
 
             if (soundUri != null) {
                 builder.setSound(soundUri, AudioManager.STREAM_ALARM);
+            }
+
+            if (isRiderApp && orderId != null && !orderId.trim().isEmpty()) {
+                Intent acceptIntent = new Intent(this, MainActivity.class);
+                acceptIntent.setAction(ACTION_ACCEPT_ORDER);
+                acceptIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                acceptIntent.putExtra("order_id", orderId);
+                acceptIntent.putExtra("notif_id", notifId);
+                PendingIntent acceptPendingIntent = PendingIntent.getActivity(this, 0x30000000 | reqSlot, acceptIntent, pendingFlags);
+                builder.addAction(android.R.drawable.ic_input_add, "✅ Accept Order", acceptPendingIntent);
             }
 
             if (!isOwnerApp) {
@@ -1898,6 +2536,7 @@ public class OrderMonitorService extends Service {
             }
             MainActivity.triggerWebAlarmStop();
             if (isRiderApp && !isRiderOnDuty(this)) {
+                clearRiderTripStateStorageOnly(this);
                 cancelKeepAliveWatchdogs(this);
                 stopServiceAndDismissForeground();
                 return START_NOT_STICKY;
@@ -1906,6 +2545,7 @@ public class OrderMonitorService extends Service {
         }
         if (isRiderApp && !isRiderOnDuty(this)) {
             Log.i(TAG, "onStartCommand: Rider is Off Duty / On Break; stopping service and clearing watchdogs");
+            clearRiderTripStateStorageOnly(this);
             cancelKeepAliveWatchdogs(this);
             stopServiceAndDismissForeground();
             return START_NOT_STICKY;

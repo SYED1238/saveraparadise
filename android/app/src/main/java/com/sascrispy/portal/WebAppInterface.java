@@ -136,13 +136,16 @@ public class WebAppInterface {
             }
             intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             
+            int notifId = (tag != null && !tag.isEmpty())
+                ? (tag.hashCode() & 0x7fffffff)
+                : ((int) (System.currentTimeMillis() & 0x7fffffff));
+            int reqSlot = notifId & 0x0FFFFFFF;
+
             int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
             }
-            PendingIntent pendingIntent = PendingIntent.getActivity(context, (int) System.currentTimeMillis(), intent, pendingFlags);
-
-            int notifId = tag != null ? Math.abs(tag.hashCode()) : (int) System.currentTimeMillis();
+            PendingIntent pendingIntent = PendingIntent.getActivity(context, 0x10000000 | reqSlot, intent, pendingFlags);
 
             int priority;
             String category;
@@ -203,7 +206,19 @@ public class WebAppInterface {
                 stopIntent.setAction(OrderMonitorService.ACTION_STOP_ALARM);
                 stopIntent.putExtra("notif_id", notifId);
                 stopIntent.putExtra("order_id", tag != null ? tag : "");
-                PendingIntent stopPendingIntent = PendingIntent.getService(context, notifId + 1, stopIntent, pendingFlags);
+                PendingIntent stopPendingIntent = PendingIntent.getService(context, 0x20000000 | reqSlot, stopIntent, pendingFlags);
+                if (isRider && tag != null && tag.startsWith("rider-ready-")) {
+                    String acceptOrderId = tag.substring("rider-ready-".length()).trim();
+                    if (!acceptOrderId.isEmpty()) {
+                        Intent acceptIntent = new Intent(context, MainActivity.class);
+                        acceptIntent.setAction(OrderMonitorService.ACTION_ACCEPT_ORDER);
+                        acceptIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        acceptIntent.putExtra("order_id", acceptOrderId);
+                        acceptIntent.putExtra("notif_id", notifId);
+                        PendingIntent acceptPendingIntent = PendingIntent.getActivity(context, 0x30000000 | reqSlot, acceptIntent, pendingFlags);
+                        builder.addAction(android.R.drawable.ic_input_add, "✅ Accept Order", acceptPendingIntent);
+                    }
+                }
                 builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "🛑 Stop Alarm", stopPendingIntent);
                 builder.setDeleteIntent(stopPendingIntent);
             } else {
@@ -532,9 +547,28 @@ public class WebAppInterface {
                     .remove("active_staff_token")
                     .apply();
             }
+            OrderMonitorService.clearRiderTripState(context);
             OrderMonitorService.cancelKeepAliveWatchdogs(context);
             OrderMonitorService.stopNativeAlarm();
             context.stopService(new Intent(context, OrderMonitorService.class));
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public void updateRiderTripNotification(String tripJson) {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            String pkg = context.getPackageName() != null ? context.getPackageName().toLowerCase() : "";
+            if (!pkg.contains("rider")) return;
+            OrderMonitorService.updateRiderTripState(context, tripJson);
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public void clearRiderTripNotification() {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            OrderMonitorService.clearRiderTripState(context);
         } catch (Exception ignored) {}
     }
 

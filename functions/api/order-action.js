@@ -631,6 +631,8 @@ function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
         price: baseUnit,
         cornerPrice: baseUnit,
         total: baseUnit * qty,
+        ...(it.portion ? { portion: it.portion } : {}),
+        ...(it.portionLabel || it.portion_label ? { portionLabel: it.portionLabel || it.portion_label } : {}),
         spice: it.spice,
         sauce: it.sauce,
         comboItems: it.comboItems || it.combo_items || null
@@ -644,6 +646,11 @@ function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
   const cornerNetShare = myAcct
     ? Math.max(0, Number(myAcct.netCornerShare ?? (cornerSubtotal - cornerDeduction)))
     : cornerSubtotal;
+  const noteText = String(
+    order.kitchen_notes || order.kitchenNotes ||
+    order.notes || order.customer_notes || order.customerNotes ||
+    order.address_details?.instructions || ''
+  ).trim();
   return {
     id: order.id,
     created_at: order.created_at,
@@ -661,6 +668,7 @@ function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
     pickup_location_type: order.pickup_location_type || order.address_details?.pickupLocationType || 'savera_main',
     pickup_corner_id: order.pickup_corner_id || order.address_details?.pickupCornerId || null,
     assigned_rider_name: order.assigned_rider_name || null,
+    ...(noteText ? { notes: noteText, customer_notes: noteText } : {}),
     items: filteredItems,
     corner_subtotal: cornerSubtotal,
     corner_deduction: cornerDeduction,
@@ -1096,6 +1104,122 @@ function isKitchenScheduleOpenIST(settings) {
     return currentMinutes >= openMinutes || currentMinutes < closeMinutes;
   }
   return true;
+}
+
+const DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG = {
+  activeMethod: 'tiered_standard',
+  tieredStandard: { basePay: 25, baseKm: 1.0, extraKmRate: 10 },
+  tieredMilestone: { basePay: 25, baseKm: 1.0, extraKmRate: 10, milestoneOrders: 10, surgeExtraKmRate: 15 },
+  flatLinear: { ratePerKm: 30 }
+};
+
+function parsePollOrderNumericTotal(totalVal) {
+  if (typeof totalVal === 'number') {
+    return Number.isFinite(totalVal) && totalVal >= 0 ? totalVal : null;
+  }
+  if (totalVal === null || totalVal === undefined) return null;
+  const cleaned = String(totalVal).replace(/,/g, '').replace(/[^0-9.]/g, '');
+  if (!cleaned) return null;
+  const num = parseFloat(cleaned);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+function extractPollDeliveryDistanceKm(row) {
+  if (!row || typeof row !== 'object') return null;
+  let addr = row.address_details ?? row.addressDetails ?? null;
+  if (typeof addr === 'string') {
+    try { addr = JSON.parse(addr); } catch { addr = null; }
+  }
+  const candidates = [
+    addr?.distanceKm,
+    addr?.distance,
+    row.delivery_distance_km,
+    row.distance_km,
+    row.distanceKm
+  ];
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const num = typeof raw === 'number'
+      ? raw
+      : parseFloat(String(raw).replace(/,/g, '').trim());
+    if (Number.isFinite(num) && num > 0) {
+      return Math.round(num * 10) / 10;
+    }
+  }
+  return null;
+}
+
+function parsePollFiniteNonNeg(rawVal) {
+  if (rawVal === null || rawVal === undefined) return null;
+  if (typeof rawVal === 'string' && rawVal.trim() === '') return null;
+  const num = Number(rawVal);
+  return (Number.isFinite(num) && num >= 0) ? num : null;
+}
+
+function computeKitchenPollOrderMetrics(row, storeSettings = null) {
+  const deliveryDistanceKm = extractPollDeliveryDistanceKm(row);
+  const settingsObj = (storeSettings && typeof storeSettings === 'object') ? storeSettings : {};
+  const rawCfg = (settingsObj.payoutConfig && typeof settingsObj.payoutConfig === 'object')
+    ? settingsObj.payoutConfig
+    : {};
+  const method = String(rawCfg.activeMethod || rawCfg.method || rawCfg.type || 'tiered_standard')
+    .trim()
+    .toLowerCase();
+
+  let estimatedRiderPayout = null;
+
+  if (method === 'fixed' || method === 'flat') {
+    const fixedNum = parsePollFiniteNonNeg(
+      rawCfg.fixedAmount ?? rawCfg.fixedPay ?? rawCfg.amount ?? rawCfg.basePay ?? rawCfg.tieredStandard?.basePay
+    );
+    if (fixedNum !== null) {
+      estimatedRiderPayout = Math.round(fixedNum * 100) / 100;
+    }
+  } else if (method === 'percentage') {
+    const pct = parsePollFiniteNonNeg(rawCfg.percentage ?? rawCfg.percent ?? rawCfg.rate);
+    const totalNum = parsePollOrderNumericTotal(row?.total);
+    if (pct !== null && pct > 0 && totalNum !== null && totalNum > 0) {
+      estimatedRiderPayout = Math.max(0, Math.round(((totalNum * pct) / 100) * 100) / 100);
+    }
+  } else if (deliveryDistanceKm !== null && Number.isFinite(deliveryDistanceKm) && deliveryDistanceKm > 0) {
+    if (method === 'flat_linear' || method === 'per_km') {
+      const fl = (rawCfg.flatLinear && typeof rawCfg.flatLinear === 'object') ? rawCfg.flatLinear : {};
+      const parsedRate = parsePollFiniteNonNeg(fl.ratePerKm ?? rawCfg.ratePerKm ?? rawCfg.perKmRate ?? settingsObj.kmPayoutRate);
+      const ratePerKm = parsedRate !== null
+        ? parsedRate
+        : DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG.flatLinear.ratePerKm;
+      estimatedRiderPayout = Math.max(0, Math.round((deliveryDistanceKm * ratePerKm) * 100) / 100);
+    } else if (method === 'tiered_milestone') {
+      const tm = (rawCfg.tieredMilestone && typeof rawCfg.tieredMilestone === 'object') ? rawCfg.tieredMilestone : {};
+      const parsedBasePay = parsePollFiniteNonNeg(tm.basePay ?? rawCfg.basePay);
+      const basePay = parsedBasePay !== null ? parsedBasePay : DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG.tieredMilestone.basePay;
+      const parsedBaseKm = parsePollFiniteNonNeg(tm.baseKm ?? rawCfg.baseKm);
+      const baseKm = (parsedBaseKm !== null && parsedBaseKm > 0)
+        ? parsedBaseKm
+        : DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG.tieredMilestone.baseKm;
+      const parsedExtraRate = parsePollFiniteNonNeg(tm.extraKmRate ?? rawCfg.extraKmRate);
+      const extraKmRate = parsedExtraRate !== null ? parsedExtraRate : DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG.tieredMilestone.extraKmRate;
+      const extraKm = Math.max(0, deliveryDistanceKm - baseKm);
+      estimatedRiderPayout = Math.max(0, Math.round((basePay + (extraKm * extraKmRate)) * 100) / 100);
+    } else {
+      const ts = (rawCfg.tieredStandard && typeof rawCfg.tieredStandard === 'object') ? rawCfg.tieredStandard : {};
+      const parsedBasePay = parsePollFiniteNonNeg(ts.basePay ?? rawCfg.basePay);
+      const basePay = parsedBasePay !== null ? parsedBasePay : DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG.tieredStandard.basePay;
+      const parsedBaseKm = parsePollFiniteNonNeg(ts.baseKm ?? rawCfg.baseKm);
+      const baseKm = (parsedBaseKm !== null && parsedBaseKm > 0)
+        ? parsedBaseKm
+        : DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG.tieredStandard.baseKm;
+      const parsedExtraRate = parsePollFiniteNonNeg(ts.extraKmRate ?? rawCfg.extraKmRate);
+      const extraKmRate = parsedExtraRate !== null ? parsedExtraRate : DEFAULT_KITCHEN_POLL_PAYOUT_CONFIG.tieredStandard.extraKmRate;
+      const extraKm = Math.max(0, deliveryDistanceKm - baseKm);
+      estimatedRiderPayout = Math.max(0, Math.round((basePay + (extraKm * extraKmRate)) * 100) / 100);
+    }
+  }
+
+  return {
+    delivery_distance_km: deliveryDistanceKm,
+    estimated_rider_payout: estimatedRiderPayout
+  };
 }
 
 async function getCachedKitchenStoreSettings(sb, now = Date.now(), request = null, context = null) {
@@ -1984,7 +2108,12 @@ export async function onRequest(context) {
 
     if (isTestEnv && action === 'kitchen_poll') {
       const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
-      const isRiderCaller = Boolean(auth && auth.valid && auth.payload?.role === 'rider');
+      const isStaff = Boolean(auth && auth.valid);
+      const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
+      const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
+      const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
+      const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
+      const hasAuth = isStaff || isKeyValid || isTestEnv;
       const simStatus = body?.simulateRiderStatus || parsedUrl.searchParams.get('simulateRiderStatus');
       if (await isAuthenticatedRiderOffDuty(null, auth, simStatus)) {
         const offHeaders = Object.fromEntries(corsHeaders.entries());
@@ -2002,7 +2131,8 @@ export async function onRequest(context) {
           customer_name: o.customer_name || 'Customer',
           total: o.total,
           created_at: o.created_at,
-          assigned_rider_pin: o.assigned_rider_pin ? 'ASSIGNED' : ''
+          assigned_rider_pin: o.assigned_rider_pin ? 'ASSIGNED' : '',
+          ...(hasAuth ? computeKitchenPollOrderMetrics(o, body?.simulateStoreSettings || null) : {})
         }));
       const pollHeaders = Object.fromEntries(corsHeaders.entries());
       pollHeaders['Cache-Control'] = KITCHEN_POLL_CACHE_HEADER;
@@ -2918,7 +3048,9 @@ export async function onRequest(context) {
             payment_status: row.payment_status || '',
             is_paid_online: Boolean(row.is_paid_online),
             payment_method: row.payment_method || '',
-            doorstep_upi: Boolean(row.doorstep_upi)
+            doorstep_upi: Boolean(row.doorstep_upi),
+            delivery_distance_km: row.delivery_distance_km ?? null,
+            estimated_rider_payout: row.estimated_rider_payout ?? null
           } : {})
         }));
 
@@ -3107,6 +3239,7 @@ export async function onRequest(context) {
           is_paid_online: Boolean(row.is_paid_online),
           payment_method: row.payment_method || '',
           doorstep_upi: Boolean(row.doorstep_upi),
+          ...computeKitchenPollOrderMetrics(row, storeSettings),
           order_scope: getEffectiveOrderScope(row)
         }));
         kitchenPollCachedAt = now;
@@ -3206,6 +3339,7 @@ export async function onRequest(context) {
         if (activeErr) throw activeErr;
 
         const combined = activeOrders || [];
+        const cornerStoreSettings = await getCachedKitchenStoreSettings(sb, now, request, context);
         sharedActiveOrdersSnapshot = combined;
         sharedActiveOrdersSnapshotAt = now;
         kitchenPollCache = combined.map(row => ({
@@ -3220,6 +3354,7 @@ export async function onRequest(context) {
           is_paid_online: Boolean(row.is_paid_online),
           payment_method: row.payment_method || '',
           doorstep_upi: Boolean(row.doorstep_upi),
+          ...computeKitchenPollOrderMetrics(row, cornerStoreSettings),
           order_scope: getEffectiveOrderScope(row)
         }));
         kitchenPollCachedAt = now;

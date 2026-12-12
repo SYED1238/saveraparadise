@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Rider Live Delivery Progress Notification Colors (Dark Notification Shade) -->
+    <color name="rider_trip_coral">#F0846D</color>
+    <color name="rider_trip_emerald">#34D399</color>
+    <color name="rider_trip_title">#F9FAFB</color>
+    <color name="rider_trip_subtitle">#D1D5DB</color>
+    <color name="rider_trip_progress_bg">#374151</color>
+    <color name="rider_trip_pill_bg">#3B2118</color>
+    <color name="rider_trip_pill_stroke">#7A3B28</color>
+</resources>

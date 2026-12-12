@@ -658,7 +658,7 @@ test('DEEP AUDIT REGRESSION SUITE: CORNERS MULTI-COUNTER & DUAL-API FIXES', asyn
         assert.ok(src.includes('decodedPayload.cornerAccounting') && src.includes('settled_corners: {}'), 'cashfree-create-order must persist corner metadata');
       }
       for (const src of [nodeAdminStore, cfAdminStore]) {
-        assert.ok(src.includes('resolveEffectiveDishInStock(d, null)'), 'admin-store corner_get_portal_data must pass null date');
+        assert.ok(src.includes('resolveEffectiveDishInStock(d, rawSettings || null)'), 'admin-store corner_get_portal_data must forward store settings to resolveEffectiveDishInStock');
         assert.ok(src.includes('.replace(/[^a-zA-Z0-9_-]/g'), 'admin-store update_category must sanitize .or() identifiers');
       }
       assert.ok(orderMonitorJava.includes('Corner Monitor') && orderMonitorJava.includes('my_corner_status') && orderMonitorJava.includes('isMultiTenantFoodBlizApp'), 'OrderMonitorService must track corner status, label Corner notifications, and guard FSI on multi-tenant Play variants');

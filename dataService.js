@@ -3902,6 +3902,30 @@ class QuickBiteDataService {
           const localList = this.getOrders();
           const rawAddrs = this.getAllAddressesRaw();
           const normalizeId = (id) => String(id || '').trim().replace(/^#/, '');
+          const isStaffPortalContext = this.portalType !== 'customer';
+          let myCustomerOrderIds = new Set();
+          let leakedTokensMap = null;
+          let leakedTokensDirty = false;
+          if (isStaffPortalContext && typeof localStorage !== 'undefined') {
+            try {
+              const rawMyIds = JSON.parse(localStorage.getItem('quickbite_my_order_ids') || '[]');
+              if (Array.isArray(rawMyIds)) {
+                rawMyIds.forEach(id => {
+                  const clean = normalizeId(id);
+                  if (clean) myCustomerOrderIds.add(clean);
+                });
+              }
+            } catch {}
+            try {
+              const rawTokens = localStorage.getItem('quickbite_tracking_tokens');
+              if (rawTokens) {
+                const parsedTokens = JSON.parse(rawTokens);
+                if (parsedTokens && typeof parsedTokens === 'object') {
+                  leakedTokensMap = parsedTokens;
+                }
+              }
+            } catch {}
+          }
           let hasChanges = false;
           const newOrdersToNotify = [];
           const updatedOrdersToNotify = [];
@@ -3910,6 +3934,10 @@ class QuickBiteDataService {
             const remoteCleanId = normalizeId(remote.id);
             const localIdx = localList.findIndex(l => l && normalizeId(l.id) === remoteCleanId);
             const local = localIdx !== -1 ? localList[localIdx] : null;
+            const isStaffOrderRecord = Boolean(
+              local?._staffSynced ||
+              (isStaffPortalContext && localIdx === -1 && !myCustomerOrderIds.has(remoteCleanId))
+            );
 
             const recoveredPhone = extractPhoneFromOrder(remote, rawAddrs) || local?.customerPhone || '';
             const digits = String(remote.id || '').replace(/\D/g, '');
@@ -4068,7 +4096,8 @@ class QuickBiteDataService {
               waitingStartedAt: waitingStartedAt,
               safeDrop: Boolean(remote.address_details?.safeDrop || (isOptimistic && local?.safeDrop)),
               safeDropNote: remote.address_details?.safeDropNote || (isOptimistic ? (local?.safeDropNote || '') : ''),
-              trackingToken: remote.tracking_token || local?.trackingToken || null,
+              trackingToken: isStaffPortalContext ? (local?.trackingToken || null) : (remote.tracking_token || local?.trackingToken || null),
+              ...(isStaffOrderRecord ? { _staffSynced: true } : {}),
               alarmAcknowledged: local?.alarmAcknowledged || false,
               alarmStoppedAt: local?.alarmStoppedAt || null,
               distanceKm: Number(remote.distance_km || remote.address_details?.distanceKm || local?.distanceKm || local?.addressDetails?.distanceKm || 0) || undefined,
@@ -4079,12 +4108,15 @@ class QuickBiteDataService {
               riderPayoutFormula: local?.riderPayoutFormula || null
             };
 
-            if (remote.tracking_token) {
-              try {
-                const tokens = JSON.parse(localStorage.getItem('quickbite_tracking_tokens') || '{}');
-                tokens[remote.id] = remote.tracking_token;
-                localStorage.setItem('quickbite_tracking_tokens', JSON.stringify(tokens));
-              } catch {}
+            // Staff portals must never inject customer tracking tokens into quickbite_tracking_tokens;
+            // also scrub any tokens previously leaked by staff syncs for orders not placed on this device.
+            if (isStaffPortalContext && leakedTokensMap && isStaffOrderRecord && !myCustomerOrderIds.has(remoteCleanId)) {
+              for (const k of [remote.id, remoteCleanId, `#${remoteCleanId}`]) {
+                if (k && Object.prototype.hasOwnProperty.call(leakedTokensMap, k)) {
+                  delete leakedTokensMap[k];
+                  leakedTokensDirty = true;
+                }
+              }
             }
 
             if (localIdx !== -1) {
@@ -4120,6 +4152,12 @@ class QuickBiteDataService {
               newOrdersToNotify.push(mergedOrder);
             }
           });
+
+          if (leakedTokensDirty && leakedTokensMap && typeof localStorage !== 'undefined') {
+            try {
+              localStorage.setItem('quickbite_tracking_tokens', JSON.stringify(leakedTokensMap));
+            } catch {}
+          }
 
           // Clean up any stale ghost orders that no longer exist in Supabase
           const remoteCleanIds = new Set(data.map(r => normalizeId(r.id)));
@@ -4468,14 +4506,23 @@ class QuickBiteDataService {
             return;
           }
 
-          orders.unshift(order);
+          let isPlacedOnThisDevice = false;
+          try {
+            const myIds = JSON.parse(localStorage.getItem('quickbite_my_order_ids') || '[]');
+            isPlacedOnThisDevice = Array.isArray(myIds) && myIds.some(id => norm(id) === targetNorm);
+          } catch {}
+          const staffOrder = (this.portalType !== 'customer' && !isPlacedOnThisDevice)
+            ? { ...order, _staffSynced: true, trackingToken: null }
+            : order;
+
+          orders.unshift(staffOrder);
           this.ordersCache = orders;
           try {
             localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
           } catch {}
           this.notifyChange('orders', {
             action: 'new_order',
-            order,
+            order: staffOrder,
             source: 'supabase_broadcast',
             timestamp: payload.timestamp || Date.now()
           });
@@ -4849,6 +4896,16 @@ class QuickBiteDataService {
         return;
       }
 
+      const isStaffDeltaContext = this.portalType !== 'customer';
+      let isPlacedCustomerOrderDelta = false;
+      if (isStaffDeltaContext && typeof localStorage !== 'undefined') {
+        try {
+          const myIds = JSON.parse(localStorage.getItem('quickbite_my_order_ids') || '[]');
+          isPlacedCustomerOrderDelta = Array.isArray(myIds) && myIds.some(id => normalizeId(id) === remoteCleanId);
+        } catch {}
+      }
+      const isStaffDeltaOrder = Boolean(local?._staffSynced || (isStaffDeltaContext && localIdx === -1 && !isPlacedCustomerOrderDelta));
+
       if (this.portalType === 'admin' || this.portalType === 'delivery' || this.portalType === 'owner') {
         if (!this.isStaffAuthorized()) return;
       } else {
@@ -5016,7 +5073,8 @@ class QuickBiteDataService {
         riderPickupStage: isLocalCancelOverride ? null : (remotePickupStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null)),
         cancellationReason: remote.cancellation_reason !== undefined ? remote.cancellation_reason : (local?.cancellationReason || null),
         ...(isLocalCancelOverride ? { cancellationReason: local?.cancellationReason || remote.cancellation_reason || null } : {}),
-        trackingToken: remote.tracking_token || local?.trackingToken || null,
+        trackingToken: isStaffDeltaContext ? (local?.trackingToken || null) : (remote.tracking_token || local?.trackingToken || null),
+        ...(isStaffDeltaOrder ? { _staffSynced: true } : {}),
         alarmAcknowledged: local?.alarmAcknowledged || false,
         alarmStoppedAt: local?.alarmStoppedAt || null,
         ...extractCornerOrderFields(remote, local)
@@ -5628,21 +5686,56 @@ class QuickBiteDataService {
 
   /**
    * Retrieves order IDs placed by customer on this device,
-   * merged with all token-backed orders in quickbite_tracking_tokens.
+   * merged with all token-backed orders in quickbite_tracking_tokens,
+   * prioritizing active and newest orders so track_orders' 60-ID cap always covers live orders.
    */
   getMyOrderIds() {
     try {
       const stored = localStorage.getItem('quickbite_my_order_ids');
       const list = stored ? JSON.parse(stored) : [];
-      const idSet = new Set(Array.isArray(list) ? list.filter(Boolean) : []);
       const rawTokens = typeof localStorage !== 'undefined' ? localStorage.getItem('quickbite_tracking_tokens') : null;
       const tokens = rawTokens ? JSON.parse(rawTokens) : {};
-      if (tokens && typeof tokens === 'object') {
-        Object.keys(tokens).forEach(orderId => {
-          if (orderId && tokens[orderId]) idSet.add(orderId);
-        });
+      const norm = (id) => String(id || '').trim().replace(/^#/, '');
+      const seenClean = new Set();
+      const result = [];
+      const pushUnique = (id) => {
+        if (!id) return;
+        const clean = norm(id);
+        if (!clean || seenClean.has(clean)) return;
+        seenClean.add(clean);
+        result.push(id);
+      };
+
+      try {
+        const localOrders = this.getOrders();
+        if (Array.isArray(localOrders)) {
+          const tokenCleanSet = new Set(Object.keys(tokens || {}).map(norm).filter(Boolean));
+          const listCleanSet = new Set((Array.isArray(list) ? list : []).map(norm).filter(Boolean));
+          localOrders
+            .filter(o => o && o.id && !o._staffSynced && !['delivered', 'cancelled', 'undelivered'].includes(o.status))
+            .forEach(o => {
+              const clean = norm(o.id);
+              if (listCleanSet.has(clean) || tokenCleanSet.has(clean)) {
+                pushUnique(o.id);
+              }
+            });
+        }
+      } catch {}
+
+      if (Array.isArray(list)) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i]) pushUnique(list[i]);
+        }
       }
-      return Array.from(idSet);
+
+      if (tokens && typeof tokens === 'object') {
+        const keys = Object.keys(tokens);
+        for (let i = keys.length - 1; i >= 0; i--) {
+          const orderId = keys[i];
+          if (orderId && tokens[orderId]) pushUnique(orderId);
+        }
+      }
+      return result;
     } catch {
       return [];
     }
@@ -5683,6 +5776,25 @@ class QuickBiteDataService {
         await this.syncOfflinePendingOrders();
 
         if (!customerAccessToken && sessionIds.length === 0) {
+          if (this.portalType === 'customer' && typeof localStorage !== 'undefined') {
+            const localList = this.getOrders();
+            const nowMs = Date.now();
+            const prunedUnverified = localList.filter(lo => {
+              if (!lo || !lo.id) return false;
+              if (!this.isOrderForCustomer(lo, userId, email, phone)) return true;
+              if (lo.pendingRemoteSync) {
+                return (nowMs - (Number(lo.createdAt) || 0)) < 24 * 60 * 60 * 1000;
+              }
+              const isTerminal = ['delivered', 'cancelled', 'undelivered'].includes(lo.status);
+              if (isTerminal) return true;
+              return (nowMs - (Number(lo.createdAt) || 0)) < 2 * 60 * 1000;
+            });
+            if (prunedUnverified.length !== localList.length) {
+              this.ordersCache = prunedUnverified;
+              try { localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(prunedUnverified)); } catch {}
+              this.notifyChange('orders');
+            }
+          }
           return;
         }
 
@@ -5741,23 +5853,27 @@ class QuickBiteDataService {
 
         const normalizeId = (id) => String(id || '').trim().replace(/^#/, '');
         const remoteMap = new Map();
+        const isTerminalStatus = (st) => ['delivered', 'cancelled', 'undelivered'].includes(String(st || '').toLowerCase());
         data.forEach(remote => {
           if (remote && remote.id) {
             remoteMap.set(normalizeId(remote.id), remote);
-            if (remote.tracking_token) {
+            const remoteIsTerminal = isTerminalStatus(remote.status);
+            if (remote.tracking_token && !remoteIsTerminal) {
               try {
                 const tokens = JSON.parse(localStorage.getItem('quickbite_tracking_tokens') || '{}');
                 tokens[remote.id] = remote.tracking_token;
                 localStorage.setItem('quickbite_tracking_tokens', JSON.stringify(tokens));
               } catch {}
             }
-            try {
-              const myIds = JSON.parse(localStorage.getItem('quickbite_my_order_ids') || '[]');
-              if (!myIds.includes(remote.id)) {
-                myIds.push(remote.id);
-                localStorage.setItem('quickbite_my_order_ids', JSON.stringify(myIds));
-              }
-            } catch {}
+            if (!remoteIsTerminal) {
+              try {
+                const myIds = JSON.parse(localStorage.getItem('quickbite_my_order_ids') || '[]');
+                if (!myIds.includes(remote.id)) {
+                  myIds.push(remote.id);
+                  localStorage.setItem('quickbite_my_order_ids', JSON.stringify(myIds));
+                }
+              } catch {}
+            }
           }
         });
 
@@ -5839,8 +5955,16 @@ class QuickBiteDataService {
               addressDetails: remote.address_details || lo.addressDetails || null,
               address_details: remote.address_details || lo.address_details || lo.addressDetails || null,
               riderPickupStage: loRemoteStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null),
-              claimedAt: remote.claimed_at || lo.claimedAt,
-              deliveredAt: remote.delivered_at || lo.deliveredAt,
+              claimedAt: remote.claimed_at ? (parseTimestampMs(remote.claimed_at) || lo.claimedAt) : lo.claimedAt,
+              deliveredAt: remote.delivered_at ? (parseTimestampMs(remote.delivered_at) || lo.deliveredAt) : lo.deliveredAt,
+              undeliveredAt: remote.undelivered_at
+                ? (parseTimestampMs(remote.undelivered_at) || lo.undeliveredAt)
+                : (remote.address_details?.undeliveredAt ? (parseTimestampMs(remote.address_details.undeliveredAt) || lo.undeliveredAt) : (lo.undeliveredAt || null)),
+              cancelledAt: remote.cancelled_at
+                ? (parseTimestampMs(remote.cancelled_at) || lo.cancelledAt)
+                : (remote.address_details?.cancelledAt ? (parseTimestampMs(remote.address_details.cancelledAt) || lo.cancelledAt) : (lo.cancelledAt || null)),
+              updatedAt: remote.updated_at ? (parseTimestampMs(remote.updated_at) || lo.updatedAt) : (lo.updatedAt || null),
+              _staffSynced: false,
               paymentMethod: (remote.is_paid_online === true && !remote.doorstep_upi)
                 ? (remote.payment_method || 'Online')
                 : (remote.payment_method || lo.paymentMethod || 'cod'),
@@ -5884,7 +6008,10 @@ class QuickBiteDataService {
               changed = true;
               this.ordersCache = localList;
               try { localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(localList)); } catch {}
-              this.notifyChange('orders', { action: 'status_updated', orderId: lo.id, order: lo, prevStatus, source: 'supabase' });
+              const authoritativeTs = parseTimestampMs(
+                remote.delivered_at || remote.undelivered_at || remote.cancelled_at || remote.updated_at || remote.created_at
+              ) || Date.now();
+              this.notifyChange('orders', { action: 'status_updated', orderId: lo.id, order: lo, prevStatus, source: 'supabase', timestamp: authoritativeTs });
             } else {
               Object.assign(lo, mappedRemote);
             }
@@ -7205,17 +7332,49 @@ class QuickBiteDataService {
         hasUpdatedImage = true;
       }
 
-      // Cascade category name change to dishes
+      const hasCornerUpdate = updatedData.cornerId !== undefined || updatedData.corner_id !== undefined;
+      const prevCornerId = prevCat.cornerId ? String(prevCat.cornerId).trim().toLowerCase() : null;
+      let nextCornerId = prevCornerId;
+      if (hasCornerUpdate) {
+        const rawCid = updatedData.cornerId ?? updatedData.corner_id;
+        nextCornerId = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
+        list[idx].cornerId = nextCornerId;
+      }
+      const cornerMoved = hasCornerUpdate && nextCornerId !== prevCornerId;
+      const nameChanged = Boolean(updatedData.name && updatedData.name !== prevCat.name);
+      const prevCornerPricing = cornerMoved ? this.getCornerPricing().map(p => ({ ...p })) : null;
+
+      // Cascade category name & corner assignment changes to dishes inside this category
       let dishesChanged = false;
-      if (updatedData.name && updatedData.name !== prevCat.name) {
+      if (nameChanged || cornerMoved) {
         const dishes = this.getDishes();
+        const catIdKey = list[idx].id;
+        const catSlugKey = list[idx].slug;
+        const movedDishIds = new Set();
         dishes.forEach(d => {
-          if (d && (d.category === list[idx].id || d.category === list[idx].slug)) {
-            d.categoryName = updatedData.name;
+          if (d && (d.category === catIdKey || (catSlugKey && d.category === catSlugKey))) {
+            if (nameChanged) d.categoryName = updatedData.name;
+            if (cornerMoved) {
+              d.cornerId = nextCornerId;
+              d.corner_id = nextCornerId;
+              if (d.id) movedDishIds.add(String(d.id));
+            }
             dishesChanged = true;
           }
         });
         if (dishesChanged) this.saveDishes(dishes);
+        if (cornerMoved && movedDishIds.size > 0) {
+          const pricing = [...this.getCornerPricing()];
+          if (nextCornerId === null) {
+            this.saveCornerPricingCache(pricing.filter(p => !movedDishIds.has(String(p?.dish_id || p?.dishId || ''))));
+          } else {
+            this.saveCornerPricingCache(pricing.map(p => (
+              movedDishIds.has(String(p?.dish_id || p?.dishId || ''))
+                ? { ...p, corner_id: nextCornerId }
+                : p
+            )));
+          }
+        }
       }
 
       const updatePayload = {
@@ -7224,11 +7383,8 @@ class QuickBiteDataService {
         slug: list[idx].slug
       };
       if (list[idx].image !== undefined) updatePayload.image = list[idx].image;
-      if (updatedData.cornerId !== undefined || updatedData.corner_id !== undefined) {
-        const rawCid = updatedData.cornerId ?? updatedData.corner_id;
-        const normalizedCid = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
-        list[idx].cornerId = normalizedCid;
-        updatePayload.corner_id = normalizedCid;
+      if (hasCornerUpdate) {
+        updatePayload.corner_id = nextCornerId;
       }
       if (updatedData.sortOrder !== undefined || updatedData.sort_order !== undefined) {
         const normalizedOrder = normalizeSortOrder(updatedData.sortOrder ?? updatedData.sort_order);
@@ -7257,7 +7413,7 @@ class QuickBiteDataService {
           } else if (supabase) {
             const { error } = await supabase.from('categories').update(updatePayload).eq('id', list[idx].id);
             if (error) console.warn('[DataService] Direct supabase updateCategory error:', error.message);
-            if (updatedData.name && updatedData.name !== prevCat.name) {
+            if (nameChanged) {
               const catSlug = list[idx].slug || list[idx].id;
               await supabase.from('dishes').update({ category_name: updatedData.name }).or(`category.eq.${list[idx].id},category.eq.${catSlug}`);
             }
@@ -7272,6 +7428,7 @@ class QuickBiteDataService {
             list[idx] = prevCat;
             this.saveCategories(list, { skipImageSync: true });
             if (dishesChanged) this.saveDishes(prevDishes);
+            if (prevCornerPricing) this.saveCornerPricingCache(prevCornerPricing);
             localStorage.setItem(STORAGE_KEYS.CATEGORY_IMAGES, JSON.stringify(prevCatImages));
             throw err;
           }
@@ -7479,7 +7636,9 @@ class QuickBiteDataService {
           const stockOutDate = normalizeOperationalDayKey(d.stockOutDate ?? d.stock_out_date) || null;
           const stockOutMode = (d.stockOutMode ?? d.stock_out_mode) || null;
           const cornerId = (d.cornerId ?? d.corner_id) ? String(d.cornerId ?? d.corner_id).trim().toLowerCase() : null;
-          const effectiveInStock = resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate, stockOutMode }, currentSettings);
+          const portionVariants = normalizePortionVariants(d.portionVariants ?? d.portion_variants);
+          const effectiveDishStock = resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate, stockOutMode }, currentSettings);
+          const effectiveInStock = resolveEffectivePortionsInStock({ portionVariants }, effectiveDishStock);
           if (Boolean(d.inStock !== false) !== effectiveInStock) {
             didChangeStock = true;
           }
@@ -7489,6 +7648,7 @@ class QuickBiteDataService {
             rawInStock,
             stockOutDate,
             stockOutMode,
+            ...(portionVariants ? { portionVariants } : { portionVariants: null }),
             inStock: effectiveInStock
           };
         });
@@ -8311,7 +8471,6 @@ class QuickBiteDataService {
 
   isOrderForCustomer(o, userId = null, email = null, phone = null) {
     if (!o) return false;
-    const myIds = this.getMyOrderIds();
     const norm = (id) => String(id || '').trim().replace(/^#/, '');
     const cleanOrderId = norm(o.id);
 
@@ -8330,7 +8489,15 @@ class QuickBiteDataService {
 
     if (userId && o.userId && String(o.userId) === String(userId)) return true;
     if (cleanEmail && orderEmail && orderEmail === cleanEmail) return true;
+
+    // Staff-synced orders from admin/delivery/owner/corner portals on the same browser
+    // must never match guest browsers or match solely by saved guest address phone.
+    if (o._staffSynced) {
+      return false;
+    }
+
     if (cleanPhone && cleanPhone.length === 10 && orderPhone === cleanPhone) return true;
+    const myIds = this.getMyOrderIds();
     if (cleanOrderId && myIds.some(id => norm(id) === cleanOrderId)) return true;
     return false;
   }
@@ -10688,6 +10855,17 @@ class QuickBiteDataService {
       return { restockedIds: [] };
     }
 
+    const restoreAllOutPortions = (dish) => {
+      const normP = normalizePortionVariants(dish?.portionVariants ?? dish?.portion_variants);
+      if (normP && !normP.portions.some(p => p.inStock !== false)) {
+        return {
+          ...normP,
+          portions: normP.portions.map(p => ({ ...p, inStock: true }))
+        };
+      }
+      return normP;
+    };
+
     const expiredIds = [];
     const settledList = list.map(d => {
       const rawOut = d.rawInStock === false || d.in_stock === false;
@@ -10695,12 +10873,14 @@ class QuickBiteDataService {
       const stockOutMode = d.stockOutMode ?? d.stock_out_mode ?? null;
       if (rawOut && resolveEffectiveDishInStock({ inStock: false, stockOutDate, stockOutMode }, settings, refTime)) {
         expiredIds.push(d.id);
+        const nextPortions = restoreAllOutPortions(d);
         return {
           ...d,
           rawInStock: true,
           stockOutDate: null,
           stockOutMode: null,
-          inStock: true
+          inStock: true,
+          ...(nextPortions ? { portionVariants: nextPortions } : {})
         };
       }
       return d;
@@ -10724,9 +10904,18 @@ class QuickBiteDataService {
             const expiredIdSet = new Set(expiredIds);
             const latestList = this.getDishes();
             const nextList = Array.isArray(latestList)
-              ? latestList.map(d => (d && expiredIdSet.has(d.id)
-                  ? { ...d, rawInStock: true, stockOutDate: null, inStock: true }
-                  : d))
+              ? latestList.map(d => {
+                  if (!d || !expiredIdSet.has(d.id)) return d;
+                  const nextPortions = restoreAllOutPortions(d);
+                  return {
+                    ...d,
+                    rawInStock: true,
+                    stockOutDate: null,
+                    stockOutMode: null,
+                    inStock: true,
+                    ...(nextPortions ? { portionVariants: nextPortions } : {})
+                  };
+                })
               : settledList;
             this.saveDishes(nextList);
             return { restockedIds: expiredIds };
@@ -14174,11 +14363,12 @@ class QuickBiteDataService {
     });
   }
 
-  async toggleCornerDishStock(cornerId, dishId, mode = 'today') {
+  async toggleCornerDishStock(cornerId, dishId, mode = 'today', portionKey = null) {
     return await this._adminStoreAction('corner_toggle_stock', {
       ...(cornerId ? { cornerId } : {}),
       id: dishId,
-      mode
+      mode,
+      ...(portionKey ? { portionKey } : {})
     });
   }
 

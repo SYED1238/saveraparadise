@@ -131,6 +131,26 @@ const initAdminApp = () => {
         closeAdminMenuDropdown();
         return;
       }
+      const quickPlaceEl = document.getElementById('modal-quick-place-backdrop');
+      if (quickPlaceEl && quickPlaceEl.classList.contains('open')) {
+        closeQuickPlaceModal();
+        return;
+      }
+      const mergePortionsEl = document.getElementById('modal-merge-portions-backdrop');
+      if (mergePortionsEl && mergePortionsEl.classList.contains('open')) {
+        closeMergePortionsModal();
+        return;
+      }
+      const codBlockEl = document.getElementById('modal-cod-block-backdrop');
+      if (codBlockEl && codBlockEl.classList.contains('open')) {
+        closeCodBlockModal();
+        return;
+      }
+      const returnKitchenEl = document.getElementById('modal-return-kitchen-backdrop');
+      if (returnKitchenEl && returnKitchenEl.classList.contains('open')) {
+        closeReturnKitchenModal();
+        return;
+      }
       const cancelModalEl = document.getElementById('modal-cancel-order-backdrop');
       if (cancelModalEl && cancelModalEl.classList.contains('open')) {
         closeCancelOrderModal();
@@ -138,6 +158,11 @@ const initAdminApp = () => {
       }
       if (typeof modalOrderBackdrop !== 'undefined' && modalOrderBackdrop?.classList.contains('open')) {
         closeOrderManageModal();
+        return;
+      }
+      const cornerModalEl = document.getElementById('modal-corner-backdrop');
+      if (cornerModalEl && cornerModalEl.classList.contains('open')) {
+        closeCornerModal(false);
         return;
       }
       if (typeof modalDishBackdrop !== 'undefined' && modalDishBackdrop?.classList.contains('open')) {
@@ -1577,6 +1602,7 @@ const initAdminApp = () => {
       // Remove other view steps from back stack
       ['view-menu', 'view-hours', 'view-offers', 'view-delivery', 'view-corners'].forEach(v => backNav.removeStep('admin-view-' + v));
       backNav.removeStepDirect('category-detail');
+      backNav.removeStepDirect('corner-menu-detail');
     } else if (targetView === 'view-menu') {
       if (viewMenu) viewMenu.classList.add('active');
       if (topBtnMenu) topBtnMenu.classList.add('active');
@@ -2029,11 +2055,28 @@ const initAdminApp = () => {
     });
   }
 
+  function syncMainStockFromPortionToggles(changedCheckbox = null) {
+    if (!inputDishHasPortions?.checked) return;
+    const halfOn = dishHalfInStock ? Boolean(dishHalfInStock.checked) : true;
+    const fullOn = dishFullInStock ? Boolean(dishFullInStock.checked) : true;
+    if (!halfOn && !fullOn) {
+      setModalDishStock(false);
+    } else if (changedCheckbox?.checked) {
+      setModalDishStock(true);
+    }
+  }
+
   if (dishHalfInStock) {
-    dishHalfInStock.addEventListener('change', () => syncPortionBoxStockUI(dishHalfInStock, dishHalfBox, dishHalfInStockLabel));
+    dishHalfInStock.addEventListener('change', () => {
+      syncPortionBoxStockUI(dishHalfInStock, dishHalfBox, dishHalfInStockLabel);
+      syncMainStockFromPortionToggles(dishHalfInStock);
+    });
   }
   if (dishFullInStock) {
-    dishFullInStock.addEventListener('change', () => syncPortionBoxStockUI(dishFullInStock, dishFullBox, dishFullInStockLabel));
+    dishFullInStock.addEventListener('change', () => {
+      syncPortionBoxStockUI(dishFullInStock, dishFullBox, dishFullInStockLabel);
+      syncMainStockFromPortionToggles(dishFullInStock);
+    });
   }
   [dishHalfCornerPriceInput, dishHalfOwnerMarkupInput, dishFullCornerPriceInput, dishFullOwnerMarkupInput].forEach(el => {
     if (el) el.addEventListener('input', recalcPortionCornerPrices);
@@ -2291,7 +2334,8 @@ const initAdminApp = () => {
     if (!cat) return;
 
     const dishes = dataService.getDishes();
-    const dishCount = dishes.filter(d => d && (d.category === cat.slug || d.category === cat.id)).length;
+    const dishesInCat = dishes.filter(d => d && (d.category === cat.slug || d.category === cat.id));
+    const dishCount = dishesInCat.length;
     const confirmMsg = dishCount > 0
       ? `Category "${cat.name}" contains ${dishCount} food dish(es). Deleting this category will also remove all ${dishCount} dish(es) inside it. Are you sure you want to delete it?`
       : `Are you sure you want to delete category "${cat.name}"?`;
@@ -2304,7 +2348,7 @@ const initAdminApp = () => {
           : '';
         await dataService.deleteCategory(id);
 
-        const canonicalImages = Object.values(dataService.CANONICAL_CATEGORY_IMAGES || {});
+        const canonicalImages = Object.values(dataService.CANONICAL_CATEGORY_IMAGES || CANONICAL_CATEGORY_IMAGES || {});
         const isCanonical = canonicalImages.some(img => img === catImgUrl || (catR2Key && img.includes(catR2Key)));
         const remainingCategories = dataService.getCategories();
         const remainingDishes = dataService.getDishes();
@@ -2312,6 +2356,35 @@ const initAdminApp = () => {
 
         if (catR2Key && !isCanonical && !isShared && typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && typeof cloudflareR2Service.deleteImage === 'function') {
           cloudflareR2Service.deleteImage(catR2Key).catch(() => {});
+        }
+
+        const presetFoodUrls = Array.isArray(PRESET_FOOD_IMAGES)
+          ? PRESET_FOOD_IMAGES.map(p => (typeof p === 'string' ? p : p?.path))
+          : Object.values(PRESET_FOOD_IMAGES || {});
+        const protectedUrls = [
+          ...canonicalImages,
+          ...presetFoodUrls,
+          '/api/r2-image?key=dishes/crispy-chicken.jpg'
+        ].filter(v => typeof v === 'string' && v.trim().length > 0);
+        const orphanDishKeys = new Set();
+        for (const d of dishesInCat) {
+          const dImgUrl = d?.image || '';
+          const extractedDishKey = (!d?.r2Key && dImgUrl.includes('key='))
+            ? decodeURIComponent(dImgUrl.split('key=')[1].split('&')[0])
+            : '';
+          const targetKey = d?.r2Key || d?.gdriveFileId || extractedDishKey;
+          if (!targetKey) continue;
+          const isProtected = protectedUrls.some(img => (dImgUrl && img === dImgUrl) || img.includes(targetKey));
+          const usedByCat = remainingCategories.some(c => (dImgUrl && c.image === dImgUrl) || (c.image && c.image.includes(targetKey)));
+          const usedByDish = remainingDishes.some(rd => rd.r2Key === targetKey || rd.gdriveFileId === targetKey || (dImgUrl && rd.image === dImgUrl) || (rd.image && rd.image.includes(targetKey)));
+          if (!isProtected && !usedByCat && !usedByDish) {
+            orphanDishKeys.add(targetKey);
+          }
+        }
+        if (orphanDishKeys.size > 0 && typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && typeof cloudflareR2Service.deleteImage === 'function') {
+          for (const orphanKey of orphanDishKeys) {
+            cloudflareR2Service.deleteImage(orphanKey).catch(() => {});
+          }
         }
         renderCategories();
         renderDishes();
@@ -3057,7 +3130,22 @@ const initAdminApp = () => {
   if (modalDishStockBtn) {
     modalDishStockBtn.addEventListener('click', () => {
       const isCurrentlyStock = dishStockHidden ? dishStockHidden.value === 'true' : true;
-      setModalDishStock(!isCurrentlyStock);
+      const nextStock = !isCurrentlyStock;
+      setModalDishStock(nextStock);
+      if (nextStock && inputDishHasPortions?.checked) {
+        const halfOn = dishHalfInStock ? Boolean(dishHalfInStock.checked) : true;
+        const fullOn = dishFullInStock ? Boolean(dishFullInStock.checked) : true;
+        if (!halfOn && !fullOn) {
+          if (dishHalfInStock) {
+            dishHalfInStock.checked = true;
+            syncPortionBoxStockUI(dishHalfInStock, dishHalfBox, dishHalfInStockLabel);
+          }
+          if (dishFullInStock) {
+            dishFullInStock.checked = true;
+            syncPortionBoxStockUI(dishFullInStock, dishFullBox, dishFullInStockLabel);
+          }
+        }
+      }
     });
   }
 
@@ -5334,6 +5422,22 @@ const initAdminApp = () => {
     return [];
   }
 
+  function resolveOrderItemCustomizations(it) {
+    if (!it || typeof it !== 'object') return { spice: '', sauce: '' };
+    const spice = typeof it.spice === 'string' ? it.spice.trim() : '';
+    const sauce = typeof it.sauce === 'string' ? it.sauce.trim() : '';
+    return { spice, sauce };
+  }
+
+  function renderOrderItemModsHtml(it, chipClass = 'order-item-mod-chip', rowClass = 'order-item-mods-row') {
+    const { spice, sauce } = resolveOrderItemCustomizations(it);
+    if (!spice && !sauce) return '';
+    const chips = [];
+    if (spice) chips.push(`<span class="${chipClass} is-spice">🌶️ ${escapeHtml(spice)}</span>`);
+    if (sauce) chips.push(`<span class="${chipClass} is-sauce">🥣 ${escapeHtml(sauce)}</span>`);
+    return `<div class="${rowClass}">${chips.join('')}</div>`;
+  }
+
   function renderOrders() {
     const orders = dataService.getOrders();
     calculateOrderKPIs(orders);
@@ -5584,12 +5688,14 @@ const initAdminApp = () => {
             : (itemCType === 'outside'
               ? `<span class="outside-corner-item-tag">🏪 ${escapeHtml(it.cornerName || itemCornerObj?.name || itemCid)}</span>`
               : '');
+          const modsHtml = renderOrderItemModsHtml(it);
           return `
             <div class="order-item-block ${comboParts.length > 0 ? 'has-combo-breakdown' : ''}">
               <div class="order-item-row">
                 <span class="item-qty-name">${itemQty}x ${escapeHtml(it.name)}${itemCornerBadge}</span>
                 <span class="item-subtotal">₹${Math.round((parseFloat(it.price) || 0) * itemQty)}</span>
               </div>
+              ${modsHtml}
               ${comboBoxHtml}
             </div>
           `;
@@ -6371,6 +6477,8 @@ const initAdminApp = () => {
         name: it.name || 'Dish Item',
         quantity: Math.max(1, Number(it.quantity) || 1),
         price: parseFloat(it.price) || 0,
+        spice: typeof it.spice === 'string' ? it.spice.trim() : '',
+        sauce: typeof it.sauce === 'string' ? it.sauce.trim() : '',
         comboItems: resolveOrderItemComboItems(it)
       }));
     } else if (order.itemsSummary) {
@@ -6410,6 +6518,7 @@ const initAdminApp = () => {
           </div>
         </div>
       ` : '';
+      const modsReadonlyHtml = renderOrderItemModsHtml(it, 'order-item-mod-chip is-readonly', 'order-item-mods-row is-readonly');
       return `
         <div class="order-item-readonly-wrapper">
           <div class="order-item-readonly-row">
@@ -6422,6 +6531,7 @@ const initAdminApp = () => {
               <span class="item-readonly-subtotal">₹${lineSubtotal}</span>
             </div>
           </div>
+          ${modsReadonlyHtml}
           ${comboReadonlyHtml}
         </div>
       `;
@@ -6819,6 +6929,16 @@ const initAdminApp = () => {
     const items = Array.isArray(order.items) ? order.items : [];
     const itemsRows = items.length > 0 ? items.map(item => {
       const itemQty = parseInt(item.quantity, 10) || 1;
+      const { spice, sauce } = resolveOrderItemCustomizations(item);
+      const modSubRows = [
+        spice ? `Spice: ${escapeHtml(spice)}` : '',
+        sauce ? `Sauce: ${escapeHtml(sauce)}` : ''
+      ].filter(Boolean).map(label => `
+        <tr>
+          <td style="text-align: left; padding: 1px 0 1px 6px; font-size: 11px;">•</td>
+          <td colspan="2" style="text-align: left; padding: 1px 0; font-size: 11px; font-weight: 700;">${label}</td>
+        </tr>
+      `).join('');
       const comboParts = resolveOrderItemComboItems(item);
       const comboSubRows = comboParts.length > 0 ? comboParts.map(part => `
         <tr>
@@ -6832,6 +6952,7 @@ const initAdminApp = () => {
           <td style="text-align: left; padding: 3px 0; width: 60%;">${escapeHtml(item.name || 'Food Item')}</td>
           <td style="text-align: right; padding: 3px 0; font-weight: 700; width: 25%;">₹${Math.round((item.price || 0) * (item.quantity || 1))}</td>
         </tr>
+        ${modSubRows}
         ${comboSubRows}
       `;
     }).join('') : `
@@ -12323,7 +12444,7 @@ const initAdminApp = () => {
           const saveRes = await dataService.patchSettings({ mainCornerImage: finalImg });
           assertCloudSettingsSynced(saveRes);
           if (mainCornerImgPreview) mainCornerImgPreview.src = finalImg;
-          if (prevMainImg && prevMainImg !== finalImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+          if (prevMainImg && prevMainImg !== finalImg && (prevMainImg.includes('corners%2F') || prevMainImg.includes('corners/')) && typeof cloudflareR2Service.deleteImage === 'function') {
             cloudflareR2Service.deleteImage(prevMainImg).catch(() => {});
           }
           showToast('✓ Savera Main cover image uploaded to R2 & saved!', 'success');
@@ -12349,7 +12470,7 @@ const initAdminApp = () => {
         const res = await dataService.patchSettings({ mainCornerImage: '/savera-logo.png' });
         assertCloudSettingsSynced(res);
         if (mainCornerImgPreview) mainCornerImgPreview.src = '/savera-logo.png';
-        if (prevMainImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+        if (prevMainImg && (prevMainImg.includes('corners%2F') || prevMainImg.includes('corners/')) && typeof cloudflareR2Service.deleteImage === 'function') {
           cloudflareR2Service.deleteImage(prevMainImg).catch(() => {});
         }
         showToast('Reset Savera Main image to default Savera logo.', 'info');
@@ -13285,7 +13406,7 @@ const initAdminApp = () => {
       if (btnSaveCorner) btnSaveCorner.disabled = true;
       try {
         await dataService.saveCorner(payload);
-        if (existingCornerObj?.image && existingCornerObj.image !== cleanImg && existingCornerObj.image.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+        if (existingCornerObj?.image && existingCornerObj.image !== cleanImg && (existingCornerObj.image.includes('corners%2F') || existingCornerObj.image.includes('corners/')) && typeof cloudflareR2Service.deleteImage === 'function') {
           cloudflareR2Service.deleteImage(existingCornerObj.image).catch(() => {});
         }
         pendingCornerUploadedR2Key = '';
@@ -13378,6 +13499,14 @@ const initAdminApp = () => {
 
   // Register DOM fallback checkers for bulletproof single-step back navigation
   backNav.registerFallbackChecker({
+    isOpen: () => modalQuickPlaceBackdrop && modalQuickPlaceBackdrop.classList.contains('open'),
+    close: () => closeQuickPlaceModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalMergePortionsBackdrop && modalMergePortionsBackdrop.classList.contains('open'),
+    close: () => closeMergePortionsModal()
+  });
+  backNav.registerFallbackChecker({
     isOpen: () => modalCornerBackdrop && modalCornerBackdrop.classList.contains('open'),
     close: () => closeCornerModal()
   });
@@ -13408,6 +13537,10 @@ const initAdminApp = () => {
   backNav.registerFallbackChecker({
     isOpen: () => modalOrderBackdrop && modalOrderBackdrop.classList.contains('open'),
     close: () => closeOrderManageModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => cornerMenuPanel && cornerMenuPanel.style.display !== 'none' && currentOpenedCornerMenuId,
+    close: () => closeCornerMenuDetailInternal()
   });
   backNav.registerFallbackChecker({
     isOpen: () => categoryDetailPanel && categoryDetailPanel.style.display !== 'none' && currentOpenedCategorySlug,

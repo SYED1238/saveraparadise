@@ -5,6 +5,7 @@
  * - Cloudflare Pages Functions (functions/api/*)
  * - Vite browser storefront & portals (dataService.js)
  */
+import { normalizePortionVariants, resolveEffectivePortionsInStock } from './_portions.js';
 
 export const RESTAURANT_ANCHOR = {
   lat: 12.7208891,
@@ -1526,6 +1527,33 @@ export function sanitizeCornerInput(rawCorner) {
 }
 
 /**
+ * Sanitizes dish portion_variants for the isolated Outside Corner portal (/corner):
+ * strips owner_markup, customer-facing markup prices, and legacyPairBackup snapshots.
+ */
+export function sanitizeCornerPortalPortionVariants(dish) {
+  const norm = normalizePortionVariants(dish?.portionVariants ?? dish?.portion_variants);
+  if (!norm) return null;
+  const fallbackCornerRate = Math.max(0, Math.round(Number(dish?.corner_price ?? dish?.cornerPrice ?? dish?.price ?? 0) || 0));
+  const portions = norm.portions.map((p) => {
+    const cornerPrice = p.cornerPrice !== undefined
+      ? Math.max(0, Math.round(Number(p.cornerPrice) || 0))
+      : Math.max(0, Math.round(Number(p.price ?? fallbackCornerRate) || 0));
+    return {
+      key: p.key,
+      label: p.label || (p.key === 'half' ? 'Half' : 'Full'),
+      price: cornerPrice,
+      cornerPrice,
+      inStock: p.inStock !== false
+    };
+  });
+  return {
+    enabled: true,
+    defaultPortion: norm.defaultPortion || 'full',
+    portions
+  };
+}
+
+/**
  * Projects dishes for the isolated Outside Corner portal (/corner).
  * Strictly sets `price` to the Corner Base Price (`corner_price`) and strips
  * `owner_markup` and customer-facing markup so Corner vendors only see their own rates.
@@ -1546,6 +1574,11 @@ export function buildCornerPortalDishes(dishes = [], pricingRows = [], cornerId 
       const basePrice = pRow
         ? Math.max(0, Number(pRow.corner_price ?? pRow.cornerPrice ?? 0))
         : Math.max(0, Number(d.corner_price ?? d.cornerPrice ?? d.price ?? 0));
+      const portionVariants = sanitizeCornerPortalPortionVariants({ ...d, cornerPrice: basePrice });
+      const rawInStock = d.in_stock !== false && d.inStock !== false;
+      const effectiveInStock = portionVariants
+        ? resolveEffectivePortionsInStock({ portionVariants }, rawInStock)
+        : rawInStock;
       return {
         id: d.id,
         name: d.name,
@@ -1557,12 +1590,77 @@ export function buildCornerPortalDishes(dishes = [], pricingRows = [], cornerId 
         image: d.image || '',
         badge: d.badge || '',
         diet: d.diet || '',
-        inStock: d.in_stock !== false && d.inStock !== false,
+        inStock: effectiveInStock,
         stockOutDate: d.stock_out_date ?? d.stockOutDate ?? null,
         stockOutMode: d.stock_out_mode ?? d.stockOutMode ?? null,
-        sortOrder: d.sort_order ?? d.sortOrder ?? null
+        sortOrder: d.sort_order ?? d.sortOrder ?? null,
+        ...(portionVariants ? { portionVariants } : {})
       };
     });
+}
+
+/**
+ * Computes normalized DB update fields for `corner_toggle_stock` (whole dish or single Half/Full portion),
+ * ensuring turning a portioned dish ON also re-enables portions when all were out of stock.
+ */
+export function buildCornerStockTogglePatch(existingDish = null, payload = {}, refTime = Date.now()) {
+  const rawMode = String(payload.mode || (payload.in_stock === true ? 'on' : (payload.stock_out_mode || 'today'))).trim().toLowerCase();
+  const isOn = rawMode === 'on' || payload.in_stock === true;
+  const rawPortionKey = String(payload.portionKey ?? payload.portion_key ?? '').trim().toLowerCase();
+  const targetPortionKey = (rawPortionKey === 'half' || rawPortionKey === 'full') ? rawPortionKey : '';
+  const dayKey = getOperationalDayKey(refTime);
+
+  const existingVariants = normalizePortionVariants(existingDish?.portion_variants ?? existingDish?.portionVariants);
+
+  if (targetPortionKey && existingVariants) {
+    const parentWasOut = Boolean(existingDish && (existingDish.in_stock === false || existingDish.inStock === false));
+    const nextPortions = existingVariants.portions.map(p => {
+      if (p.key === targetPortionKey) {
+        return { ...p, inStock: isOn };
+      }
+      // If parent was wholly marked out earlier while portions were marked available, preserve non-target portions as out when turning only 1 portion ON
+      return (isOn && parentWasOut) ? { ...p, inStock: false } : p;
+    });
+    const anyInStock = nextPortions.some(p => p.inStock !== false);
+    const nextVariants = { ...existingVariants, portions: nextPortions };
+    const stockOutMode = anyInStock ? null : (rawMode === 'manual' ? 'manual' : 'today');
+    const stockOutDate = anyInStock ? null : (stockOutMode === 'today' ? dayKey : null);
+    return {
+      isOn,
+      targetPortionKey,
+      hasPortionsPatch: true,
+      updateFields: {
+        in_stock: anyInStock,
+        stock_out_mode: stockOutMode,
+        stock_out_date: stockOutDate,
+        portion_variants: nextVariants
+      },
+      fallbackFields: { in_stock: anyInStock }
+    };
+  }
+
+  const stockOutMode = isOn ? null : (rawMode === 'manual' ? 'manual' : 'today');
+  const stockOutDate = isOn ? null : (stockOutMode === 'today' ? dayKey : null);
+  let restockedVariants = null;
+  if (isOn && existingVariants && !existingVariants.portions.some(p => p.inStock !== false)) {
+    restockedVariants = {
+      ...existingVariants,
+      portions: existingVariants.portions.map(p => ({ ...p, inStock: true }))
+    };
+  }
+
+  return {
+    isOn,
+    targetPortionKey: '',
+    hasPortionsPatch: Boolean(restockedVariants),
+    updateFields: {
+      in_stock: isOn,
+      stock_out_mode: stockOutMode,
+      stock_out_date: stockOutDate,
+      ...(restockedVariants ? { portion_variants: restockedVariants } : {})
+    },
+    fallbackFields: { in_stock: isOn }
+  };
 }
 
 /**

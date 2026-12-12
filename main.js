@@ -8055,7 +8055,7 @@ function initStorefrontApp() {
     const cleanTargetId = orderId ? String(orderId).trim().replace(/^#/, '') : '';
     let order = cleanTargetId
       ? (allUserOrders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanTargetId) ||
-         orders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanTargetId))
+         orders.find(o => o && !o._staffSynced && String(o.id || '').replace(/^#/, '') === cleanTargetId))
       : null;
     if (!order) {
       order = activeOrders[0] || allUserOrders[0] || null;
@@ -8937,10 +8937,43 @@ function initStorefrontApp() {
     if (cleanOpenId) {
       targetOrder =
         allUserOrders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanOpenId) ||
-        orders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanOpenId);
+        orders.find(o => o && !o._staffSynced && String(o.id || '').replace(/^#/, '') === cleanOpenId);
     }
     if (!targetOrder) {
       targetOrder = activeOrders[0] || allUserOrders[0] || null;
+    }
+
+    if (
+      !isNewCheckout &&
+      !isTrackingDeepLinkSyncing &&
+      !options?.skipBackgroundSync &&
+      typeof dataService.syncCustomerActiveOrders === 'function'
+    ) {
+      const hasDeviceIds = typeof dataService.getMyOrderIds === 'function' && dataService.getMyOrderIds().length > 0;
+      if (currentUser || hasDeviceIds || activeOrders.length > 0 || targetOrder) {
+        const initialTargetSig = targetOrder
+          ? `${targetOrder.id}:${targetOrder.status}:${targetOrder.riderPickupStage || ''}:${Boolean(targetOrder.riderWaitingAtDoorstep)}:${Boolean(targetOrder.isPaidOnline)}`
+          : '';
+        dataService.syncCustomerActiveOrders(false).then(() => {
+          updateLiveOrderTrackPulse();
+          if (orderModalBackdrop && orderModalBackdrop.classList.contains('open') && !isTrackingDeepLinkSyncing) {
+            const latestPhone = getCurrentUserPhone();
+            const latestEmail = currentUser?.email || '';
+            const freshUserOrders = dataService.getCustomerOrders(currentUser?.id, latestEmail, latestPhone);
+            const freshActive = dataService.getCustomerActiveOrders(currentUser?.id, latestEmail, latestPhone);
+            const freshTarget = cleanOpenId
+              ? (freshUserOrders.find(o => o && String(o.id || '').replace(/^#/, '') === cleanOpenId) ||
+                 dataService.getOrders().find(o => o && !o._staffSynced && String(o.id || '').replace(/^#/, '') === cleanOpenId))
+              : (freshActive[0] || freshUserOrders[0] || null);
+            const freshSig = freshTarget
+              ? `${freshTarget.id}:${freshTarget.status}:${freshTarget.riderPickupStage || ''}:${Boolean(freshTarget.riderWaitingAtDoorstep)}:${Boolean(freshTarget.isPaidOnline)}`
+              : '';
+            if (freshSig !== initialTargetSig) {
+              openOrderModal(orderIdToOpen, false, true, { isLoading: false, skipBackgroundSync: true });
+            }
+          }
+        }).catch(() => {});
+      }
     }
 
     // If no target order is available locally yet, show loading spinner while deep-link sync runs,
@@ -11863,11 +11896,16 @@ function initStorefrontApp() {
 
     // 2. 24-Hour Expiration & Stale Order Age Guard:
     // Any order older than 24 hours must NEVER trigger notifications!
-    // For delivered or cancelled orders, anything older than 20 minutes is also considered historical.
+    // For delivered, cancelled, or undelivered orders, anything older than 20 minutes is also considered historical.
     const orderAgeMs = order.createdAt ? (Date.now() - Number(order.createdAt)) : 0;
-    const statusTimeMs = Number(updatedData?.timestamp || order.updatedAt || order.createdAt || Date.now());
+    const terminalEventTs = order.status === 'delivered'
+      ? (order.deliveredAt || order.updatedAt || updatedData?.timestamp || order.createdAt)
+      : ((order.status === 'cancelled' || order.status === 'undelivered')
+        ? (order.cancelledAt || order.undeliveredAt || order.updatedAt || updatedData?.timestamp || order.createdAt)
+        : (updatedData?.timestamp || order.updatedAt || order.createdAt));
+    const statusTimeMs = Number(terminalEventTs || Date.now());
     const statusAgeMs = Date.now() - statusTimeMs;
-    if (orderAgeMs > 24 * 60 * 60 * 1000 || ((order.status === 'delivered' || order.status === 'cancelled') && statusAgeMs > 20 * 60 * 1000)) {
+    if (orderAgeMs > 24 * 60 * 60 * 1000 || ((order.status === 'delivered' || order.status === 'cancelled' || order.status === 'undelivered') && statusAgeMs > 20 * 60 * 1000)) {
       markCustomerAlerted(order.id, order.status);
       return;
     }
@@ -15655,6 +15693,24 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       else renderCartAddresses();
       renderCartOrderLimitUI();
     updateLiveOrderTrackPulse();
+      if (typeof dataService !== 'undefined' && typeof dataService.syncCustomerActiveOrders === 'function') {
+        const guestPhone = typeof getCurrentUserPhone === 'function' ? getCurrentUserPhone() : '';
+        const hasDeviceIds = typeof dataService.getMyOrderIds === 'function' && dataService.getMyOrderIds().length > 0;
+        const hasCachedActive = typeof dataService.getCustomerActiveOrders === 'function'
+          && dataService.getCustomerActiveOrders(null, '', guestPhone).length > 0;
+        if (hasDeviceIds || hasCachedActive) {
+          dataService.syncCustomerActiveOrders(false).then(() => {
+            renderCartOrderLimitUI();
+            updateLiveOrderTrackPulse();
+            if (modalMyOrdersBackdrop && modalMyOrdersBackdrop.classList.contains('open')) {
+              renderMyOrdersList();
+            }
+            if (orderModalBackdrop && orderModalBackdrop.classList.contains('open') && !isTrackingDeepLinkSyncing) {
+              openOrderModal(activeOrderId || null, false, true, { isLoading: false, skipBackgroundSync: true });
+            }
+          }).catch(() => {});
+        }
+      }
     }
   }
 

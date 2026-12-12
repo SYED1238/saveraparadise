@@ -239,6 +239,7 @@ const initDeliveryApp = () => {
   const ringingParcelsQueue = [];
   const knownDeliveryIds = new Set();
   let currentAlertHealthMode = null;
+  let lastNativeTripPayloadJson = null;
   let pendingWebsiteUpdateBuildId = null;
   let isCheckingWebsiteUpdate = false;
   let lastWebsiteUpdateCheckAt = 0;
@@ -706,6 +707,7 @@ const initDeliveryApp = () => {
 
   function lockRiderPortalState({ clearCachedOrders = false, toastMessage = '', toastType = 'info' } = {}) {
     stopRiderAlarm({ acknowledge: false });
+    clearNativeRiderTripNotification();
     if (typeof window !== 'undefined') {
       window.__lastVerifiedRider = null;
       window.__verifiedRiderToken = null;
@@ -1668,6 +1670,7 @@ const initDeliveryApp = () => {
 
   function pauseRiderBreakActivity() {
     stopRiderAlarm({ acknowledge: false });
+    clearNativeRiderTripNotification();
     stopGpsAutoRetryLoop();
     if (gpsFallbackTimeout !== null) {
       clearTimeout(gpsFallbackTimeout);
@@ -1745,6 +1748,9 @@ const initDeliveryApp = () => {
     if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setDutyStatus === 'function') {
       try { window.AndroidNative.setDutyStatus(shouldRunNativeService); } catch {}
     }
+    if (!shouldRunNativeService) {
+      clearNativeRiderTripNotification();
+    }
     if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
   }
 
@@ -1813,8 +1819,10 @@ const initDeliveryApp = () => {
           } catch {}
         }
         resumeRiderDutyActivity();
+        syncNativeRiderTripNotification();
         showToast('🟢 You are now Online and receiving delivery tasks!', 'success');
       } else {
+        clearNativeRiderTripNotification();
         showToast('⏸️ You are now Offline. Orders, GPS & alarms paused.', 'info');
       }
 
@@ -2336,16 +2344,195 @@ const initDeliveryApp = () => {
   }
 
   // ========================================================
+  // NATIVE LIVE DELIVERY PROGRESS NOTIFICATION SYNC
+  // ========================================================
+  function clearNativeRiderTripNotification() {
+    if (lastNativeTripPayloadJson === '') return;
+    lastNativeTripPayloadJson = '';
+    if (
+      typeof window !== 'undefined' &&
+      window.AndroidNative &&
+      typeof window.AndroidNative.clearRiderTripNotification === 'function'
+    ) {
+      try {
+        window.AndroidNative.clearRiderTripNotification();
+      } catch {}
+    }
+  }
+
+  function syncNativeRiderTripNotification() {
+    if (typeof window === 'undefined' || !window.AndroidNative) return;
+    if (!isStaffSessionActive('rider') || !isDutyOn || isRiderBreakSilenceActive()) {
+      clearNativeRiderTripNotification();
+      return;
+    }
+    const currentRider = dataService.getActiveRider();
+    const riderPinStr = String(currentRider?.pin || '').trim();
+    if (!currentRider || !riderPinStr) {
+      clearNativeRiderTripNotification();
+      return;
+    }
+
+    const allOrders = dataService.getOrders() || [];
+    const myActiveOrders = allOrders.filter((o) => {
+      if (!o) return false;
+      const assignedPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      if (!assignedPin || assignedPin !== riderPinStr) return false;
+      if (o.status === 'on_the_way') return true;
+      return dataService.isOrderGoingToRestaurant(o) || o.status === 'ready_for_pickup';
+    });
+
+    if (myActiveOrders.length === 0) {
+      clearNativeRiderTripNotification();
+      return;
+    }
+
+    const stageRank = (o) => {
+      if (o.status === 'on_the_way') return 0;
+      if (o.status === 'ready_for_pickup') return 1;
+      return 2;
+    };
+    myActiveOrders.sort((a, b) => {
+      const ra = stageRank(a);
+      const rb = stageRank(b);
+      if (ra !== rb) return ra - rb;
+      return Number(a.createdAt || 0) - Number(b.createdAt || 0);
+    });
+
+    const primaryOrder = myActiveOrders[0];
+    const stage = primaryOrder.status === 'on_the_way'
+      ? 'on_the_way'
+      : (primaryOrder.status === 'ready_for_pickup' ? 'ready_for_pickup' : 'heading_to_pickup');
+    const progress = stage === 'on_the_way' ? 75 : (stage === 'ready_for_pickup' ? 50 : 30);
+
+    const pickupTarget = getOrderPickupTarget(primaryOrder, riderLiveLocation);
+    const storeSettings = typeof dataService.getSettings === 'function' ? (dataService.getSettings() || {}) : {};
+    const pickupName = pickupTarget?.isOutsideCorner
+      ? (String(pickupTarget.name || '').trim() || 'Pickup Point')
+      : (String(storeSettings.restaurantName || '').trim() || 'Pickup Point');
+
+    const pickupCode = String(
+      primaryOrder.pickupCode ||
+      primaryOrder.pickup_code ||
+      (primaryOrder.id ? String(primaryOrder.id).replace(/\D/g, '').slice(-4) : '')
+    ).trim();
+
+    const customerName = String(primaryOrder.customerName || primaryOrder.customer_name || 'Customer').trim() || 'Customer';
+    const rawAddrs = typeof dataService.getAllAddressesRaw === 'function' ? dataService.getAllAddressesRaw() : [];
+    const rawPhone = extractPhoneFromOrder(primaryOrder, rawAddrs) || primaryOrder.customerPhone || primaryOrder.customer_phone || primaryOrder.phone || '';
+    const phoneDigits = String(rawPhone).replace(/\D/g, '');
+    const customerPhone = phoneDigits.length >= 10 ? `+91${phoneDigits.slice(-10)}` : '';
+
+    const rawDropAddr = primaryOrder.deliveryAddress || `${primaryOrder.addressDetails?.flatNo || ''} ${primaryOrder.addressDetails?.area || ''}`.trim();
+    const shortAddress = cleanDeliveryAddress(rawDropAddr).slice(0, 90);
+
+    const dropCoords = getOrderDropCoordinates(primaryOrder);
+    const savedDist = parseFloat(primaryOrder?.addressDetails?.distanceKm || primaryOrder?.distance_km || primaryOrder?.distanceKm || 0);
+    const roadDistToDrop = dropCoords.hasCustomerCoords
+      ? ((typeof dataService.calculateRoadDistanceSync === 'function' ? dataService.calculateRoadDistanceSync(dropCoords.lat, dropCoords.lng) : 0) ||
+         calculateDistanceKm(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, dropCoords.lat, dropCoords.lng))
+      : 0;
+    const payoutBaseDist = (savedDist > 0 ? savedDist : roadDistToDrop) || null;
+
+    let displayDistKm = payoutBaseDist;
+    if (stage === 'on_the_way' && riderLiveLocation.hasGps && riderLiveLocation.lat && riderLiveLocation.lng && dropCoords.hasCustomerCoords) {
+      displayDistKm = calculateDistanceKm(riderLiveLocation.lat, riderLiveLocation.lng, dropCoords.lat, dropCoords.lng);
+    } else if (stage !== 'on_the_way' && riderLiveLocation.hasGps && riderLiveLocation.lat && riderLiveLocation.lng && pickupTarget?.lat && pickupTarget?.lng) {
+      displayDistKm = calculateDistanceKm(riderLiveLocation.lat, riderLiveLocation.lng, pickupTarget.lat, pickupTarget.lng);
+    }
+    const distanceKm = (Number.isFinite(Number(displayDistKm)) && Number(displayDistKm) > 0)
+      ? Math.round(Number(displayDistKm) * 10) / 10
+      : null;
+
+    let estimatedPayout = null;
+    try {
+      const shiftStartMs = typeof getShiftStartTimeMs === 'function' ? getShiftStartTimeMs() : 0;
+      const deliveredCount = allOrders.filter((o) => {
+        if (!o || o.status !== 'delivered') return false;
+        const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+        if (oPin !== riderPinStr) return false;
+        const oTs = Number(o.deliveredAt || o.updatedAt || o.claimedAt || o.createdAt || 0);
+        return !oTs || !shiftStartMs || oTs >= shiftStartMs;
+      }).length;
+      const payoutCfg = typeof dataService.getPayoutConfig === 'function' ? dataService.getPayoutConfig() : null;
+      const payoutInput = payoutBaseDist > 0
+        ? { ...primaryOrder, addressDetails: { ...(primaryOrder.addressDetails || {}), distanceKm: payoutBaseDist } }
+        : primaryOrder;
+      const payoutRes = dataService.calculateOrderPayout(payoutInput, deliveredCount + 1, payoutCfg);
+      if (payoutRes && Number.isFinite(Number(payoutRes.amount)) && Number(payoutRes.amount) > 0) {
+        estimatedPayout = Math.round(Number(payoutRes.amount) * 100) / 100;
+      }
+    } catch {}
+
+    const isCod = isCashOnDelivery(primaryOrder);
+    const paymentMode = isCod
+      ? 'cod'
+      : ((primaryOrder.doorstepUpi || primaryOrder.doorstep_upi)
+        ? 'doorstep_upi'
+        : (isPaidMidDeliveryOrder(primaryOrder) ? 'mid_paid' : 'paid'));
+    const codAmount = isCod ? extractCashAmount(primaryOrder.total) : 0;
+
+    const rawDropLat = Number(dropCoords.lat);
+    const rawDropLng = Number(dropCoords.lng);
+    const hasValidDrop = Boolean(
+      dropCoords.hasCustomerCoords &&
+      Number.isFinite(rawDropLat) && Number.isFinite(rawDropLng) &&
+      rawDropLat >= -90 && rawDropLat <= 90 &&
+      rawDropLng >= -180 && rawDropLng <= 180 &&
+      !(rawDropLat === 0 && rawDropLng === 0)
+    );
+    const rawPickupLat = Number(pickupTarget?.lat);
+    const rawPickupLng = Number(pickupTarget?.lng);
+    const hasValidPickup = Boolean(
+      Number.isFinite(rawPickupLat) && Number.isFinite(rawPickupLng) &&
+      rawPickupLat >= -90 && rawPickupLat <= 90 &&
+      rawPickupLng >= -180 && rawPickupLng <= 180 &&
+      !(rawPickupLat === 0 && rawPickupLng === 0)
+    );
+    const navLat = stage === 'on_the_way' ? (hasValidDrop ? rawDropLat : null) : (hasValidPickup ? rawPickupLat : null);
+    const navLng = stage === 'on_the_way' ? (hasValidDrop ? rawDropLng : null) : (hasValidPickup ? rawPickupLng : null);
+
+    const payload = {
+      orderId: String(primaryOrder.id || ''),
+      stage,
+      progress,
+      pickupName,
+      pickupCode,
+      customerName,
+      customerPhone,
+      shortAddress,
+      distanceKm,
+      estimatedPayout,
+      paymentMode,
+      codAmount,
+      navLat,
+      navLng,
+      extraActiveCount: Math.max(0, myActiveOrders.length - 1)
+    };
+
+    const payloadJson = JSON.stringify(payload);
+    if (payloadJson === lastNativeTripPayloadJson) return;
+    lastNativeTripPayloadJson = payloadJson;
+    if (typeof window.AndroidNative.updateRiderTripNotification === 'function') {
+      try {
+        window.AndroidNative.updateRiderTripNotification(payloadJson);
+      } catch {}
+    }
+  }
+
+  // ========================================================
   // RENDER ORDERS & KPIS
   // ========================================================
   function renderPortal() {
     if (!isStaffSessionActive('rider')) {
+      clearNativeRiderTripNotification();
       if (riderOrdersList) riderOrdersList.innerHTML = '';
       return;
     }
     if (isRiderBreakSilenceActive()) {
       pauseRiderBreakActivity();
     }
+    syncNativeRiderTripNotification();
     // Clean up previous Leaflet map instances to avoid leaks
     miniMapInstances.forEach(map => {
       try {
@@ -3276,7 +3463,19 @@ const initDeliveryApp = () => {
 
     // Gate 1: Order must be ready for pickup and not already accepted by another rider
     if (order.status !== 'ready_for_pickup') {
-      showToast(`⏳ Order ${order.id} is still being prepared in the kitchen. You can accept it once marked Ready for Pickup.`, 'warning');
+      const currentRiderPin = String((dataService.getActiveRider() || {}).pin || '').trim();
+      const assignedPin = String(order.assignedRiderPin || order.assigned_rider_pin || '').trim();
+      if (['delivered', 'undelivered', 'cancelled'].includes(order.status)) {
+        showToast(`⚠️ Order ${order.id} is already ${order.status}.`, 'warning');
+      } else if (order.status === 'on_the_way') {
+        const msg = (assignedPin && currentRiderPin && assignedPin === currentRiderPin)
+          ? `🛵 You have already picked up Order ${order.id}.`
+          : `⚠️ Order ${order.id} was already picked up by ${order.assignedRiderName || 'another rider'}.`;
+        showToast(msg, 'warning');
+      } else {
+        showToast(`⏳ Order ${order.id} is still being prepared in the kitchen. You can accept it once marked Ready for Pickup.`, 'warning');
+      }
+      renderPortal();
       return;
     }
     const currentRider = dataService.getActiveRider() || { pin: '0000' };
@@ -5582,6 +5781,10 @@ const initDeliveryApp = () => {
     }
   }
 
+  const processedNativeAcceptSeqs = new Set();
+  const recentNativeAcceptAtByOrder = new Map();
+  let initialSessionBootPromise = Promise.resolve();
+
   // Expose to window for Android WebView bridge and native background calls
   if (typeof window !== 'undefined') {
     window.__syncNativeAcknowledgedAlarms = function (nativeIds) {
@@ -5591,6 +5794,140 @@ const initDeliveryApp = () => {
       const ackList = syncNativeAcknowledgedRiderAlarms(arguments[0]);
       stopRiderAlarm({ acknowledge: ackList.length > 0 });
     };
+    window.__handleNativeAcceptOrder = async function (orderId, nativeGps = null, acceptSeq = null) {
+      const cleanTargetId = String(orderId || '').trim().replace(/^#/, '');
+      if (!cleanTargetId) return;
+
+      if (acceptSeq !== null && acceptSeq !== undefined && processedNativeAcceptSeqs.has(acceptSeq)) {
+        return;
+      }
+      const nowMs = Date.now();
+      const prevTapMs = recentNativeAcceptAtByOrder.get(cleanTargetId) || 0;
+      if (nowMs - prevTapMs < 4000) {
+        if (acceptSeq !== null && acceptSeq !== undefined) processedNativeAcceptSeqs.add(acceptSeq);
+        return;
+      }
+      if (acceptSeq !== null && acceptSeq !== undefined) {
+        processedNativeAcceptSeqs.add(acceptSeq);
+      }
+      recentNativeAcceptAtByOrder.set(cleanTargetId, nowMs);
+
+      markRiderStatusAlerted(cleanTargetId, 'ready_for_pickup', true);
+      stopRiderAlarm({ acknowledge: true });
+
+      if (
+        nativeGps &&
+        typeof nativeGps === 'object' &&
+        Number.isFinite(Number(nativeGps.lat)) &&
+        Number.isFinite(Number(nativeGps.lng)) &&
+        Number(nativeGps.lat) >= -90 &&
+        Number(nativeGps.lat) <= 90 &&
+        Number(nativeGps.lng) >= -180 &&
+        Number(nativeGps.lng) <= 180 &&
+        !(Number(nativeGps.lat) === 0 && Number(nativeGps.lng) === 0)
+      ) {
+        const numLat = Number(nativeGps.lat);
+        const numLng = Number(nativeGps.lng);
+        const rawAcc = Number(nativeGps.accuracy);
+        const accuracy = Number.isFinite(rawAcc) && rawAcc > 0 ? rawAcc : 25;
+        if (!isRiderGpsSyncedAndFresh()) {
+          riderLiveLocation.hasGps = false;
+        }
+        const accepted = acceptPositionFix({
+          coords: {
+            latitude: numLat,
+            longitude: numLng,
+            accuracy
+          },
+          timestamp: Number(nativeGps.timestamp) || Date.now()
+        });
+        if (!accepted && accuracy <= 1000) {
+          riderLiveLocation.lat = numLat;
+          riderLiveLocation.lng = numLng;
+          riderLiveLocation.accuracy = Math.round(accuracy);
+          riderLiveLocation.hasGps = true;
+          riderLiveLocation.lastUpdated = Date.now();
+          persistRiderGpsState();
+          updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+          updatePickupGpsGateUI();
+        }
+      }
+
+      try {
+        await initialSessionBootPromise;
+      } catch {}
+
+      if (!isStaffSessionActive('rider')) {
+        showToast('🔓 Unlock Rider Portal to accept this order.', 'info');
+        return;
+      }
+
+      const findTargetOrder = () => {
+        const ordersList = dataService.getOrders() || [];
+        return (
+          dataService.getOrderById(orderId) ||
+          ordersList.find((o) => o && String(o.id || '').trim().replace(/^#/, '') === cleanTargetId) ||
+          null
+        );
+      };
+
+      if (!findTargetOrder()) {
+        try {
+          if (typeof dataService.syncFromServer === 'function') {
+            await dataService.syncFromServer();
+          } else if (typeof dataService.syncOrdersFromSupabase === 'function') {
+            await dataService.syncOrdersFromSupabase(true);
+          }
+        } catch {}
+      }
+
+      const resolvedOrder = findTargetOrder();
+      handleStartDelivery(resolvedOrder ? resolvedOrder.id : orderId);
+    };
+  }
+
+  function formatRiderIncomingAlertCopy(order) {
+    const rawDist = parseFloat(
+      order?.delivery_distance_km ??
+      order?.addressDetails?.distanceKm ??
+      order?.address_details?.distanceKm ??
+      order?.distance_km ??
+      order?.distanceKm ??
+      0
+    );
+    const distKm = Number.isFinite(rawDist) && rawDist > 0 ? Math.round(rawDist * 10) / 10 : null;
+    let payoutAmt = null;
+    const rawEstPayout = Number(order?.estimated_rider_payout);
+    if (Number.isFinite(rawEstPayout) && rawEstPayout > 0) {
+      payoutAmt = Math.round(rawEstPayout * 100) / 100;
+    } else if (distKm) {
+      try {
+        const payoutCfg = typeof dataService.getPayoutConfig === 'function' ? dataService.getPayoutConfig() : null;
+        const payoutRes = dataService.calculateOrderPayout(
+          { ...(order || {}), addressDetails: { ...(order?.addressDetails || {}), distanceKm: distKm } },
+          1,
+          payoutCfg
+        );
+        if (payoutRes && Number.isFinite(Number(payoutRes.amount)) && Number(payoutRes.amount) > 0) {
+          payoutAmt = Math.round(Number(payoutRes.amount) * 100) / 100;
+        }
+      } catch {}
+    }
+    const parts = ['🛵 New Delivery'];
+    if (payoutAmt !== null) {
+      parts.push(`Earn ₹${Number.isInteger(payoutAmt) ? payoutAmt : payoutAmt.toFixed(2)}`);
+    }
+    if (distKm !== null) {
+      parts.push(`${distKm.toFixed(1)} km`);
+    }
+    const title = parts.length > 1 ? parts.join(' • ') : '🛵 New Delivery Ready for Pickup';
+    const isCod = isCashOnDelivery(order);
+    const cashAmt = extractCashAmount(order?.total);
+    const payText = (order?.doorstepUpi || order?.doorstep_upi)
+      ? 'Doorstep UPI'
+      : (!isCod ? 'Paid Online' : (cashAmt > 0 ? `COD ₹${cashAmt}` : 'COD'));
+    const body = `Pickup ready • ${payText} — Tap Accept to take this order`;
+    return { title, body };
   }
 
   // knownDeliveryIds initialized at top of initDeliveryApp
@@ -5681,11 +6018,12 @@ const initDeliveryApp = () => {
     }
 
     startRiderAlarm(order);
-    showToast(`📦 New parcel packed & ready on restaurant kitchen counter!`, 'success');
+    const alertCopy = formatRiderIncomingAlertCopy(order);
+    showToast(`📦 ${alertCopy.title}`, 'success');
 
     sendSystemNotification({
-      title: `📦 New Parcel Ready on Kitchen Counter!`,
-      body: `Tap to view order distance & payout in your Pending queue and pick it up (within 3 km of restaurant).`,
+      title: alertCopy.title,
+      body: alertCopy.body,
       tag: `rider-ready-${cleanId}`,
       soundType: 'kitchen_alarm',
       data: { orderId: order.id, url: '/delivery.html' },
@@ -5784,10 +6122,11 @@ const initDeliveryApp = () => {
       }
 
       startRiderAlarm(order || { id: orderId, status });
-      showToast(`📦 New parcel packed & ready on kitchen counter!`, 'success');
+      const alertCopy = formatRiderIncomingAlertCopy(order || { id: orderId, status });
+      showToast(`📦 ${alertCopy.title}`, 'success');
       sendSystemNotification({
-        title: `📦 New Parcel Ready on Kitchen Counter!`,
-        body: `View the order distance & payout in your Pending queue and tap Pick Up Order to start delivery.`,
+        title: alertCopy.title,
+        body: alertCopy.body,
         tag: `rider-ready-${cleanId}`,
         soundType: 'kitchen_alarm',
         data: { orderId, url: '/delivery.html' },
@@ -7088,9 +7427,16 @@ const initDeliveryApp = () => {
   // Initial render & Live Geolocation tracking start
   attachAlertHealthListeners();
   initRiderAutoUpdateMonitor();
-  checkRiderSession();
+  initialSessionBootPromise = checkRiderSession();
   attachBagInputListeners();
   markPortalAppBooted();
+  if (typeof window !== 'undefined' && window.__pendingNativeAccept && window.__pendingNativeAccept.orderId) {
+    const queuedAccept = window.__pendingNativeAccept;
+    window.__pendingNativeAccept = null;
+    if (!queuedAccept.ts || (Date.now() - Number(queuedAccept.ts)) < 120000) {
+      window.__handleNativeAcceptOrder(queuedAccept.orderId, queuedAccept.gps || null, queuedAccept.seq ?? null);
+    }
+  }
 
   // Handle Cashfree doorstep UPI redirect return (?payment_return=1&cf_order_id=...)
   try {
