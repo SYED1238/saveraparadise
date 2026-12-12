@@ -24,6 +24,7 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -74,6 +75,7 @@ public class OrderMonitorService extends Service {
     private static final int SERVICE_NOTIFICATION_ID = 1001;
     private static final long ALARM_AUTO_STOP_MS = 3 * 60 * 1000L;
     private static final String PREF_RIDER_TRIP_JSON = "rider_trip_state_json";
+    private static final String EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing";
 
     private static final Object alarmLock = new Object();
     private static MediaPlayer alarmPlayer = null;
@@ -960,8 +962,11 @@ public class OrderMonitorService extends Service {
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setColor(accentColor)
             .setShortCriticalText(shortCriticalText)
-            .setRequestPromotedOngoing(true)
             .setContentIntent(contentIntent);
+
+        Bundle promotedExtras = new Bundle();
+        promotedExtras.putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true);
+        builder.addExtras(promotedExtras);
 
         PendingIntent navPending = createRiderTripNavPendingIntent(ctx, trip);
         if (navPending != null) {

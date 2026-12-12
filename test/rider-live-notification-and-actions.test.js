@@ -447,8 +447,11 @@ describe('FoodBliz Rider Live Notification, Instant Accept GPS & Progress Bar Su
     assert.match(omsJava, /Notification\.ProgressStyle/);
     assert.match(omsJava, /addProgressSegment\(new Notification\.ProgressStyle\.Segment\(34\)/);
     assert.match(omsJava, /addProgressSegment\(new Notification\.ProgressStyle\.Segment\(33\)/);
+    assert.match(omsJava, /import android\.os\.Bundle;/);
+    assert.match(omsJava, /EXTRA_REQUEST_PROMOTED_ONGOING\s*=\s*"android\.requestPromotedOngoing"/);
     assert.match(omsJava, /setShortCriticalText\(/);
-    assert.match(omsJava, /setRequestPromotedOngoing\(true\)/);
+    assert.match(omsJava, /promotedExtras\.putBoolean\(EXTRA_REQUEST_PROMOTED_ONGOING,\s*true\)[\s\S]*builder\.addExtras\(promotedExtras\)/);
+    assert.doesNotMatch(omsJava, /setRequestPromotedOngoing/);
     assert.match(omsJava, /NotificationCompat\.DecoratedCustomViewStyle\(\)/);
     assert.match(omsJava, /R\.layout\.notification_rider_trip/);
     assert.match(omsJava, /geo:0,0\?q=/);
