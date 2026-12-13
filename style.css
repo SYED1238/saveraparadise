@@ -1929,6 +1929,174 @@ body.pwa-customer-installed .header-pwa-dock {
   }
 }
 
+/* Scheduled Maintenance Notice Banner (Auto-expires at 12:30 PM IST) */
+.store-maintenance-banner {
+  display: none;
+  background: linear-gradient(135deg, #1E130B 0%, #3A1D0D 52%, #1C110A 100%);
+  border-bottom: 2px solid #F59E0B;
+  color: #FFFFFF;
+  padding: calc(var(--navbar-height, 78px) + 12px) 24px 16px;
+  position: relative;
+  z-index: 96;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
+  animation: slideDownRushBanner 0.35s ease;
+}
+
+html.savera-maintenance-active .store-maintenance-banner {
+  display: block;
+}
+
+html.savera-maintenance-active .hero-section,
+html.savera-maintenance-active .hero-section.get-started-hero {
+  min-height: calc(100dvh - 110px);
+}
+
+html.savera-maintenance-active .hero-section .gs-hero-container {
+  padding-top: 48px;
+}
+
+html.savera-maintenance-active .hero-section .hero-eyebrow,
+html.savera-maintenance-active .hero-section .hero-title {
+  display: none;
+}
+
+html.savera-maintenance-active .hero-section .hero-closed-showcase,
+html.savera-maintenance-active .hero-section .restaurant-action-bar.gs-status-bar {
+  display: flex;
+}
+
+.maintenance-banner-container {
+  max-width: 1280px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.maintenance-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.maintenance-banner-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #FBBF24;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.2);
+}
+
+.maintenance-banner-icon svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.maintenance-banner-text-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.maintenance-banner-kicker {
+  display: inline-flex;
+  align-self: flex-start;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #1A1008;
+  background: #FBBF24;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+}
+
+.maintenance-banner-headline {
+  font-family: var(--font-display, 'Outfit', sans-serif);
+  font-weight: 800;
+  font-size: 1.06rem;
+  color: #FEF3C7;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.maintenance-banner-sub {
+  font-size: 0.86rem;
+  color: #E5E7EB;
+  line-height: 1.35;
+}
+
+.maintenance-banner-countdown {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.45);
+  padding: 8px 16px;
+  border-radius: var(--radius-full);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  flex-shrink: 0;
+}
+
+.maintenance-countdown-pill {
+  font-family: var(--font-display, 'Outfit', sans-serif);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.28rem;
+  font-weight: 900;
+  color: #FBBF24;
+  letter-spacing: 0.05em;
+}
+
+.maintenance-countdown-caption {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #FDE68A;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+@media (max-width: 768px) {
+  .store-maintenance-banner {
+    padding: calc(var(--navbar-height, 60px) + 12px) 16px 14px;
+  }
+  html.savera-maintenance-active .hero-section,
+  html.savera-maintenance-active .hero-section.get-started-hero {
+    min-height: calc(100svh - 140px);
+  }
+  html.savera-maintenance-active .hero-section .gs-hero-container {
+    padding-top: 28px;
+  }
+  .maintenance-banner-container {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .maintenance-banner-headline {
+    font-size: 0.96rem;
+  }
+  .maintenance-banner-sub {
+    font-size: 0.78rem;
+  }
+  .maintenance-banner-countdown {
+    align-self: flex-start;
+    padding: 6px 13px;
+  }
+  .maintenance-countdown-pill {
+    font-size: 1.08rem;
+  }
+}
+
 /* 3-Column Trust Items Inside Overlapping White Card */
 .hero-badges-row {
   display: grid;

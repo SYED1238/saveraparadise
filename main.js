@@ -877,14 +877,19 @@ function initStorefrontApp() {
       if (menuSection) {
         menuSection.scrollIntoView({ behavior: 'smooth' });
         const settings = dataService.getSettings();
-        const isClosedNow = settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen());
+        const isMaintenanceNow = typeof dataService.isUnderMaintenance === 'function' && dataService.isUnderMaintenance();
+        const isClosedNow = isMaintenanceNow || settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen());
         const isPausedNow = !isClosedNow && settings.isRushPaused && settings.pauseUntil && Date.now() < settings.pauseUntil;
         if (isClosedNow) {
           const closedInfo = getStoreClosedDisplayInfo(settings);
-          const reopenHint = closedInfo.closedMode === 'opening_soon'
-            ? `when we open at ${closedInfo.openTimeStr}`
-            : (closedInfo.closedMode === 'closed_night' ? `when we reopen tomorrow at ${closedInfo.openTimeStr}` : 'for when orders resume');
-          showToast(`🍽️ Browsing Menu — save your favorites to basket ${reopenHint}!`, 'info');
+          if (closedInfo.closedMode === 'maintenance') {
+            showToast(`🛠️ We are under maintenance — please do not order till ${closedInfo.openTimeStr}. Save items to your basket for later!`, 'warning');
+          } else {
+            const reopenHint = closedInfo.closedMode === 'opening_soon'
+              ? `when we open at ${closedInfo.openTimeStr}`
+              : (closedInfo.closedMode === 'closed_night' ? `when we reopen tomorrow at ${closedInfo.openTimeStr}` : 'for when orders resume');
+            showToast(`🍽️ Browsing Menu — save your favorites to basket ${reopenHint}!`, 'info');
+          }
         } else if (isPausedNow) {
           showToast('⚡ High kitchen rush — browse the menu and save your basket while we catch up!', 'info');
         } else {
@@ -10264,9 +10269,10 @@ function initStorefrontApp() {
   // 1. "Proceed to Checkout" from Cart Basket Drawer -> Opens Checkout Modal
   if (btnCheckout) {
     btnCheckout.addEventListener('click', () => {
-      // 0. Kitchen Master Store Open / Closed Check
+      // 0. Kitchen Master Store Open / Closed & Maintenance Check
       const settings = dataService.getSettings();
-      if (settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen())) {
+      const isMaintenanceNow = typeof dataService.isUnderMaintenance === 'function' && dataService.isUnderMaintenance();
+      if (isMaintenanceNow || settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen())) {
         const closedInfo = getStoreClosedDisplayInfo(settings);
         showToast(closedInfo.toastText || closedInfo.bannerText || 'Kitchen is currently closed for orders.', 'warning');
         return;
@@ -10997,11 +11003,12 @@ function initStorefrontApp() {
       const resetSubmitState = resetCheckoutSubmitState;
 
       try {
-        // 0. Kitchen Master Store Open / Closed Check
+        // 0. Kitchen Master Store Open / Closed & Maintenance Check
         const settings = dataService.getSettings();
-        if (settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen())) {
+        const isMaintenanceNow = typeof dataService.isUnderMaintenance === 'function' && dataService.isUnderMaintenance();
+        if (isMaintenanceNow || settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen())) {
           const closedInfo = getStoreClosedDisplayInfo(settings);
-          showToast(closedInfo.bannerText || 'Kitchen is currently closed for orders.', 'warning');
+          showToast(closedInfo.toastText || closedInfo.bannerText || 'Kitchen is currently closed for orders.', 'warning');
           resetSubmitState();
           return;
         }
@@ -16295,6 +16302,10 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   // ==========================================
   // STORE TIMINGS & KITCHEN RUSH SYNC (HOMEPAGE)
   // ==========================================
+  const storeMaintenanceBanner = document.getElementById('store-maintenance-banner');
+  const maintenanceBannerHeadline = document.getElementById('maintenance-banner-headline');
+  const maintenanceBannerSub = document.getElementById('maintenance-banner-sub');
+  const maintenanceBannerTimer = document.getElementById('maintenance-banner-timer');
   const storeRushBanner = document.getElementById('store-rush-banner');
   const rushBannerTimer = document.getElementById('rush-banner-timer');
   const rushBannerReason = document.getElementById('rush-banner-reason');
@@ -16314,6 +16325,9 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
   const menuClosedStripBadge = document.getElementById('menu-closed-strip-badge');
 
   function getClosedStateIconSvg(mode) {
+    if (mode === 'maintenance') {
+      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>';
+    }
     if (mode === 'closed_night') {
       return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path><path d="M19 3v4"></path><path d="M21 5h-4"></path></svg>';
     }
@@ -16351,7 +16365,42 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     }
   }
 
-  function getStoreClosedDisplayInfo(settings) {
+  function getStoreClosedDisplayInfo(settings, maintenanceInfo = null) {
+    const activeMaint = (maintenanceInfo && typeof maintenanceInfo === 'object')
+      ? maintenanceInfo
+      : ((typeof dataService.getMaintenanceStatus === 'function') ? dataService.getMaintenanceStatus() : { active: false });
+
+    if (activeMaint && activeMaint.active) {
+      const untilLabel = activeMaint.untilLabel || '12:30 PM';
+      const safeUntilHtml = escapeHtml(untilLabel);
+      const humanStr = activeMaint.humanStr || '0m 0s';
+      const humanShort = activeMaint.humanShort || '0m';
+      const clockStr = activeMaint.clockStr || untilLabel;
+      return {
+        closedMode: 'maintenance',
+        headline: activeMaint.headline || 'We Are Under Maintenance',
+        emoji: '🛠️',
+        bannerText: activeMaint.message || `We are under maintenance. Please do not order till ${untilLabel}.`,
+        pillText: `<span class="status-pill-lead">Under Maintenance</span><span class="status-pill-sep" aria-hidden="true">·</span><span class="status-pill-countdown">Resumes <strong>${safeUntilHtml}</strong> (${humanStr})</span>`,
+        heroTitleLine1: activeMaint.heroTitleLine1 || 'We Are Under',
+        heroTitleLine2: activeMaint.heroTitleLine2 || 'Maintenance',
+        heroHoursText: activeMaint.shortNotice || `Do not order till ${untilLabel}`,
+        heroHintText: activeMaint.subtext || `Browse our menu freely • Ordering resumes at ${untilLabel} IST`,
+        menuStripSub: `${activeMaint.shortNotice || `Do not order till ${untilLabel}`} • Save items to your basket`,
+        menuBadgeText: `Opens ${untilLabel} (${humanShort})`,
+        buttonText: `🛠️ Maintenance — Do Not Order Till ${untilLabel}`,
+        toastText: `🛠️ ${activeMaint.message || `We are under maintenance. Please do not order till ${untilLabel}.`}`,
+        openTimeStr: untilLabel,
+        closeTimeStr: (settings.closeTime || '11:00 PM').trim(),
+        hasTimer: activeMaint.remainingSeconds > 0,
+        showBannerTimer: false,
+        clockStr,
+        humanStr,
+        humanShort,
+        remainingSeconds: activeMaint.remainingSeconds
+      };
+    }
+
     const openTimeStr = (settings.openTime || '11:00 AM').trim();
     const closeTimeStr = (settings.closeTime || '11:00 PM').trim();
 
@@ -16550,13 +16599,21 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
 
   function updateStoreStatusUI() {
     const settings = dataService.getSettings();
-    const isClosed = settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen());
+    const maintenanceInfo = (typeof dataService.getMaintenanceStatus === 'function')
+      ? dataService.getMaintenanceStatus()
+      : { active: false };
+    const isMaintenance = Boolean(maintenanceInfo && maintenanceInfo.active);
+    const isClosed = isMaintenance || settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen());
     const isPaused = !isClosed && settings.isRushPaused && settings.pauseUntil && Date.now() < settings.pauseUntil;
+
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.classList.toggle('savera-maintenance-active', isMaintenance);
+    }
 
     const activeHeroSection = heroSection || document.getElementById('hero-section');
     if (activeHeroSection) {
       activeHeroSection.classList.toggle('is-kitchen-closed', Boolean(isClosed));
-      activeHeroSection.classList.remove('closed-mode-opening', 'closed-mode-night', 'closed-mode-paused');
+      activeHeroSection.classList.remove('closed-mode-opening', 'closed-mode-night', 'closed-mode-paused', 'closed-mode-maintenance');
     }
 
     // Toast customer when kitchen automatically flips from Closed -> Open
@@ -16569,13 +16626,31 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
     wasStoreClosedOnPreviousTick = Boolean(isClosed || isPaused);
 
     if (isClosed) {
-      const closedInfo = getStoreClosedDisplayInfo(settings);
+      const closedInfo = getStoreClosedDisplayInfo(settings, maintenanceInfo);
       ensureStoreStatusTicker(closedInfo.hasTimer);
 
       if (activeHeroSection) {
-        if (closedInfo.closedMode === 'opening_soon') activeHeroSection.classList.add('closed-mode-opening');
+        if (closedInfo.closedMode === 'maintenance') activeHeroSection.classList.add('closed-mode-maintenance');
+        else if (closedInfo.closedMode === 'opening_soon') activeHeroSection.classList.add('closed-mode-opening');
         else if (closedInfo.closedMode === 'closed_night') activeHeroSection.classList.add('closed-mode-night');
         else activeHeroSection.classList.add('closed-mode-paused');
+      }
+
+      if (storeMaintenanceBanner) {
+        if (isMaintenance) {
+          storeMaintenanceBanner.style.display = 'block';
+          if (maintenanceBannerHeadline) {
+            maintenanceBannerHeadline.textContent = `We are under maintenance — please do not order till ${closedInfo.openTimeStr}`;
+          }
+          if (maintenanceBannerSub) {
+            maintenanceBannerSub.textContent = maintenanceInfo.subtext || `You can browse our menu freely. Ordering resumes automatically at ${closedInfo.openTimeStr} IST.`;
+          }
+          if (maintenanceBannerTimer) {
+            maintenanceBannerTimer.textContent = closedInfo.clockStr || closedInfo.openTimeStr;
+          }
+        } else {
+          storeMaintenanceBanner.style.display = 'none';
+        }
       }
 
       if (storeRushBanner) {
@@ -16601,7 +16676,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       if (homeStatusTag) {
         homeStatusTag.classList.toggle('is-opening-soon', closedInfo.closedMode === 'opening_soon');
         homeStatusTag.classList.toggle('is-closed-night', closedInfo.closedMode === 'closed_night');
-        homeStatusTag.classList.toggle('is-manual-paused', closedInfo.closedMode === 'manual_paused');
+        homeStatusTag.classList.toggle('is-manual-paused', closedInfo.closedMode === 'manual_paused' || closedInfo.closedMode === 'maintenance');
       }
       if (homeStatusDot) {
         homeStatusDot.classList.remove('paused');
@@ -16645,6 +16720,7 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       if (checkoutArrowIcon) checkoutArrowIcon.style.display = 'none';
     } else if (isPaused) {
       ensureStoreStatusTicker(true);
+      if (storeMaintenanceBanner) storeMaintenanceBanner.style.display = 'none';
       if (storeRushBanner) {
         const headline = storeRushBanner.querySelector('.rush-banner-headline');
         const flame = storeRushBanner.querySelector('.rush-banner-flame');
@@ -16703,7 +16779,8 @@ const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAge
       if (checkoutArrowIcon) checkoutArrowIcon.style.display = 'none';
     } else {
       ensureStoreStatusTicker(false);
-      // Hide top rush banner & menu closed strip
+      // Hide top maintenance banner, rush banner & menu closed strip
+      if (storeMaintenanceBanner) storeMaintenanceBanner.style.display = 'none';
       if (storeRushBanner) {
         storeRushBanner.style.display = 'none';
         const countdown = storeRushBanner.querySelector('.rush-banner-countdown');

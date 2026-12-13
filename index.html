@@ -50,6 +50,16 @@
         } else {
           document.documentElement.classList.remove('pwa-customer-installed');
         }
+
+        // Synchronous pre-paint maintenance check (auto-expires 12:30 PM IST on Dec 13, 2026)
+        var maintStartMs = Date.UTC(2026, 11, 13, 5, 0, 0);
+        var maintEndMs = Date.UTC(2026, 11, 13, 7, 0, 0);
+        var maintNowMs = Date.now();
+        if (maintNowMs >= maintStartMs && maintNowMs < maintEndMs) {
+          document.documentElement.classList.add('savera-maintenance-active');
+        } else {
+          document.documentElement.classList.remove('savera-maintenance-active');
+        }
       } catch(e) {}
       window.addEventListener('beforeinstallprompt', function(e) {
         e.preventDefault();
@@ -349,6 +359,28 @@
 
   <!-- Main Content -->
   <main>
+    <!-- SCHEDULED MAINTENANCE BANNER (High-priority customer notice; auto-expires at 12:30 PM IST) -->
+    <div class="store-maintenance-banner" id="store-maintenance-banner" role="alert" aria-live="polite">
+      <div class="maintenance-banner-container">
+        <div class="maintenance-banner-left">
+          <span class="maintenance-banner-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+            </svg>
+          </span>
+          <div class="maintenance-banner-text-group">
+            <span class="maintenance-banner-kicker">Scheduled Maintenance</span>
+            <span class="maintenance-banner-headline" id="maintenance-banner-headline">We are under maintenance — please do not order till 12:30 PM</span>
+            <span class="maintenance-banner-sub" id="maintenance-banner-sub">You can browse our menu freely. Ordering resumes automatically at 12:30 PM IST.</span>
+          </div>
+        </div>
+        <div class="maintenance-banner-countdown">
+          <span class="maintenance-countdown-pill" id="maintenance-banner-timer">12:30 PM</span>
+          <span class="maintenance-countdown-caption">RESUMES 12:30 PM</span>
+        </div>
+      </div>
+    </div>
+
     <!-- RUSH ALERT BANNER (High-priority customer notice) -->
     <div class="store-rush-banner" id="store-rush-banner" style="display: none;">
       <div class="rush-banner-container">

@@ -13,6 +13,7 @@ import { purgeKitchenPollEdgeCache, purgePendingCashfreeSweepCache, invalidateOr
 import { verifySignedPayload, verifyAdminToken } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
+import { resolveServerMaintenanceState, isRunningInNodeTestRunner } from './_maintenance.js';
 
 function parseAddrObj(raw) {
   if (!raw) return {};
@@ -380,6 +381,20 @@ export async function onRequest(context) {
       if (!turnstileRes.success) {
         return jsonResponse({ error: 'Forbidden', message: 'Security check failed. Bot activity suspected.', botBlocked: true }, 403, Object.fromEntries(corsHeaders.entries()));
       }
+    }
+
+    const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+      (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+    const allowMaintOverride = isRunningInNodeTestRunner() && !isProdEnv;
+    const maintenanceState = resolveServerMaintenanceState(body, allowMaintOverride);
+    if (maintenanceState.active) {
+      return jsonResponse({
+        error: 'Under Maintenance',
+        message: maintenanceState.message,
+        storeClosed: true,
+        maintenanceMode: true,
+        maintenanceUntil: maintenanceState.untilIso
+      }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
     if (!checkoutToken) {

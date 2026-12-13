@@ -40,6 +40,7 @@ import {
   verifyPushCustomerSession,
   normalizeCustomerPhone
 } from './_webPush.js';
+import { resolveServerMaintenanceState } from './_maintenance.js';
 
 const KITCHEN_POLL_CACHE_TTL_MS = 25000;
 const KITCHEN_POLL_CACHE_HEADER = 'public, s-maxage=25, max-age=15';
@@ -1703,6 +1704,18 @@ export async function onRequest(context) {
   if (action === 'create_order') {
     const auth = verifyAdminToken(request, env, ['admin', 'owner']);
     const isStaff = auth && auth.valid;
+    if (!isStaff) {
+      const maintenanceState = resolveServerMaintenanceState(body, isTestEnv);
+      if (maintenanceState.active) {
+        return jsonResponse({
+          error: 'Under Maintenance',
+          message: maintenanceState.message,
+          storeClosed: true,
+          maintenanceMode: true,
+          maintenanceUntil: maintenanceState.untilIso
+        }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+    }
     const checkoutToken = body?.checkoutToken || body?.checkoutSignature;
     if (!isStaff && !checkoutToken) {
       return jsonResponse({

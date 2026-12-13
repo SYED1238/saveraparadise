@@ -23,6 +23,7 @@ import {
   normalizePortionVariants,
   resolveDishPortion
 } from './_portions.js';
+import { resolveServerMaintenanceState } from './_maintenance.js';
 
 const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 const FALLBACK_SUPABASE_URL = isTestEnv ? '' : 'https://zrgkglwqkdxmwrgepnqh.supabase.co';
@@ -554,6 +555,18 @@ export async function onRequest(context) {
         ...(safeSauce ? { sauce: safeSauce } : {}),
         ...(safeComboItems.length > 0 ? { comboItems: safeComboItems } : {})
       });
+    }
+
+    // Authoritative Maintenance Window Check
+    const maintenanceState = resolveServerMaintenanceState(body, allowTestOverrides);
+    if (maintenanceState.active) {
+      return jsonResponse({
+        error: 'Under Maintenance',
+        message: maintenanceState.message,
+        storeClosed: true,
+        maintenanceMode: true,
+        maintenanceUntil: maintenanceState.untilIso
+      }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
     // Authoritative Kitchen Availability Verification

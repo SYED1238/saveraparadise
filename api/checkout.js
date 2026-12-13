@@ -24,6 +24,7 @@ import {
   normalizePortionVariants,
   resolveDishPortion
 } from './_portions.js';
+import { resolveServerMaintenanceState } from './_maintenance.js';
 
 const ALLOWED_ORIGINS = [
   'https://foodbliz.in',
@@ -545,6 +546,18 @@ export default async function handler(req, res) {
       ...(safeSpice ? { spice: safeSpice } : {}),
       ...(safeSauce ? { sauce: safeSauce } : {}),
       ...(safeComboItems.length > 0 ? { comboItems: safeComboItems } : {})
+    });
+  }
+
+  // Authoritative Maintenance Window Check
+  const maintenanceState = resolveServerMaintenanceState(body, allowTestOverrides);
+  if (maintenanceState.active) {
+    return res.status(400).json({
+      error: 'Under Maintenance',
+      message: maintenanceState.message,
+      storeClosed: true,
+      maintenanceMode: true,
+      maintenanceUntil: maintenanceState.untilIso
     });
   }
 

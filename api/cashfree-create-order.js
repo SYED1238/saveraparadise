@@ -13,6 +13,7 @@ import {
 import { verifySignedPayload, verifyAdminToken } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
 import { invalidatePendingCashfreeSweepMemoryCache, invalidateOrderActionMemoryCache } from './order-action.js';
+import { resolveServerMaintenanceState, isRunningInNodeTestRunner } from './_maintenance.js';
 
 function parseAddrObj(raw) {
   if (!raw) return {};
@@ -396,6 +397,18 @@ export default async function handler(req, res) {
       if (!turnstileRes.success) {
         return res.status(403).json({ error: 'Forbidden', message: 'Security check failed. Bot activity suspected.', botBlocked: true });
       }
+    }
+
+    const allowMaintOverride = isRunningInNodeTestRunner() && process.env.NODE_ENV !== 'production' && process.env.ENVIRONMENT !== 'production';
+    const maintenanceState = resolveServerMaintenanceState(body, allowMaintOverride);
+    if (maintenanceState.active) {
+      return res.status(400).json({
+        error: 'Under Maintenance',
+        message: maintenanceState.message,
+        storeClosed: true,
+        maintenanceMode: true,
+        maintenanceUntil: maintenanceState.untilIso
+      });
     }
 
     if (!checkoutToken) {

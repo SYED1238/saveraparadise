@@ -53,7 +53,14 @@ import {
   resolveDishDetailPresentation
 } from './api/_dishDetails.js';
 
+import {
+  MAINTENANCE_WINDOW,
+  getMaintenanceState
+} from './api/_maintenance.js';
+
 export {
+  MAINTENANCE_WINDOW,
+  getMaintenanceState,
   getOperationalDayKey,
   normalizeOperationalDayKey,
   resolveEffectiveDishInStock,
@@ -8706,8 +8713,18 @@ class QuickBiteDataService {
   async addOrder(orderData) {
     if (!orderData) return { success: false, error: new Error('Missing order data') };
 
-    // 1. Master Store Open / Closed Check
+    // 1. Master Store Open / Closed & Maintenance Check
     const settings = this.getSettings();
+    const maintState = this.getMaintenanceStatus();
+    if (maintState.active && !orderData.bypassClosedCheck && !orderData.isDemo) {
+      return {
+        success: false,
+        reason: 'maintenance',
+        maintenanceMode: true,
+        error: new Error(maintState.message),
+        message: maintState.message
+      };
+    }
     if ((settings.storeOpen === false || !this.isStoreOpen()) && !orderData.bypassClosedCheck && !orderData.isDemo) {
       const msg = settings.storeClosedReason || 'The kitchen is currently closed for orders.';
       return {
@@ -10446,6 +10463,16 @@ class QuickBiteDataService {
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
+  getMaintenanceStatus(nowDate = null, options = {}) {
+    const s = this.getSettings();
+    const enforceInTest = Boolean(options?.enforceInTest || s?.enforceScheduleInTest);
+    return getMaintenanceState(nowDate, { enforceInTest });
+  }
+
+  isUnderMaintenance(nowDate = null, options = {}) {
+    return Boolean(this.getMaintenanceStatus(nowDate, options).active);
+  }
+
   isStoreOpen(nowDate = null) {
     const s = this.getSettings();
     if (s.storeOpen === false) return false;
@@ -10454,6 +10481,10 @@ class QuickBiteDataService {
     const isNodeTest = typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || typeof process.env.NODE_TEST_CONTEXT !== 'undefined');
     if (isNodeTest && nowDate === null && !s.enforceScheduleInTest) {
       return true;
+    }
+
+    if (this.isUnderMaintenance(nowDate)) {
+      return false;
     }
 
     const dateToUse = nowDate || new Date();

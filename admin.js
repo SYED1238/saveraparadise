@@ -10293,12 +10293,15 @@ const initAdminApp = () => {
       // Header status pill
       const openTime = settings.openTime || '11:00 AM';
       const isManualClosed = settings.storeOpen === false;
+      const isMaintenance = typeof dataService.isUnderMaintenance === 'function' && dataService.isUnderMaintenance();
       if (headerStatusDot) {
         headerStatusDot.style.background = isManualClosed ? '#EF4444' : '#F59E0B';
         headerStatusDot.style.boxShadow = isManualClosed ? '0 0 0 3px rgba(239, 68, 68, 0.35)' : '0 0 0 3px rgba(245, 158, 11, 0.35)';
       }
       if (headerStatusText) {
-        headerStatusText.textContent = isManualClosed ? '🌙 Store Closed for Night' : `🕒 Scheduled Closed (Opens ${openTime})`;
+        headerStatusText.textContent = isMaintenance
+          ? '🛠️ Under Maintenance (Till 12:30 PM)'
+          : (isManualClosed ? '🌙 Store Closed for Night' : `🕒 Scheduled Closed (Opens ${openTime})`);
       }
       if (adminStoreStatusPill) {
         adminStoreStatusPill.style.display = 'inline-flex';
@@ -10310,13 +10313,17 @@ const initAdminApp = () => {
       // View chips
       if (rushStatusDot) rushStatusDot.style.background = isManualClosed ? '#EF4444' : '#F59E0B';
       if (rushStatusChipText) {
-        rushStatusChipText.textContent = isManualClosed ? 'Store Closed (Night)' : `Scheduled Closed (Opens ${openTime})`;
+        rushStatusChipText.textContent = isMaintenance
+          ? 'Maintenance (Till 12:30 PM)'
+          : (isManualClosed ? 'Store Closed (Night)' : `Scheduled Closed (Opens ${openTime})`);
       }
       if (adminLiveRushChip) {
         adminLiveRushChip.classList.remove('paused');
       }
       if (rushModeBadge) {
-        rushModeBadge.textContent = isManualClosed ? '🌙 Store Closed' : `🕒 Opens ${openTime}`;
+        rushModeBadge.textContent = isMaintenance
+          ? '🛠️ Maintenance Till 12:30 PM'
+          : (isManualClosed ? '🌙 Store Closed' : `🕒 Opens ${openTime}`);
         rushModeBadge.className = 'count-pill rush-mode-pill';
         rushModeBadge.style.background = isManualClosed ? '#EF4444' : '#F59E0B';
         rushModeBadge.style.color = '#FFFFFF';
@@ -11365,13 +11372,17 @@ const initAdminApp = () => {
     const isClosed = settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen());
     const isPaused = !isClosed && settings.isRushPaused && settings.pauseUntil && Date.now() < settings.pauseUntil;
 
+    const isMaintenance = typeof dataService.isUnderMaintenance === 'function' && dataService.isUnderMaintenance();
+
     // 1. Kitchen Rush Snooze chips
     const summaryRushStatus = document.getElementById('summary-rush-status');
     const summaryRushMins = document.getElementById('summary-rush-mins');
     const summaryRushReason = document.getElementById('summary-rush-reason');
 
     if (summaryRushStatus) {
-      if (isClosed) {
+      if (isMaintenance) {
+        summaryRushStatus.textContent = 'Maintenance Till 12:30 PM';
+      } else if (isClosed) {
         summaryRushStatus.textContent = 'Store Closed';
       } else if (isPaused) {
         const remainingMs = Math.max(0, settings.pauseUntil - Date.now());
@@ -11410,6 +11421,9 @@ const initAdminApp = () => {
       if (!masterToggleOn) {
         summaryScheduleStatus.textContent = 'Store Closed';
         summaryScheduleStatus.style.color = '#ef4444';
+      } else if (isMaintenance) {
+        summaryScheduleStatus.textContent = 'Under Maintenance (Till 12:30 PM)';
+        summaryScheduleStatus.style.color = '#f59e0b';
       } else if (!clockOpen) {
         summaryScheduleStatus.textContent = `Scheduled Closed (Opens ${openTime})`;
         summaryScheduleStatus.style.color = '#f59e0b';
@@ -11432,6 +11446,10 @@ const initAdminApp = () => {
         scheduleStatusBadge.textContent = 'Closed';
         scheduleStatusBadge.style.background = '#FEE2E2';
         scheduleStatusBadge.style.color = '#991B1B';
+      } else if (isMaintenance) {
+        scheduleStatusBadge.textContent = 'Maintenance Till 12:30 PM';
+        scheduleStatusBadge.style.background = '#FEF3C7';
+        scheduleStatusBadge.style.color = '#92400E';
       } else if (!clockOpen) {
         scheduleStatusBadge.textContent = `Opens ${openTime}`;
         scheduleStatusBadge.style.background = '#FEF3C7';

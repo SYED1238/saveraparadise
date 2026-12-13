@@ -36,6 +36,7 @@ import {
   verifyPushCustomerSession,
   normalizeCustomerPhone
 } from './_webPush.js';
+import { resolveServerMaintenanceState } from './_maintenance.js';
 
 const ALLOWED_ORIGINS = [
   'http://localhost:5173',
@@ -1384,6 +1385,18 @@ export default async function handler(req, res) {
   if (action === 'create_order') {
     const auth = verifyAdminToken(req, ['admin', 'owner']);
     const isStaff = auth && auth.valid;
+    if (!isStaff) {
+      const maintenanceState = resolveServerMaintenanceState(body, isTestEnv);
+      if (maintenanceState.active) {
+        return res.status(400).json({
+          error: 'Under Maintenance',
+          message: maintenanceState.message,
+          storeClosed: true,
+          maintenanceMode: true,
+          maintenanceUntil: maintenanceState.untilIso
+        });
+      }
+    }
     const checkoutToken = body?.checkoutToken || body?.checkoutSignature;
     if (!isStaff && !checkoutToken) {
       return res.status(400).json({
