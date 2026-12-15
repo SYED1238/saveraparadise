@@ -2,6 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import vercelOrderActionHandler, {
@@ -766,5 +767,141 @@ describe('FoodBliz Rider Live Notification, Instant Accept GPS & Progress Bar Su
     assert.match(deliveryJs, /initialSessionBootPromise = checkRiderSession\(\);[\s\S]*window\.__pendingNativeAccept/);
     assert.match(deliveryJs, /rawDropLat >= -90 && rawDropLat <= 90/);
     assert.match(deliveryJs, /rawPickupLng >= -180 && rawPickupLng <= 180/);
+  });
+
+  test('9. Pending tab renderPortal() renders Take Order CTA without ReferenceError when gpsReady is true (main, outside corner, multi-stop)', async () => {
+    const deliveryJs = fs.readFileSync(path.join(ROOT, 'delivery.js'), 'utf8');
+    const {
+      RESTAURANT_COORDINATES,
+      cleanDeliveryAddress,
+      formatDisplayOrderId,
+      normalizeComboItems,
+      resolveOrderDirectPickupStops
+    } = await import('../dataService.js');
+    const { escapeHtml } = await import('../securityUtils.js');
+
+    const helperStart = deliveryJs.indexOf('function getOrderPickupTargets(order)');
+    const helperEnd = deliveryJs.indexOf('const initDeliveryApp = () => {');
+    assert.ok(helperStart !== -1 && helperEnd > helperStart, 'Must locate pickup target helpers in delivery.js');
+    const helperCode = deliveryJs.slice(helperStart, helperEnd);
+
+    const mapMarker = 'riderOrdersList.innerHTML = sortedReadyOrders.map((order) => {';
+    const mapStart = deliveryJs.indexOf(mapMarker);
+    const mapEndMarker = '      }).join(\'\');';
+    const mapEnd = deliveryJs.indexOf(mapEndMarker, mapStart);
+    assert.ok(mapStart !== -1 && mapEnd > mapStart, 'Must locate sortedReadyOrders.map block in delivery.js');
+    const mapExpression = deliveryJs
+      .slice(mapStart + 'riderOrdersList.innerHTML = '.length, mapEnd + mapEndMarker.length - 1);
+
+    const sandbox = {
+      KITCHEN_INFO: {
+        name: 'Savera Paradise Central Kitchen',
+        address: 'Ramanagara Hub',
+        lat: RESTAURANT_COORDINATES.lat,
+        lng: RESTAURANT_COORDINATES.lng
+      },
+      RESTAURANT_COORDINATES,
+      resolveOrderDirectPickupStops,
+      escapeHtml,
+      cleanDeliveryAddress,
+      formatDisplayOrderId,
+      normalizeComboItems,
+      isCashOnDelivery: (o) => !o.isPaidOnline,
+      extractCashAmount: (t) => Number(String(t || '').replace(/[^0-9.]/g, '')) || 0,
+      getOrderDropCoordinates: (o) => ({
+        lat: o.lat || 12.7245,
+        lng: o.lng || 77.279,
+        hasCustomerCoords: true
+      }),
+      calculateDistanceKm: () => 2.1,
+      dataService: {
+        getCornerById: (cid) => (
+          cid === 'juice-1'
+            ? { id: 'juice-1', name: 'Fresh Juice Corner', addressLabel: 'Station Road', lat: 12.725, lng: 77.281 }
+            : null
+        ),
+        calculateRoadDistanceSync: () => 2.1,
+        calculateOrderPayout: () => ({ amount: 35, formula: '₹25 base + ₹10/km' }),
+        getDishById: () => null,
+        getRiderMaxActiveOrders: () => 1
+      },
+      currentRider: { pin: '2233', name: 'Zaid Khan' },
+      successfulDeliveredCount: 0,
+      payoutCfg: {},
+      existingActiveOrder: null,
+      gpsReady: true,
+      riderLiveLocation: { lat: RESTAURANT_COORDINATES.lat, lng: RESTAURANT_COORDINATES.lng, hasGps: true },
+      sortedReadyOrders: [
+        {
+          id: '#QB-701',
+          pickupCode: '4101',
+          status: 'ready_for_pickup',
+          customerName: 'Aarav',
+          total: '₹280',
+          items: [{ name: 'Chicken Roll', quantity: 1 }],
+          pickupLocationType: 'savera_main',
+          addressDetails: { distanceKm: 2.1 }
+        },
+        {
+          id: '#QB-702',
+          pickupCode: '4102',
+          status: 'ready_for_pickup',
+          customerName: 'Neha',
+          total: '₹190',
+          items: [{ name: 'Mango Shake', quantity: 1 }],
+          pickupLocationType: 'outside_corner',
+          addressDetails: {
+            distanceKm: 1.8,
+            cornerAccounting: { 'juice-1': { pickupMode: 'rider_direct' } }
+          }
+        },
+        {
+          id: '#QB-703',
+          pickupCode: '4103',
+          status: 'ready_for_pickup',
+          customerName: 'Riya',
+          total: '₹420',
+          items: [{ name: 'Burger', quantity: 1 }],
+          pickupLocationType: 'multi_corner',
+          cornerStatuses: {
+            main: { status: 'ready', type: 'main' },
+            'juice-1': { status: 'ready', cornerId: 'juice-1', cornerName: 'Fresh Juice Corner', handoverMode: 'rider_direct' }
+          },
+          addressDetails: {
+            distanceKm: 2.4,
+            directCornerIds: ['juice-1']
+          }
+        },
+        {
+          id: '#QB-704',
+          pickupCode: '4104',
+          status: 'cooking',
+          customerName: 'Kiran',
+          total: '₹150',
+          items: [{ name: 'Fries', quantity: 1 }],
+          pickupLocationType: 'savera_main'
+        }
+      ]
+    };
+
+    const html = vm.runInNewContext(`${helperCode}\n${mapExpression}`, sandbox);
+    assert.match(html, /data-action="start-delivery" data-id="#QB-701"[\s\S]*<span>Take Order<\/span>/);
+    assert.match(html, /title="One-tap to take order and head to restaurant"/);
+    assert.match(html, /data-action="start-delivery" data-id="#QB-702"[\s\S]*<span>Take Order<\/span>/);
+    assert.match(html, /title="One-tap to take order and head to Fresh Juice Corner"/);
+    assert.match(html, /data-action="start-delivery" data-id="#QB-703"[\s\S]*<span>Take Order<\/span>/);
+    assert.match(html, /title="One-tap to take order and head to Fresh Juice Corner \+ Savera Main"/);
+    assert.match(html, /<span>Preparing in Kitchen<\/span>/);
+
+    // Also verify gpsReady === false renders Sync GPS & Take Order cleanly
+    sandbox.gpsReady = false;
+    const htmlNoGps = vm.runInNewContext(`${helperCode}\n${mapExpression}`, sandbox);
+    assert.match(htmlNoGps, /data-action="start-delivery" data-id="#QB-701"[\s\S]*<span>Sync GPS & Take Order<\/span>/);
+
+    // Also verify status-sync notification click navigates rider to Pending ('ready') tab
+    assert.match(
+      deliveryJs,
+      /function handleRiderOrderStatusSync\(payload\)[\s\S]*sendSystemNotification\([\s\S]*onClick:\s*\(\)\s*=>\s*\{[\s\S]*stopRiderAlarm\(\);[\s\S]*cur\.status === 'ready_for_pickup'[\s\S]*activeTab = 'ready';/
+    );
   });
 });

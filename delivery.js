@@ -3075,6 +3075,7 @@ const initDeliveryApp = () => {
 
         const isReady = order.status === 'ready_for_pickup';
         const pickupTargets = getOrderPickupTargets(order);
+        const pickupTarget = getNearestOrderPickupTarget(order, riderLiveLocation);
         const outsidePickupStops = pickupTargets.filter(t => t.isOutsideCorner);
         const cornerPickupBadgeHtml = outsidePickupStops.length > 0
           ? `<span class="row-prep-badge" style="background:#FFF7ED; color:#C2410C; border:1px solid #FDBA74;">🏪 ${pickupTargets.length > 1 ? 'Pickups' : 'Pickup'}: ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'Savera Main')).join(' + ')}</span>`
@@ -3108,9 +3109,16 @@ const initDeliveryApp = () => {
             </div>
           `;
         } else {
+          const readyBtnTitle = gpsReady
+            ? (pickupTargets.length > 1
+              ? `One-tap to take order and head to ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'Savera Main')).join(' + ')}`
+              : (pickupTarget?.isOutsideCorner
+                ? `One-tap to take order and head to ${escapeHtml(pickupTarget.name)}`
+                : 'One-tap to take order and head to restaurant'))
+            : 'Tap to Sync Live GPS & Take Order';
           actionHtml = `
             <div class="row-kitchen-action">
-              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" title="${gpsReady ? (pickupTarget.isOutsideCorner ? `One-tap to take order and head to ${escapeHtml(pickupTarget.name)}` : 'One-tap to take order and head to restaurant') : 'Tap to Sync Live GPS & Take Order'}">
+              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" title="${readyBtnTitle}">
                 <i class="fa-solid ${gpsReady ? 'fa-bolt' : 'fa-location-crosshairs'}"></i>
                 <span>${gpsReady ? 'Take Order' : 'Sync GPS & Take Order'}</span>
               </button>
@@ -6266,6 +6274,14 @@ const initDeliveryApp = () => {
         data: { orderId, url: '/delivery.html' },
         onClick: () => {
           stopRiderAlarm();
+          const curOrders = dataService.getOrders();
+          const cur = curOrders.find(o => normalizeId(o.id) === cleanId);
+          if (cur && cur.status === 'ready_for_pickup') {
+            activeTab = 'ready';
+            persistRiderTab('ready');
+            updateActiveTabUI();
+            renderPortal();
+          }
         }
       });
       flashTabTitle(`📦 NEW PARCEL READY ON COUNTER!`);
