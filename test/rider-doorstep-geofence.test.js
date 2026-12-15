@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -117,5 +118,148 @@ describe('RIDER 500M DOORSTEP GEOFENCE & DELIVERY ARBITRAGE DEFENSE SUITE', () =
     assert.ok(deliveryCss.includes('.doorstep-geofence-badge'), 'CSS must define .doorstep-geofence-badge');
     assert.ok(deliveryCss.includes('.doorstep-geofence-badge.in-range'), 'CSS must define in-range styling');
     assert.ok(deliveryCss.includes('.doorstep-geofence-badge.out-of-range'), 'CSS must define out-of-range styling');
+  });
+
+  function extractFunctionBlock(src, fnName) {
+    const startIdx = src.indexOf(`function ${fnName}(`);
+    assert.ok(startIdx !== -1, `Could not find function ${fnName} in delivery.js`);
+    const openBraceIdx = src.indexOf('{', startIdx);
+    assert.ok(openBraceIdx !== -1, `Could not find opening brace for ${fnName}`);
+    let depth = 0;
+    for (let i = openBraceIdx; i < src.length; i += 1) {
+      if (src[i] === '{') depth += 1;
+      else if (src[i] === '}') {
+        depth -= 1;
+        if (depth === 0) return src.slice(startIdx, i + 1);
+      }
+    }
+    assert.fail(`Unclosed function block for ${fnName}`);
+  }
+
+  test('9. formConfirmDelivered passes riderLat/riderLng to updateOrderStatus and uses isRiderGpsSyncedAndFresh()', () => {
+    const startIdx = deliveryJs.indexOf('Completing Delivery...');
+    assert.ok(startIdx !== -1, 'Could not find formConfirmDelivered submission handler');
+    const endIdx = deliveryJs.indexOf('Could not complete delivery:', startIdx);
+    assert.ok(endIdx !== -1, 'Could not find end of formConfirmDelivered submission handler');
+    const submitBlock = deliveryJs.slice(startIdx, endIdx);
+    assert.match(submitBlock, /if\s*\(\s*!isRiderGpsSyncedAndFresh\(\)\s*\)/, 'formConfirmDelivered must align freshness check with isRiderGpsSyncedAndFresh()');
+    assert.doesNotMatch(
+      submitBlock,
+      /!\s*riderLiveLocation\.hasGps\s*\|\|\s*\(Date\.now\(\)\s*-\s*\(riderLiveLocation\.lastUpdated\s*\|\|\s*0\)\s*>\s*180000\)/,
+      'formConfirmDelivered must not keep legacy 180000ms freshness threshold'
+    );
+    assert.match(
+      submitBlock,
+      /dataService\.updateOrderStatus\(orderId,\s*'delivered',\s*'rider',[\s\S]*riderLat:\s*riderLiveLocation\.lat[\s\S]*riderLng:\s*riderLiveLocation\.lng/,
+      'formConfirmDelivered must forward riderLat and riderLng to dataService.updateOrderStatus'
+    );
+  });
+
+  test('10. renderPortal guards confirm-delivery modal auto-close with !isSubmittingDelivery', () => {
+    const renderPortalSrc = extractFunctionBlock(deliveryJs, 'renderPortal');
+    assert.match(
+      renderPortalSrc,
+      /if\s*\(\s*!isSubmittingDelivery\s*&&\s*activeConfirmOrder\s*&&\s*modalConfirmBackdrop\s*&&\s*modalConfirmBackdrop\.classList\.contains\('open'\)\s*\)/,
+      'renderPortal must not close modalConfirmBackdrop while isSubmittingDelivery is true'
+    );
+  });
+
+  test('11. openDeliveryConfirmModal aligns freshness with isRiderGpsSyncedAndFresh() and triggers native GPS on geofence block', () => {
+    const modalFnSrc = extractFunctionBlock(deliveryJs, 'openDeliveryConfirmModal');
+    assert.match(modalFnSrc, /if\s*\(\s*!isRiderGpsSyncedAndFresh\(\)\s*\)/, 'openDeliveryConfirmModal must check isRiderGpsSyncedAndFresh()');
+    assert.doesNotMatch(
+      modalFnSrc,
+      /!\s*riderLiveLocation\.hasGps\s*\|\|\s*\(Date\.now\(\)\s*-\s*\(riderLiveLocation\.lastUpdated\s*\|\|\s*0\)\s*>\s*180000\)/,
+      'openDeliveryConfirmModal must not keep legacy 180000ms freshness threshold'
+    );
+    const geoBlockMatch = modalFnSrc.match(/if\s*\(\s*distMeters\s*>\s*MAX_DOORSTEP_GEOFENCE_METERS\s*\)\s*\{([\s\S]*?)return;\s*\}/);
+    assert.ok(geoBlockMatch, 'Geofence block inside openDeliveryConfirmModal not found');
+    assert.match(geoBlockMatch[1], /triggerNativeSingleLocationFix\(\)/, 'Geofence block must call triggerNativeSingleLocationFix()');
+    assert.match(geoBlockMatch[1], /navigator\.geolocation\.getCurrentPosition\([\s\S]*acceptPositionFix\(pos\)[\s\S]*maximumAge:\s*0/, 'Geofence block must trigger fresh geolocation through acceptPositionFix');
+  });
+
+  test('12. acceptPositionFix & native cached snapshot preserve pos.timestamp, guard coarse fixes <= 150m, and define __onNativePermissionResult once', () => {
+    const permDefs = deliveryJs.match(/window\.__onNativePermissionResult\s*=/g) || [];
+    assert.equal(permDefs.length, 1, 'delivery.js must define window.__onNativePermissionResult exactly once (never overwritten in attachAlertHealthListeners)');
+
+    const sandboxCode = [
+      extractFunctionBlock(deliveryJs, 'consumeNativeCachedLocationSnapshot'),
+      extractFunctionBlock(deliveryJs, 'resolvePositionFixTimestamp'),
+      extractFunctionBlock(deliveryJs, 'commitCoarseRiderLocation'),
+      extractFunctionBlock(deliveryJs, 'acceptPositionFix'),
+      extractFunctionBlock(deliveryJs, 'handleGpsPosition')
+    ].join('\n\n');
+
+    let cachedJsonPayload = null;
+    const context = {
+      Date,
+      Number,
+      Math,
+      JSON,
+      Boolean,
+      console,
+      window: {
+        AndroidNative: {
+          getLastNativeLocationJson: () => cachedJsonPayload
+        }
+      },
+      riderLiveLocation: { lat: null, lng: null, accuracy: null, hasGps: false, lastUpdated: 0 },
+      gpsLastFailureReason: 'none',
+      pendingNativeResolutionCallback: null,
+      pendingGpsSyncCallback: null,
+      activeTab: 'active',
+      isNativeAndroidBridgeAvailable: () => true,
+      isRiderBreakSilenceActive: () => false,
+      isNativeOsLocationExplicitlyDisabled: () => false,
+      isNativeOsLocationReady: () => true,
+      isRiderWithinRestaurantPickupRadius: () => false,
+      stopGpsAutoRetryLoop: () => {},
+      persistRiderGpsState: () => {},
+      updateGpsStatusBadge: () => {},
+      updatePickupGpsGateUI: () => {},
+      updateLivePositionsOnMiniMaps: () => {},
+      renderPortal: () => {},
+      isRiderGpsSyncedAndFresh() {
+        const loc = context.riderLiveLocation;
+        return Boolean(loc.hasGps && loc.lat && loc.lng && (Date.now() - (loc.lastUpdated || 0) <= 30 * 60 * 1000));
+      }
+    };
+
+    vm.runInNewContext(sandboxCode, context);
+
+    // A: Stale 4-minute-old cached native snapshot must keep its real timestamp instead of stamping Date.now()
+    const staleSnapshotTs = Date.now() - (4 * 60 * 1000);
+    cachedJsonPayload = JSON.stringify({ lat: 24.46, lng: 85.53, accuracy: 20, timestamp: staleSnapshotTs });
+    assert.equal(context.consumeNativeCachedLocationSnapshot(), true);
+    assert.equal(context.riderLiveLocation.lastUpdated, staleSnapshotTs, 'consumeNativeCachedLocationSnapshot must preserve pos.timestamp');
+
+    // B: Re-reading same or older cached snapshot must return false and not refresh lastUpdated
+    assert.equal(context.consumeNativeCachedLocationSnapshot(), false);
+    const olderSnapshotTs = staleSnapshotTs - 30000;
+    cachedJsonPayload = JSON.stringify({ lat: 24.45, lng: 85.52, accuracy: 15, timestamp: olderSnapshotTs });
+    assert.equal(context.consumeNativeCachedLocationSnapshot(), false);
+    assert.equal(context.riderLiveLocation.lat, 24.46);
+
+    // C: Fresh accurate doorstep fix (15m) must NOT be overwritten by a coarse 151m-1000m cell-tower fix
+    const accurateTs = Date.now() - 5000;
+    assert.equal(
+      context.acceptPositionFix({ coords: { latitude: 24.471, longitude: 85.541, accuracy: 15 }, timestamp: accurateTs }),
+      true
+    );
+    assert.equal(context.riderLiveLocation.lat, 24.471);
+    assert.equal(context.riderLiveLocation.accuracy, 15);
+    assert.equal(
+      context.acceptPositionFix({ coords: { latitude: 24.490, longitude: 85.560, accuracy: 650 }, timestamp: Date.now() }),
+      false
+    );
+    assert.equal(context.riderLiveLocation.lat, 24.471, 'Coarse 650m fix must not overwrite fresh 15m fix');
+    assert.equal(context.riderLiveLocation.accuracy, 15);
+
+    // D: Older cached accurate snapshot arriving late must never revert a newer fix
+    assert.equal(
+      context.acceptPositionFix({ coords: { latitude: 24.455, longitude: 85.525, accuracy: 12 }, timestamp: accurateTs - 60000 }),
+      false
+    );
+    assert.equal(context.riderLiveLocation.lat, 24.471);
   });
 });

@@ -1226,12 +1226,15 @@ const initDeliveryApp = () => {
       const lat = Number(parsed?.lat);
       const lng = Number(parsed?.lng);
       const accuracy = Number(parsed?.accuracy || 25);
-      const ts = Number(parsed?.timestamp || Date.now());
+      const rawTs = Number(parsed?.timestamp);
+      const ts = (Number.isFinite(rawTs) && rawTs > 0) ? Math.min(Date.now(), rawTs) : 0;
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return false;
-      if (Date.now() - ts > 10 * 60 * 1000) return false;
+      if (!ts || Date.now() - ts > 10 * 60 * 1000) return false;
+      if (riderLiveLocation.hasGps && (Number(riderLiveLocation.lastUpdated) || 0) >= ts) return false;
       return acceptPositionFix({
         coords: { latitude: lat, longitude: lng, accuracy: Number.isFinite(accuracy) ? accuracy : 25 },
-        timestamp: ts
+        timestamp: ts,
+        _isCachedSnapshot: true
       });
     } catch {
       return false;
@@ -1438,9 +1441,18 @@ const initDeliveryApp = () => {
     }
   }
 
+  function resolvePositionFixTimestamp(pos) {
+    const rawTs = Number(pos?.timestamp);
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      return Math.min(Date.now(), rawTs);
+    }
+    return Date.now();
+  }
+
   function commitCoarseRiderLocation(pos, accuracy) {
     const prevGpsReady = isRiderGpsSyncedAndFresh();
     const prevWithinZone = isRiderWithinRestaurantPickupRadius();
+    const fixTs = resolvePositionFixTimestamp(pos);
 
     gpsLastFailureReason = 'none';
     pendingNativeResolutionCallback = null;
@@ -1450,7 +1462,7 @@ const initDeliveryApp = () => {
     riderLiveLocation.lng = pos.coords.longitude;
     riderLiveLocation.accuracy = Math.round(accuracy);
     riderLiveLocation.hasGps = true;
-    riderLiveLocation.lastUpdated = Date.now();
+    riderLiveLocation.lastUpdated = fixTs;
     persistRiderGpsState();
 
     updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
@@ -1475,10 +1487,30 @@ const initDeliveryApp = () => {
   function acceptPositionFix(pos) {
     if (!pos || !pos.coords) return false;
     if (isNativeOsLocationExplicitlyDisabled()) return false;
+    const rawTs = Number(pos.timestamp);
+    const hasValidRawTs = Number.isFinite(rawTs) && rawTs > 0;
+    const fixTs = hasValidRawTs ? Math.min(Date.now(), rawTs) : Date.now();
+    if (riderLiveLocation.hasGps && (pos._isCachedSnapshot || hasValidRawTs)) {
+      const prevTs = Number(riderLiveLocation.lastUpdated) || 0;
+      if (fixTs < prevTs || (pos._isCachedSnapshot && fixTs <= prevTs)) {
+        return false;
+      }
+    }
     const accuracy = Number(pos.coords.accuracy || 0);
     if (!accuracy || accuracy <= 150) {
       handleGpsPosition(pos);
       return true;
+    }
+    // Preserve fresh accurate fixes (<=150m): never let coarse 151m-1000m fixes overwrite them
+    const prevAccuracy = Number(riderLiveLocation.accuracy || 0);
+    const hasFreshAccurateFix =
+      riderLiveLocation.hasGps &&
+      prevAccuracy > 0 &&
+      prevAccuracy <= 150 &&
+      isRiderGpsSyncedAndFresh() &&
+      ((Date.now() - (Number(riderLiveLocation.lastUpdated) || 0)) <= 120000);
+    if (hasFreshAccurateFix) {
+      return false;
     }
     if (!riderLiveLocation.hasGps && accuracy <= 500) {
       commitCoarseRiderLocation(pos, accuracy);
@@ -1499,6 +1531,7 @@ const initDeliveryApp = () => {
     }
     const prevGpsReady = isRiderGpsSyncedAndFresh();
     const prevWithinZone = isRiderWithinRestaurantPickupRadius();
+    const fixTs = resolvePositionFixTimestamp(pos);
 
     gpsLastFailureReason = 'none';
     pendingNativeResolutionCallback = null;
@@ -1508,7 +1541,7 @@ const initDeliveryApp = () => {
     riderLiveLocation.lng = pos.coords.longitude;
     riderLiveLocation.accuracy = Math.round(pos.coords.accuracy || 10);
     riderLiveLocation.hasGps = true;
-    riderLiveLocation.lastUpdated = Date.now();
+    riderLiveLocation.lastUpdated = fixTs;
     persistRiderGpsState();
 
     updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
@@ -2780,7 +2813,7 @@ const initDeliveryApp = () => {
 
     // Auto-close open CNR or Return-to-Kitchen modals if Kitchen/Owner already resolved or reassigned the order remotely
     const normOrdId = (val) => String(val || '').trim().replace(/^#/, '');
-    if (activeConfirmOrder && modalConfirmBackdrop && modalConfirmBackdrop.classList.contains('open')) {
+    if (!isSubmittingDelivery && activeConfirmOrder && modalConfirmBackdrop && modalConfirmBackdrop.classList.contains('open')) {
       const targetConfirmId = normOrdId(activeConfirmOrder.id);
       const freshConfirm = orders.find(o => o && normOrdId(o.id) === targetConfirmId);
       const assignedPin = String(freshConfirm?.assignedRiderPin || freshConfirm?.assigned_rider_pin || '').trim();
@@ -3855,7 +3888,7 @@ const initDeliveryApp = () => {
     let distMeters = 0;
 
     if (hasCustomerCoords) {
-      if (!riderLiveLocation.hasGps || (Date.now() - (riderLiveLocation.lastUpdated || 0) > 180000)) {
+      if (!isRiderGpsSyncedAndFresh()) {
         triggerNativeSingleLocationFix();
         initRiderLiveGeolocation(true);
         showToast('📍 Live GPS required: Please wait for GPS signal to verify you are at the customer doorstep.', 'warning');
@@ -3868,12 +3901,13 @@ const initDeliveryApp = () => {
         const distDisplay = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters}m`;
         showToast(`📍 Doorstep Geofence: You are ${distDisplay} away from the customer's delivery doorstep. You must be within a 500m radius of the delivery location to mark this order delivered.`, 'error');
 
-        // Trigger high-accuracy GPS update so location syncs within 1-2s if rider just arrived
+        // Trigger high-accuracy native + browser GPS update so location syncs within 1-2s if rider just arrived
+        triggerNativeSingleLocationFix();
         if ('geolocation' in navigator) {
           navigator.geolocation.getCurrentPosition(
-            (pos) => handleGpsPosition(pos),
+            (pos) => acceptPositionFix(pos),
             () => {},
-            { enableHighAccuracy: true, timeout: 3000, maximumAge: 2000 }
+            { enableHighAccuracy: true, timeout: 3000, maximumAge: 0 }
           );
         }
         return;
@@ -4512,7 +4546,9 @@ const initDeliveryApp = () => {
       let distMeters = 0;
 
       if (hasCustomerCoords) {
-        if (!riderLiveLocation.hasGps || (Date.now() - (riderLiveLocation.lastUpdated || 0) > 180000)) {
+        if (!isRiderGpsSyncedAndFresh()) {
+          triggerNativeSingleLocationFix();
+          initRiderLiveGeolocation(true);
           showToast('📍 GPS Location Required: Please enable GPS to confirm doorstep delivery.', 'error');
           isSubmittingDelivery = false;
           if (btnSubmitDelivered) {
@@ -4526,6 +4562,8 @@ const initDeliveryApp = () => {
         if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
           const distDisplay = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters}m`;
           showToast(`⚠️ Delivery Blocked: You are ${distDisplay} away from customer doorstep. You must stay within a 500m radius to complete delivery.`, 'error');
+          triggerNativeSingleLocationFix();
+          initRiderLiveGeolocation(true);
           isSubmittingDelivery = false;
           if (btnSubmitDelivered) {
             btnSubmitDelivered.innerHTML = '<i class="fa-solid fa-check-double"></i> Mark Order Delivered';
@@ -4578,6 +4616,10 @@ const initDeliveryApp = () => {
       let updateResult = null;
       let serverDeliveryRes = null;
       try {
+        const hasValidRiderCoords =
+          Number.isFinite(Number(riderLiveLocation.lat)) &&
+          Number.isFinite(Number(riderLiveLocation.lng)) &&
+          !(Number(riderLiveLocation.lat) === 0 && Number(riderLiveLocation.lng) === 0);
         updateResult = dataService.updateOrderStatus(orderId, 'delivered', 'rider', {
           assignedRiderPin: activeConfirmOrder.assignedRiderPin,
           assignedRiderName: activeConfirmOrder.assignedRiderName,
@@ -4588,7 +4630,8 @@ const initDeliveryApp = () => {
           doorstepUpi: isDoorstepUpi,
           upiManualVerified: isDoorstepUpi,
           riderPayoutAmount: orderPayout.amount,
-          riderPayoutFormula: orderPayout.formula
+          riderPayoutFormula: orderPayout.formula,
+          ...(hasValidRiderCoords ? { riderLat: riderLiveLocation.lat, riderLng: riderLiveLocation.lng } : {})
         });
         if (updateResult && updateResult.serverPromise) {
           serverDeliveryRes = await updateResult.serverPromise;
@@ -5932,12 +5975,12 @@ const initDeliveryApp = () => {
           },
           timestamp: Number(nativeGps.timestamp) || Date.now()
         });
-        if (!accepted && accuracy <= 1000) {
+        if (!accepted && !riderLiveLocation.hasGps && accuracy <= 1000) {
           riderLiveLocation.lat = numLat;
           riderLiveLocation.lng = numLng;
           riderLiveLocation.accuracy = Math.round(accuracy);
           riderLiveLocation.hasGps = true;
-          riderLiveLocation.lastUpdated = Date.now();
+          riderLiveLocation.lastUpdated = resolvePositionFixTimestamp({ timestamp: nativeGps.timestamp });
           persistRiderGpsState();
           updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
           updatePickupGpsGateUI();
@@ -7509,9 +7552,6 @@ const initDeliveryApp = () => {
     }
 
     if (typeof window !== 'undefined') {
-      window.__onNativePermissionResult = () => {
-        updateRiderAlertHealthBanner();
-      };
       window.addEventListener('qb-audio-state-changed', () => {
         updateRiderAlertHealthBanner();
       });
