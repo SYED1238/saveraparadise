@@ -8235,9 +8235,11 @@ function initStorefrontApp() {
         const reasonHtml = rawUndelivReason ? `<br><span style="color:#B91C1C; font-size:0.86rem; display:inline-flex; align-items:center; gap:6px; margin-top:6px; font-weight:600;"><i class="fa-solid fa-triangle-exclamation"></i> Reason: ${escapeHtml(rawUndelivReason)}</span>` : '';
         const undelivDetail = reasonLower.includes('refused')
           ? 'Delivery was declined at the doorstep. Parcel returned to Savera Paradise kitchen.'
-          : (reasonLower.includes('10 min') || reasonLower.includes('10-min') || reasonLower.includes('waited')
+          : (reasonLower.includes('10 min') || reasonLower.includes('10-min')
               ? 'Our rider waited at your doorstep for 10 minutes but could not reach you. Parcel returned to Savera Paradise kitchen.'
-              : 'Delivery could not be completed at the doorstep. Parcel returned to Savera Paradise kitchen.');
+              : (reasonLower.includes('7 min') || reasonLower.includes('7-min') || reasonLower.includes('no customer response') || reasonLower.includes('waited')
+                  ? 'Our rider waited at your doorstep for 7 minutes with no response. Parcel returned to Savera Paradise kitchen.'
+                  : 'Delivery could not be completed at the doorstep. Parcel returned to Savera Paradise kitchen.'));
         modalSub.innerHTML = `Order <strong id="order-id-num">${safeOrderId}</strong> was marked undelivered. ${undelivDetail}${reasonHtml}`;
       } else if (order.status === 'accepted' || order.status === 'pending') {
         modalSub.innerHTML = `Order <strong id="order-id-num">${safeOrderId}</strong> has been accepted by our kitchen.`;
@@ -8603,7 +8605,7 @@ function initStorefrontApp() {
           </div>
 
           <div class="tracker-contact-note">
-            <i class="fa-solid fa-triangle-exclamation"></i> Our delivery partner waited at your doorstep for 10 minutes but could not reach you. Please slide to call our kitchen counter to arrange immediate re-dispatch or pickup.
+            <i class="fa-solid fa-triangle-exclamation"></i> Our delivery partner waited at your doorstep for 7 minutes with no response. Please slide to call our kitchen counter to arrange immediate re-dispatch or pickup.
           </div>
         `;
         initSwipeToCall(contactCardEl.querySelector('.swipe-to-call-track'));
@@ -12038,7 +12040,7 @@ function initStorefrontApp() {
       showToast(`⚠️ Order Undelivered: Delivery partner waited at your doorstep but could not reach you. Parcel returned to kitchen counter${reasonSuffix}`, 'error');
       sendSystemNotification({
         title: `⚠️ Order ${dispId} Undelivered`,
-        body: `Rider waited 10 mins at your door but could not reach you. Parcel returned to Savera Paradise.`,
+        body: `Rider waited 7 mins at your door with no response. Parcel returned to Savera Paradise.`,
         tag: `customer-undelivered-${order.id}`,
         data: { orderId: order.id, url: '/' }
       });

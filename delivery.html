@@ -968,7 +968,7 @@
     </div>
   </div>
 
-  <!-- Modal: Customer Unreachable at Doorstep Protocol -->
+  <!-- Modal: No Customer Response at Doorstep (7-Min Auto-Return Protocol) -->
   <div class="rider-modal-backdrop" id="modal-unreachable-backdrop" role="dialog" aria-modal="true" aria-labelledby="unreachable-modal-title">
     <div class="rider-modal-card unreachable-modal-card">
       <button type="button" class="rider-modal-close" id="modal-unreachable-close" aria-label="Close modal">✕</button>
@@ -976,21 +976,21 @@
       <div class="confirm-modal-header unreachable-header">
         <div class="confirm-icon-bubble unreachable-bubble">⚠️</div>
         <div class="unreachable-badge-pill" id="unreachable-order-badge">ORDER #QB-0000</div>
-        <h3 id="unreachable-modal-title">Doorstep Return / Not Answering</h3>
-        <p>Customer refused at door, or unreachable (10-min wait rule)</p>
+        <h3 id="unreachable-modal-title">No Customer Response</h3>
+        <p>7-minute doorstep waiting timer (auto-returns to kitchen if unanswered)</p>
       </div>
 
       <div class="unreachable-body">
-        <!-- 10-Minute Waiting Countdown Timer Card -->
+        <!-- 7-Minute Waiting Countdown Timer Card -->
         <div class="cnr-timer-card">
           <div class="cnr-timer-top">
             <span class="cnr-timer-label"><i class="fa-solid fa-stopwatch"></i> Doorstep Waiting Timer</span>
-            <span class="cnr-timer-badge" id="cnr-timer-status-badge">10 Mins Policy Active</span>
+            <span class="cnr-timer-badge" id="cnr-timer-status-badge">7 Mins Auto-Return</span>
           </div>
           
           <div class="cnr-countdown-display">
-            <div class="cnr-clock" id="cnr-clock-display">10:00</div>
-            <div class="cnr-clock-sub" id="cnr-clock-sub">Wait 10 mins if customer is not answering, or pick "Customer refused" below for instant return</div>
+            <div class="cnr-clock" id="cnr-clock-display">07:00</div>
+            <div class="cnr-clock-sub" id="cnr-clock-sub">Customer &amp; kitchen alerted. Wait 7 mins at the doorstep — at 00:00 the order automatically returns to kitchen.</div>
           </div>
 
           <div class="cnr-progress-bar-bg">
@@ -1025,123 +1025,61 @@
           </a>
         </div>
 
-        <!-- Doorstep Resolution Section -->
-        <div class="cnr-resolution-section">
-          <!-- COD Section -->
-          <div class="cnr-resolution-box cnr-box-cod" id="cnr-box-cod">
-            <div class="cnr-box-header">
-              <span class="cnr-pill-cod">💵 Cash on Delivery (COD)</span>
-              <strong id="cnr-cod-amount">₹0</strong>
-            </div>
-            <div class="cnr-warning-notice">
-              <i class="fa-solid fa-triangle-exclamation"></i>
-              <span><strong>Strict Cash Policy:</strong> Food parcel must <strong>NEVER</strong> be handed over without collecting cash. If customer refused face-to-face at the door, select <strong>"Customer refused to accept order"</strong> below to return immediately. Otherwise wait 10 minutes. Rider cash liability remains <strong>₹0</strong>.</span>
-            </div>
-
-            <div class="cnr-reason-select-wrap">
-              <label for="cnr-cod-reason" class="cnr-field-label">Select Return Reason:</label>
-              <select id="cnr-cod-reason" class="cnr-select">
-                <option value="Customer did not answer calls/doorbell after 10 mins wait">Customer did not answer calls/doorbell after 10 mins wait</option>
-                <option value="Customer phone switched off / unreachable">Customer phone switched off / unreachable</option>
-                <option value="House/flat locked, nobody at premises">House/flat locked, nobody at premises</option>
-                <option value="Incorrect address provided and customer unreachable">Incorrect address provided and customer unreachable</option>
-                <option value="Customer refused to accept order">Customer refused to accept order (Instant Return)</option>
-              </select>
-            </div>
-
-            <button type="button" class="btn-cnr-return" id="btn-cnr-return-cod">
-              <i class="fa-solid fa-box-archive"></i> Mark Undelivered: Return to Kitchen
-            </button>
-          </div>
-
-          <!-- Prepaid Section (Paid Online) -->
-          <div class="cnr-resolution-box cnr-box-prepaid" id="cnr-box-prepaid" style="display: none;">
-            <div class="cnr-box-header">
-              <span class="cnr-pill-prepaid">💳 Paid Online (Prepaid)</span>
-              <span class="cnr-paid-verified">✓ Payment Verified</span>
-            </div>
-
-            <!-- Option 1: Safe Drop -->
-            <div class="cnr-prepaid-option">
-              <h5><i class="fa-solid fa-door-open"></i> Option A: Safe Drop (Doorstep / Security Guard)</h5>
-              <p class="cnr-opt-desc">Customer has already paid. You may leave parcel at the doorstep or with building security guard.</p>
-              <div class="cnr-safedrop-input-wrap">
-                <input type="text" id="cnr-safedrop-note" class="cnr-input" placeholder="e.g. Left at shoe rack outside door / with guard Ramesh" />
-              </div>
-              <button type="button" class="btn-cnr-safedrop" id="btn-cnr-safedrop">
-                <i class="fa-solid fa-circle-check"></i> Complete Safe Drop (Mark Delivered)
-              </button>
-            </div>
-
-            <!-- Option 2: Return to Kitchen -->
-            <div class="cnr-prepaid-option cnr-option-return">
-              <h5><i class="fa-solid fa-box-archive"></i> Option B: Customer Refused / Return to Kitchen</h5>
-              <p class="cnr-opt-desc">If customer refused parcel (instant return) or building gate/security is locked (10-min wait).</p>
-              <select id="cnr-prepaid-reason" class="cnr-select">
-                <option value="Location completely inaccessible & customer unreachable">Location completely inaccessible & customer unreachable</option>
-                <option value="Gate security refused entry/parcel">Gate security refused entry/parcel</option>
-                <option value="Wrong address / premise locked">Wrong address / premise locked</option>
-                <option value="Customer refused to accept order">Customer refused to accept order (Instant Return)</option>
-              </select>
-              <button type="button" class="btn-cnr-return-prepaid" id="btn-cnr-return-prepaid">
-                <i class="fa-solid fa-rotate-left"></i> Return Parcel to Kitchen
-              </button>
-            </div>
-          </div>
+        <div class="cnr-autoclose-notice">
+          <i class="fa-solid fa-rotate-left"></i>
+          <span><strong>Auto-Return at 00:00:</strong> If customer does not respond when the 7-minute timer ends, this order automatically goes to <strong>Returned to Kitchen</strong> (₹0 cash liability). If customer refused face-to-face at the door, call <strong>Kitchen Manager</strong> above.</span>
         </div>
 
         <div class="cnr-footer-actions">
           <button type="button" class="btn-revert-unreachable" id="btn-revert-unreachable">
             <i class="fa-solid fa-circle-check"></i> Customer Answered / Cancel Wait
           </button>
-          <button type="button" class="btn-cancel-modal" id="btn-close-unreachable-modal">Still Waiting / Back</button>
+          <button type="button" class="btn-cancel-modal" id="btn-close-unreachable-modal">Minimize / Back</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Modal: Direct Rider Return to Kitchen (Select Reason) -->
+  <!-- Modal: Rider Release Order After Pickup (Returns Order to Ready Pool with ₹0 Payout) -->
   <div class="rider-modal-backdrop" id="modal-rider-return-backdrop" role="dialog" aria-modal="true" aria-labelledby="rider-return-modal-title">
     <div class="rider-modal-card unreachable-modal-card" style="max-width: 460px;">
       <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
-      <button type="button" class="rider-modal-close" id="modal-rider-return-close" aria-label="Close Return Modal">✕</button>
+      <button type="button" class="rider-modal-close" id="modal-rider-return-close" aria-label="Close Release Order Modal">✕</button>
 
       <div class="modal-icon-bubble unreachable-bubble" style="background: #FEF3C7; color: #D97706;">
         <i class="fa-solid fa-rotate-left"></i>
       </div>
       <div class="unreachable-badge-pill" id="rider-return-order-badge" style="background: #FEF3C7; color: #92400E; border-color: #F59E0B;">ORDER #0000</div>
-      <h2 class="modal-title" id="rider-return-modal-title">Return Parcel to Kitchen</h2>
-      <p class="modal-subtitle">Select the reason below to mark this order as Undelivered and return it to the kitchen counter.</p>
+      <h2 class="modal-title" id="rider-return-modal-title">Release Order</h2>
+      <p class="modal-subtitle">Release this order back to the Ready for Pickup pool so another rider can deliver it. Released orders earn ₹0 payout.</p>
 
       <div class="rider-return-summary-box">
         <div id="rider-return-customer-info" style="font-weight: 700;">Customer Details</div>
         <div class="rider-return-zero-liability">
-          <i class="fa-solid fa-shield-check"></i> Cash Collected: ₹0 (Zero Rider Cash Liability)
+          <i class="fa-solid fa-shield-check"></i> Rider Payout: ₹0 • Cash Collected: ₹0 (Returns to Ready Pool)
         </div>
       </div>
 
       <div style="text-align: left; margin-bottom: 12px;">
-        <label for="rider-return-reason" style="display: block; font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; color: var(--rider-text, #1F2937);">Select Reason *</label>
+        <label for="rider-return-reason" style="display: block; font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; color: var(--rider-text, #1F2937);">Reason for Releasing *</label>
         <select id="rider-return-reason" class="cnr-select" style="width: 100%; padding: 10px 12px; border-radius: 10px; border: 1.5px solid #D1D5DB; font-size: 0.9rem;">
-          <option value="Customer refused to accept order">✋ Customer refused to accept order</option>
-          <option value="Customer did not answer calls">📞 Customer did not answer calls</option>
-          <option value="Customer phone switched off / unreachable">📵 Customer phone switched off</option>
-          <option value="House / flat locked — nobody at premises">🔒 House / gate locked</option>
-          <option value="Incorrect address provided & unreachable">📍 Wrong address & unreachable</option>
-          <option value="Kitchen / Owner instructed to return parcel">🏪 Kitchen / Owner asked to return</option>
+          <option value="Vehicle issue / Puncture">🔧 Vehicle issue / Puncture</option>
+          <option value="Stuck in heavy traffic">🚦 Stuck in heavy traffic</option>
+          <option value="Personal emergency / Low battery">🔋 Personal emergency / Low phone battery</option>
+          <option value="Kitchen / Owner asked to release order">🏪 Kitchen / Owner asked to release order</option>
           <option value="Other delivery issue">✏️ Other issue (add note below)</option>
         </select>
       </div>
 
       <div style="text-align: left; margin-bottom: 16px;">
         <label for="rider-return-note" style="display: block; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; color: var(--rider-text, #374151);">Optional Note for Kitchen & Owner:</label>
-        <input type="text" id="rider-return-note" placeholder="e.g. Called 4 times, customer rejected COD" maxlength="140" style="width: 100%; height: 42px; padding: 0 12px; border-radius: 10px; border: 1.5px solid #D1D5DB; font-size: 0.88rem; box-sizing: border-box;" />
+        <input type="text" id="rider-return-note" placeholder="e.g. Bike punctured near station, handing bag back to kitchen" maxlength="140" style="width: 100%; height: 42px; padding: 0 12px; border-radius: 10px; border: 1.5px solid #D1D5DB; font-size: 0.88rem; box-sizing: border-box;" />
       </div>
 
       <div class="cnr-footer-actions" style="display: flex; gap: 10px;">
         <button type="button" class="btn-cancel-modal" id="btn-cancel-rider-return" style="flex: 0 0 auto;">Back</button>
         <button type="button" class="btn-confirm-rider-return" id="btn-confirm-rider-return">
-          <i class="fa-solid fa-rotate-left"></i> Confirm Return to Kitchen
+          <i class="fa-solid fa-rotate-left"></i> Confirm Release Order
         </button>
       </div>
     </div>

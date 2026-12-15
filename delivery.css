@@ -2281,17 +2281,19 @@ input:checked + .slider:before {
   }
 
   .row-actions-resolution .btn-action-unreachable {
-    flex: 1;
+    flex: 1.2;
     min-height: 48px;
     justify-content: center;
-    font-size: clamp(0.75rem, 2.9vw, 0.88rem);
-    white-space: nowrap;
-    padding: 10px 10px;
+    font-size: clamp(0.72rem, 2.7vw, 0.85rem);
+    white-space: normal;
+    text-align: center;
+    line-height: 1.15;
+    padding: 8px 10px;
     box-sizing: border-box;
   }
 
   .row-actions-resolution .btn-action-deliver {
-    flex: 1.25;
+    flex: 1.1;
     min-height: 48px;
     justify-content: center;
     font-size: 0.92rem;
@@ -3203,6 +3205,26 @@ input:checked + .slider:before {
   cursor: pointer;
   min-height: 46px;
 }
+.cnr-autoclose-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #FFF7ED;
+  border: 1.5px solid #FED7AA;
+  color: #9A3412;
+  padding: 12px 14px;
+  border-radius: 14px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  text-align: left;
+  margin-top: 10px;
+}
+.cnr-autoclose-notice i {
+  margin-top: 2px;
+  color: #EA580C;
+  flex-shrink: 0;
+}
+
 .cnr-footer-actions {
   display: flex;
   gap: 10px;

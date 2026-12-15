@@ -511,13 +511,14 @@ test('COD BLOCKING & RETURN TO KITCHEN — FULL E2E PARITY SUITE', async (t) => 
     assert.match(ownerJs, /openOwnerReturnKitchenModal/);
     assert.match(ownerJs, /staffReturnOrderToKitchen/);
 
-    // Rider App: direct Return to Kitchen button & reason modal while keeping CNR protocol intact
+    // Rider App: direct Return/Release button & simplified 7-min No Customer Response protocol
     assert.match(deliveryHtml, /id="modal-rider-return-backdrop"/);
     assert.match(deliveryHtml, /id="rider-return-reason"/);
     assert.match(deliveryHtml, /id="btn-confirm-rider-return"/);
     assert.match(deliveryJs, /data-action="open-rider-return-modal"/);
     assert.match(deliveryJs, /function openRiderReturnModal\(/);
-    assert.match(deliveryJs, /const INSTANT_REFUSAL_REASONS = new Set\(\['Customer refused to accept order'\]\)/);
+    assert.match(deliveryJs, /No Customer Response/);
+    assert.ok(!deliveryJs.includes('INSTANT_REFUSAL_REASONS'), 'Instant refusal bypass must be removed from rider portal');
   });
 
   await t.test('8. Post-audit edge cases: checkout FALLBACK_SUPABASE_URL, unencoded PostgREST or=(), async eligibility race guard, and rider remote-return modal cleanup', () => {

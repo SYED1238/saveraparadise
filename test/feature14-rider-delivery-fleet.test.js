@@ -102,13 +102,15 @@ test('FEATURE #14: RIDER DELIVERY FLEET, 4-DIGIT BAG CLAIMING, GPS & PROOF OF DE
     assert.match(deliveryJs, /upiManualVerified: isDoorstepUpi,/, 'Must include upiManualVerified in delivered order metadata');
   });
 
-  await t.test('14. btnCnrReturnPrepaid enforces 10-minute wait timer and updateCnrCountdown disables it', () => {
-    assert.match(deliveryJs, /if \(startTime > 0 && elapsedSeconds < 600\) \{\s*const remaining = 600 - elapsedSeconds;/, 'btnCnrReturnPrepaid must enforce 600-second wait');
-    assert.match(deliveryJs, /if \(btnCnrReturnPrepaid\) \{\s*btnCnrReturnPrepaid\.disabled = !isWaitComplete;/, 'updateCnrCountdown must toggle btnCnrReturnPrepaid');
+  await t.test('14. autoReturnUnreachableOrder enforces full DOORSTEP_WAIT_TOTAL_SECONDS (420s / 7 mins) and triggers on 00:00', () => {
+    assert.match(deliveryJs, /DOORSTEP_WAIT_TOTAL_SECONDS\s*=\s*Number\(DOORSTEP_WAIT_SECONDS\)\s*\|\|\s*420/, 'delivery.js must enforce 7-minute (420s) wait duration');
+    assert.match(deliveryJs, /if\s*\(!startTime\s*\|\|\s*\(Date\.now\(\)\s*-\s*startTime\)\s*<\s*DOORSTEP_WAIT_TOTAL_SECONDS\s*\*\s*1000\)\s*\{\s*return;\s*\}/, 'autoReturnUnreachableOrder must enforce full 7-min wait');
+    assert.match(deliveryJs, /if\s*\(remainingSeconds\s*===\s*0\s*&&\s*!isSubmittingCnr\s*&&\s*activeCnrOrder\.status\s*===\s*'on_the_way'\)\s*\{\s*autoReturnUnreachableOrder\(activeCnrOrder\);/, 'updateCnrCountdown must auto-return at 00:00');
   });
 
-  await t.test('15. btnCnrSafedrop verifies GPS freshness within 3 minutes', () => {
-    assert.match(deliveryJs, /btnCnrSafedrop\.addEventListener\('click'[\s\S]*?!riderLiveLocation\.hasGps \|\| \(Date\.now\(\) - \(riderLiveLocation\.lastUpdated \|\| 0\) > 180000\)/, 'btnCnrSafedrop must verify GPS signal freshness');
+  await t.test('15. openUnreachableModal verifies GPS freshness within 3 minutes and 500m doorstep geofence', () => {
+    assert.match(deliveryJs, /function openUnreachableModal\([\s\S]*?!riderLiveLocation\.hasGps\s*\|\|\s*\(Date\.now\(\)\s*-\s*\(riderLiveLocation\.lastUpdated\s*\|\|\s*0\)\s*>\s*180000\)/, 'openUnreachableModal must verify GPS signal freshness');
+    assert.match(deliveryJs, /function openUnreachableModal\([\s\S]*?distMeters\s*>\s*MAX_DOORSTEP_GEOFENCE_METERS/, 'openUnreachableModal must verify 500m doorstep proximity');
   });
 
   await t.test('16. updateOrderStatus clears [DOORSTEP_WAIT] message when order is delivered', () => {

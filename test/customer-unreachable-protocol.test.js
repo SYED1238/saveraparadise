@@ -116,10 +116,10 @@ test('CUSTOMER UNREACHABLE AT DOORSTEP (CNR) PROTOCOL SUITE', async (t) => {
     assert.strictEqual(returnRes.cashCollected, 0);
   });
 
-  await t.test('5. 10-Minute Waiting Countdown Timer mathematical progression', () => {
+  await t.test('5. 7-Minute (420s) Waiting Countdown Timer mathematical progression', () => {
     function calculateCountdown(startTime, nowTime = Date.now()) {
       const elapsed = Math.floor((nowTime - startTime) / 1000);
-      const totalSeconds = 600;
+      const totalSeconds = 420;
       const remaining = Math.max(0, totalSeconds - elapsed);
       const mins = Math.floor(remaining / 60);
       const secs = remaining % 60;
@@ -137,30 +137,31 @@ test('CUSTOMER UNREACHABLE AT DOORSTEP (CNR) PROTOCOL SUITE', async (t) => {
 
     // Start (0 elapsed)
     const at0 = calculateCountdown(start, start);
-    assert.strictEqual(at0.formatted, '10:00');
-    assert.strictEqual(at0.remaining, 600);
+    assert.strictEqual(at0.formatted, '07:00');
+    assert.strictEqual(at0.remaining, 420);
     assert.strictEqual(at0.pct, 100);
     assert.strictEqual(at0.isExpired, false);
 
-    // Halfway (300 seconds elapsed)
-    const at300 = calculateCountdown(start, start + 300 * 1000);
-    assert.strictEqual(at300.formatted, '05:00');
-    assert.strictEqual(at300.remaining, 300);
-    assert.strictEqual(at300.pct, 50);
-    assert.strictEqual(at300.isExpired, false);
+    // Halfway (210 seconds elapsed)
+    const at210 = calculateCountdown(start, start + 210 * 1000);
+    assert.strictEqual(at210.formatted, '03:30');
+    assert.strictEqual(at210.remaining, 210);
+    assert.strictEqual(at210.pct, 50);
+    assert.strictEqual(at210.isExpired, false);
 
-    // Expired (600 seconds elapsed)
-    const at600 = calculateCountdown(start, start + 600 * 1000);
-    assert.strictEqual(at600.formatted, '00:00');
-    assert.strictEqual(at600.remaining, 0);
-    assert.strictEqual(at600.pct, 0);
-    assert.strictEqual(at600.isExpired, true);
+    // Expired (420 seconds elapsed)
+    const at420 = calculateCountdown(start, start + 420 * 1000);
+    assert.strictEqual(at420.formatted, '00:00');
+    assert.strictEqual(at420.remaining, 0);
+    assert.strictEqual(at420.pct, 0);
+    assert.strictEqual(at420.isExpired, true);
 
-    // Beyond 10 mins (720 seconds elapsed)
-    const at720 = calculateCountdown(start, start + 720 * 1000);
-    assert.strictEqual(at720.formatted, '00:00');
-    assert.strictEqual(at720.remaining, 0);
-    assert.strictEqual(at720.isExpired, true);
+    // Beyond 7 mins (500 seconds elapsed)
+    const at500 = calculateCountdown(start, start + 500 * 1000);
+    assert.strictEqual(at500.formatted, '00:00');
+    assert.strictEqual(at500.remaining, 0);
+    assert.strictEqual(at500.pct, 0);
+    assert.strictEqual(at500.isExpired, true);
   });
 
   await t.test('6. Urgent Doorstep WhatsApp message template encoding', () => {
@@ -283,34 +284,354 @@ test('CUSTOMER UNREACHABLE AT DOORSTEP (CNR) PROTOCOL SUITE', async (t) => {
     assert.ok(deliveryContent.includes('renderPortal()'), 'delivery.js must call renderPortal()');
   });
 
-  await t.test('10. Selecting "Customer refused to accept order" unlocks immediate Return to Kitchen on COD and Prepaid while keeping 10-min lock for unreachable reasons', async () => {
+  await t.test('10. Simplified "No Customer Response" 7-min (420s) UI removes instant refusal bypass/SafeDrop and auto-returns at 00:00', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const deliveryHtml = fs.readFileSync(path.resolve('./delivery.html'), 'utf8');
     const deliveryJs = fs.readFileSync(path.resolve('./delivery.js'), 'utf8');
     const dataServiceJs = fs.readFileSync(path.resolve('./dataService.js'), 'utf8');
 
-    // Both COD and Prepaid dropdowns expose the exact refusal option value
-    const codSelectMatch = deliveryHtml.match(/id="cnr-cod-reason"[\s\S]*?<\/select>/);
-    const prepaidSelectMatch = deliveryHtml.match(/id="cnr-prepaid-reason"[\s\S]*?<\/select>/);
-    assert.ok(codSelectMatch && codSelectMatch[0].includes('value="Customer refused to accept order"'), 'COD return reasons must include Customer refused to accept order');
-    assert.ok(prepaidSelectMatch && prepaidSelectMatch[0].includes('value="Customer refused to accept order"'), 'Prepaid return reasons must include Customer refused to accept order');
+    // Legacy return reason dropdowns, manual return buttons, and Safe Drop sub-panel are removed
+    assert.ok(!deliveryHtml.includes('id="cnr-cod-reason"'), 'cnr-cod-reason dropdown must be removed');
+    assert.ok(!deliveryHtml.includes('id="cnr-prepaid-reason"'), 'cnr-prepaid-reason dropdown must be removed');
+    assert.ok(!deliveryHtml.includes('id="btn-cnr-return-cod"'), 'btn-cnr-return-cod must be removed');
+    assert.ok(!deliveryHtml.includes('id="btn-cnr-return-prepaid"'), 'btn-cnr-return-prepaid must be removed');
+    assert.ok(!deliveryHtml.includes('id="btn-cnr-safedrop"'), 'btn-cnr-safedrop must be removed');
+    assert.ok(deliveryHtml.includes('id="btn-revert-unreachable"'), 'Customer Answered / Cancel Wait button must remain');
+    assert.ok(deliveryHtml.includes('07:00'), 'Default wait clock must show 07:00');
 
-    // Instant refusal bypass exists cleanly without breaking 10-minute unreachable lock
-    assert.match(deliveryJs, /const\s+INSTANT_REFUSAL_REASONS\s*=\s*new\s+Set\(\['Customer refused to accept order'\]\)/);
-    assert.match(deliveryJs, /const\s+isWaitComplete\s*=\s*remainingSeconds\s*<=\s*0\s*\|\|\s*isRefusalBypass;/);
-    assert.match(deliveryJs, /if\s*\(!isRefusalBypass\)\s*\{\s*if\s*\(startTime\s*>\s*0\s*&&\s*elapsedSeconds\s*<\s*600\)/);
-    assert.match(deliveryJs, /cnrCodReason\.addEventListener\('change'/);
-    assert.match(deliveryJs, /cnrPrepaidReason\.addEventListener\('change'/);
-    assert.match(deliveryJs, /if\s*\(isCustomerRefusalSelected\(activeCnrOrder\)\)\s*\{\s*showToast\(/);
+    // Rider card button says No Customer Response and no instant refusal bypass remains
+    assert.ok(!deliveryJs.includes('INSTANT_REFUSAL_REASONS'), 'INSTANT_REFUSAL_REASONS bypass must be removed');
+    assert.match(deliveryJs, /No Customer Response/);
+    assert.match(deliveryJs, /DOORSTEP_WAIT_TOTAL_SECONDS\s*=\s*Number\(DOORSTEP_WAIT_SECONDS\)\s*\|\|\s*420/);
+    assert.match(deliveryJs, /autoReturnUnreachableOrder/);
+    assert.match(deliveryJs, /checkExpiredDoorstepWaits/);
 
-    // dataService forwards undeliveredAt timestamp as deliveredAt when persisting undelivered status
+    // dataService exports 420s wait constant and forwards undeliveredAt as deliveredAt
+    assert.match(dataServiceJs, /export\s+const\s+DOORSTEP_WAIT_SECONDS\s*=\s*420/);
     assert.match(dataServiceJs, /deliveredAt:\s*order\.deliveredAt\s*\|\|\s*order\.undeliveredAt/);
 
-    // Customer & Kitchen portals distinguish doorstep refusal from 10-min non-answer
+    // Customer & Kitchen portals distinguish doorstep refusal from 7-min non-answer
     const mainJs = fs.readFileSync(path.resolve('./main.js'), 'utf8');
     const adminJs = fs.readFileSync(path.resolve('./admin.js'), 'utf8');
     assert.match(mainJs, /Delivery was declined at the doorstep/);
+    assert.match(mainJs, /7 minutes with no response/);
     assert.match(adminJs, /Customer refused parcel/);
+  });
+
+  await t.test('11. Server enforces 500m doorstep geofence, anti-backdate waitingStartedAt, and 7-min (420s) timer lock before rider undelivered on Node & CF', async () => {
+    function createMockRes() {
+      let statusCode = 200;
+      let data = null;
+      return {
+        status(code) { statusCode = code; return this; },
+        setHeader() { return this; },
+        json(d) { data = d; return this; },
+        end() { return this; },
+        get statusCode() { return statusCode; },
+        get data() { return data; }
+      };
+    }
+
+    const riderToken = createAdminToken(3600000, 'rider', null, { riderPin: '2233' });
+    const mockCfEnv = { SESSION_SECRET: 'test_session_secret_32_characters_long_secure_key!' };
+    const cfRiderToken = createCloudflareAdminToken(3600000, 'rider', mockCfEnv, { riderPin: '2233' });
+
+    const custLat = 12.7250;
+    const custLng = 77.2850;
+    const nearRiderLat = 12.7255; // ~55m away
+    const nearRiderLng = 77.2850;
+    const farRiderLat = 12.7400; // >1.6 km away (>500m)
+    const farRiderLng = 77.2850;
+
+    const baseOrder = {
+      id: '#QB-GEO-7M',
+      status: 'on_the_way',
+      assigned_rider_pin: '2233',
+      lat: custLat,
+      lng: custLng,
+      address_details: { lat: custLat, lng: custLng }
+    };
+
+    // 11a. Missing rider GPS when customer coords exist -> 400 MISSING_GPS_COORDINATES (Node & CF)
+    const resNoGps = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'on_the_way',
+        cancellationReason: '[DOORSTEP_WAIT] Waiting',
+        simulateOrders: [JSON.parse(JSON.stringify(baseOrder))]
+      }
+    }, resNoGps);
+    assert.strictEqual(resNoGps.statusCode, 400);
+    assert.strictEqual(resNoGps.data.code, 'MISSING_GPS_COORDINATES');
+
+    const cfResNoGps = await cfOrderActionHandler({
+      request: new Request('https://saveraparadise.com/api/order-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfRiderToken}` },
+        body: JSON.stringify({
+          action: 'update_status',
+          orderId: '#QB-GEO-7M',
+          status: 'on_the_way',
+          cancellationReason: '[DOORSTEP_WAIT] Waiting',
+          simulateOrders: [JSON.parse(JSON.stringify(baseOrder))]
+        })
+      }),
+      env: mockCfEnv
+    });
+    assert.strictEqual(cfResNoGps.status, 400);
+    assert.strictEqual((await cfResNoGps.json()).code, 'MISSING_GPS_COORDINATES');
+
+    // 11b. Outside 500m doorstep geofence -> 403 OUTSIDE_DOORSTEP_GEOFENCE (Node & CF)
+    const resFar = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'on_the_way',
+        cancellationReason: '[DOORSTEP_WAIT] Waiting',
+        riderLat: farRiderLat,
+        riderLng: farRiderLng,
+        simulateOrders: [JSON.parse(JSON.stringify(baseOrder))]
+      }
+    }, resFar);
+    assert.strictEqual(resFar.statusCode, 403);
+    assert.strictEqual(resFar.data.code, 'OUTSIDE_DOORSTEP_GEOFENCE');
+
+    const cfResFar = await cfOrderActionHandler({
+      request: new Request('https://saveraparadise.com/api/order-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfRiderToken}` },
+        body: JSON.stringify({
+          action: 'update_status',
+          orderId: '#QB-GEO-7M',
+          status: 'on_the_way',
+          cancellationReason: '[DOORSTEP_WAIT] Waiting',
+          riderLat: farRiderLat,
+          riderLng: farRiderLng,
+          simulateOrders: [JSON.parse(JSON.stringify(baseOrder))]
+        })
+      }),
+      env: mockCfEnv
+    });
+    assert.strictEqual(cfResFar.status, 403);
+    assert.strictEqual((await cfResFar.json()).code, 'OUTSIDE_DOORSTEP_GEOFENCE');
+
+    // 11c. Within 500m: starts wait with server-side Date.now(), ignoring malicious past waitingStartedAt
+    const beforeStart = Date.now();
+    const resNear = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'on_the_way',
+        cancellationReason: '[DOORSTEP_WAIT] Waiting',
+        waitingStartedAt: beforeStart - 600000,
+        riderLat: nearRiderLat,
+        riderLng: nearRiderLng,
+        simulateOrders: [JSON.parse(JSON.stringify(baseOrder))]
+      }
+    }, resNear);
+    assert.strictEqual(resNear.statusCode, 200);
+    assert.ok(resNear.data.order.address_details.waitingStartedAt >= beforeStart - 50, 'Server must ignore spoofed past waitingStartedAt');
+
+    // 11d. Direct undelivered before timer starts -> 400 DOORSTEP_WAIT_NOT_STARTED
+    const resNoWait = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'undelivered',
+        simulateOrders: [JSON.parse(JSON.stringify(baseOrder))]
+      }
+    }, resNoWait);
+    assert.strictEqual(resNoWait.statusCode, 400);
+    assert.strictEqual(resNoWait.data.code, 'DOORSTEP_WAIT_NOT_STARTED');
+
+    // 11e. Early undelivered at 6 minutes (360s < 420s) -> 400 DOORSTEP_WAIT_ACTIVE (Node & CF)
+    const orderAt6Mins = {
+      ...baseOrder,
+      address_details: { ...baseOrder.address_details, waitingStartedAt: Date.now() - 360000, riderWaitingAtDoorstep: true }
+    };
+    const resEarly = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'undelivered',
+        simulateOrders: [JSON.parse(JSON.stringify(orderAt6Mins))]
+      }
+    }, resEarly);
+    assert.strictEqual(resEarly.statusCode, 400);
+    assert.strictEqual(resEarly.data.code, 'DOORSTEP_WAIT_ACTIVE');
+    assert.ok(resEarly.data.remainingSeconds >= 50 && resEarly.data.remainingSeconds <= 65);
+
+    const cfResEarly = await cfOrderActionHandler({
+      request: new Request('https://saveraparadise.com/api/order-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfRiderToken}` },
+        body: JSON.stringify({
+          action: 'update_status',
+          orderId: '#QB-GEO-7M',
+          status: 'undelivered',
+          simulateOrders: [JSON.parse(JSON.stringify(orderAt6Mins))]
+        })
+      }),
+      env: mockCfEnv
+    });
+    assert.strictEqual(cfResEarly.status, 400);
+    assert.strictEqual((await cfResEarly.json()).code, 'DOORSTEP_WAIT_ACTIVE');
+
+    // 11f. Undelivered after 7+ minutes (425s >= 420s) -> 200 success & clears waitingStartedAt (Node & CF)
+    const orderAt7Mins = {
+      ...baseOrder,
+      address_details: { ...baseOrder.address_details, waitingStartedAt: Date.now() - 425000, riderWaitingAtDoorstep: true }
+    };
+    const resDone = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'undelivered',
+        cancellationReason: 'No customer response after 7 mins doorstep wait',
+        simulateOrders: [JSON.parse(JSON.stringify(orderAt7Mins))]
+      }
+    }, resDone);
+    assert.strictEqual(resDone.statusCode, 200);
+    assert.strictEqual(resDone.data.order.status, 'undelivered');
+    assert.strictEqual(resDone.data.order.address_details.riderWaitingAtDoorstep, false);
+    assert.strictEqual(resDone.data.order.address_details.waitingStartedAt, undefined);
+
+    const cfResDone = await cfOrderActionHandler({
+      request: new Request('https://saveraparadise.com/api/order-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfRiderToken}` },
+        body: JSON.stringify({
+          action: 'update_status',
+          orderId: '#QB-GEO-7M',
+          status: 'undelivered',
+          cancellationReason: 'No customer response after 7 mins doorstep wait',
+          simulateOrders: [JSON.parse(JSON.stringify(orderAt7Mins))]
+        })
+      }),
+      env: mockCfEnv
+    });
+    assert.strictEqual(cfResDone.status, 200);
+    const cfDoneData = await cfResDone.json();
+    assert.strictEqual(cfDoneData.order.status, 'undelivered');
+    assert.strictEqual(cfDoneData.order.address_details.riderWaitingAtDoorstep, false);
+
+    // 11g. Rider marking geo-tagged order as 'delivered' WITHOUT riderLat/riderLng -> 400 MISSING_GPS_COORDINATES (Node & CF)
+    const geoDeliveredOrder = { ...baseOrder, numeric_total: 350, total: '₹350', is_paid_online: true, payment_status: 'Paid' };
+    const resDelNoGps = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'delivered',
+        simulateOrders: [JSON.parse(JSON.stringify(geoDeliveredOrder))]
+      }
+    }, resDelNoGps);
+    assert.strictEqual(resDelNoGps.statusCode, 400, 'Node must reject delivered without rider GPS on geo-tagged orders');
+    assert.strictEqual(resDelNoGps.data.code, 'MISSING_GPS_COORDINATES');
+
+    const cfResDelNoGps = await cfOrderActionHandler({
+      request: new Request('https://saveraparadise.com/api/order-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfRiderToken}` },
+        body: JSON.stringify({
+          action: 'update_status',
+          orderId: '#QB-GEO-7M',
+          status: 'delivered',
+          simulateOrders: [JSON.parse(JSON.stringify(geoDeliveredOrder))]
+        })
+      }),
+      env: mockCfEnv
+    });
+    assert.strictEqual(cfResDelNoGps.status, 400, 'CF must reject delivered without rider GPS on geo-tagged orders');
+    assert.strictEqual((await cfResDelNoGps.json()).code, 'MISSING_GPS_COORDINATES');
+
+    // Outside 500m on delivered -> 403 OUTSIDE_DOORSTEP_GEOFENCE
+    const resDelFar = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'delivered',
+        riderLat: farRiderLat,
+        riderLng: farRiderLng,
+        simulateOrders: [JSON.parse(JSON.stringify(geoDeliveredOrder))]
+      }
+    }, resDelFar);
+    assert.strictEqual(resDelFar.statusCode, 403);
+    assert.strictEqual(resDelFar.data.code, 'OUTSIDE_DOORSTEP_GEOFENCE');
+
+    // Inside 500m on delivered -> 200 success (Node & CF)
+    const resDelNear = createMockRes();
+    await nodeOrderActionHandler({
+      method: 'POST',
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: {
+        action: 'update_status',
+        orderId: '#QB-GEO-7M',
+        status: 'delivered',
+        riderLat: nearRiderLat,
+        riderLng: nearRiderLng,
+        simulateOrders: [JSON.parse(JSON.stringify(geoDeliveredOrder))]
+      }
+    }, resDelNear);
+    assert.strictEqual(resDelNear.statusCode, 200);
+    assert.strictEqual(resDelNear.data.order.status, 'delivered');
+
+    const cfResDelNear = await cfOrderActionHandler({
+      request: new Request('https://saveraparadise.com/api/order-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfRiderToken}` },
+        body: JSON.stringify({
+          action: 'update_status',
+          orderId: '#QB-GEO-7M',
+          status: 'delivered',
+          riderLat: nearRiderLat,
+          riderLng: nearRiderLng,
+          simulateOrders: [JSON.parse(JSON.stringify(geoDeliveredOrder))]
+        })
+      }),
+      env: mockCfEnv
+    });
+    assert.strictEqual(cfResDelNear.status, 200);
+    assert.strictEqual((await cfResDelNear.json()).order.status, 'delivered');
+  });
+
+  await t.test('12. Auto-return retry backoff in delivery.js & offline sync resync/GPS forwarding in dataService.js', async () => {
+    const fsMod = await import('node:fs');
+    const pathMod = await import('node:path');
+    const deliveryJs = fsMod.readFileSync(pathMod.resolve('./delivery.js'), 'utf8');
+    const dataServiceJs = fsMod.readFileSync(pathMod.resolve('./dataService.js'), 'utf8');
+
+    assert.match(deliveryJs, /const autoReturnBackoffUntil = new Map\(\);/, 'delivery.js must track per-order auto-return backoff');
+    assert.match(deliveryJs, /const blockedUntil = autoReturnBackoffUntil\.get\(cleanId\) \|\| 0;\s*if \(Date\.now\(\) < blockedUntil\) return;/, 'autoReturnUnreachableOrder must enforce backoff');
+    assert.match(deliveryJs, /else \{\s*autoReturnBackoffUntil\.set\(cleanId,\s*Date\.now\(\)\s*\+\s*20000\);\s*showToast\(/, 'Unexpected auto-return errors must set 20s backoff without renderPortal loop');
+
+    assert.match(dataServiceJs, /order\._pendingSyncRiderCoords\s*=\s*\{\s*riderLat:\s*latNum,\s*riderLng:\s*lngNum\s*\}/, 'updateOrderStatus must retain finite rider coordinates for offline retry');
+    assert.match(dataServiceJs, /\.\.\.\(hasPendingCoords\s*\?\s*\{\s*riderLat:\s*Number\(pendingCoords\.riderLat\),\s*riderLng:\s*Number\(pendingCoords\.riderLng\)\s*\}\s*:\s*\{\}\)/, 'syncOfflinePendingOrders must forward stored rider coordinates');
+    assert.match(dataServiceJs, /shouldResyncOrdersFromServer\s*=\s*true;[\s\S]*?if\s*\(shouldResyncOrdersFromServer\)[\s\S]*?await\s+this\.syncOrdersFromSupabase\(true\)/, 'Offline authoritative rejection must re-sync server orders');
   });
 });

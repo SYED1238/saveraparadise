@@ -100,12 +100,17 @@ describe('RIDER 500M DOORSTEP GEOFENCE & DELIVERY ARBITRAGE DEFENSE SUITE', () =
     );
   });
 
-  test('7. delivery.js blocks Safe Drop (btnCnrSafedrop) when rider is outside 500m radius', () => {
+  test('7. delivery.js & server API enforce 500m doorstep geofence for No Customer Response (openUnreachableModal)', () => {
     assert.ok(
-      deliveryJs.includes('Safe Drop Blocked: You are') ||
-      deliveryJs.includes('Safe Drop requires being at the customer'),
-      'Safe Drop must also enforce 500m doorstep proximity'
+      deliveryJs.includes('MAX_DOORSTEP_GEOFENCE_METERS') &&
+      deliveryJs.includes('function openUnreachableModal(') &&
+      deliveryJs.includes('within 500m'),
+      'openUnreachableModal must enforce 500m doorstep proximity'
     );
+    const apiOrderActionJs = fs.readFileSync(path.join(rootDir, 'api/order-action.js'), 'utf8');
+    const cfOrderActionJs = fs.readFileSync(path.join(rootDir, 'functions/api/order-action.js'), 'utf8');
+    assert.ok(apiOrderActionJs.includes('MAX_DOORSTEP_GEOFENCE_METERS = 500'), 'api/order-action.js must declare MAX_DOORSTEP_GEOFENCE_METERS = 500');
+    assert.ok(cfOrderActionJs.includes('MAX_DOORSTEP_GEOFENCE_METERS = 500'), 'functions/api/order-action.js must declare MAX_DOORSTEP_GEOFENCE_METERS = 500');
   });
 
   test('8. delivery.css includes high-visibility styles for doorstep geofence badge', () => {

@@ -707,6 +707,27 @@ test('WEB PUSH LIVE LOCK-SCREEN ORDER TRACKING SUITE', async (t) => {
     assert.equal(cancelledOnline.title, 'Order Cancelled');
     assert.match(cancelledOnline.body, /Your order #QB-7745 was cancelled/);
     assert.match(cancelledOnline.body, /refund/i);
+
+    const doorstepWait = apiWebPush.buildOrderStagePushPayload({
+      order,
+      status: 'on_the_way',
+      prevStatus: 'on_the_way',
+      isDoorstepWait: true,
+      riderName: 'Imran Shaikh'
+    });
+    assert.equal(doorstepWait.title, 'Rider at Your Door · #QB-7744');
+    assert.match(doorstepWait.body, /waiting at your doorstep/i);
+    assert.equal(doorstepWait.renotify, true);
+    assert.equal(doorstepWait.silent, false);
+
+    const undelivered = apiWebPush.buildOrderStagePushPayload({
+      order,
+      status: 'undelivered',
+      prevStatus: 'on_the_way'
+    });
+    assert.equal(undelivered.title, 'Order Returned to Kitchen · #QB-7744');
+    assert.match(undelivered.body, /7 mins/i);
+    assert.equal(undelivered.renotify, true);
   });
 
   await t.test('6. Live order-action endpoints dispatch non-blocking push on stage transitions & survive push failure', async () => {

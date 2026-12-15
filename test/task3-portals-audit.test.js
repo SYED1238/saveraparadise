@@ -12,15 +12,15 @@ test('TASK 3 AUDIT: Frontend Portals Return Flow, Delivery UI, Owner Report & PI
     assert.match(deliveryJs, /String\(currentDoorstepCashfreeSession\.orderId\s*\|\|\s*''\)\.replace\(\/\^#\/,\s*''\)\s*!==\s*String\(order\.id\s*\|\|\s*''\)\.replace\(\/\^#\/,\s*''\)/);
   });
 
-  await t.test('2. [HIGH] delivery.js re-enables btnCnrSafedrop in finally and in openUnreachableModal', () => {
-    assert.match(deliveryJs, /finally\s*\{\s*if\s*\(btnCnrSafedrop\)\s*btnCnrSafedrop\.disabled\s*=\s*false;/);
-    assert.match(deliveryJs, /function openUnreachableModal[\s\S]*?btnCnrSafedrop\.disabled\s*=\s*false;/);
+  await t.test('2. [HIGH] delivery.js forwards rider GPS to riderWaitingAtDoorstep and closes modal on server rejection', () => {
+    assert.match(deliveryJs, /function openUnreachableModal[\s\S]*?dataService\.riderWaitingAtDoorstep\(order\.id,\s*\{[\s\S]*?riderLat:\s*riderLiveLocation\.lat/);
+    assert.match(deliveryJs, /waitRes\.serverPromise\.catch\(\(err\)\s*=>\s*\{[\s\S]*?closeUnreachableModal\(\)/);
   });
 
-  await t.test('3. [HIGH] delivery.js prevents double-submit race on CNR return-to-kitchen with isSubmittingCnr guard', () => {
+  await t.test('3. [HIGH] delivery.js prevents double-submit race on auto-return with autoReturningOrderIds and isSubmittingCnr guards', () => {
     assert.match(deliveryJs, /let isSubmittingCnr = false;/);
-    assert.match(deliveryJs, /btnCnrReturnCod\.disabled = isSubmittingCnr \|\| !isWaitComplete;/);
-    assert.match(deliveryJs, /btnCnrReturnPrepaid\.disabled = isSubmittingCnr \|\| !isWaitComplete;/);
+    assert.match(deliveryJs, /const autoReturningOrderIds = new Set\(\);/);
+    assert.match(deliveryJs, /if\s*\(!cleanId\s*\|\|\s*autoReturningOrderIds\.has\(cleanId\)\)\s*return;/);
   });
 
   await t.test('4. [HIGH] owner.js printCalendarReport includes undelivered orders in rider payouts', () => {

@@ -407,7 +407,7 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
     assert.match(deliveryJs, /todayDeliveredCount/, 'delivery.js milestone badge must use current shift delivered count');
   });
 
-  await t.test('7. End-to-end customer refusal return forwards deliveredAt, clears doorstep wait, zeroes COD cash, and pays full fee across Dual-API', async () => {
+  await t.test('7. End-to-end No Customer Response 7-min auto-return blocks early attempts, then forwards deliveredAt, clears doorstep wait, zeroes COD cash, and pays full fee across Dual-API', async () => {
     const origUrl = process.env.SUPABASE_URL;
     const origKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
     const origFetch = globalThis.fetch;
@@ -501,7 +501,7 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
 
     try {
       const updated = dataService.riderUndeliveredOrder('#QB-9401', {
-        reason: 'Customer refused to accept order',
+        reason: 'No customer response after 7 mins doorstep wait',
         riderPin: '4321',
         returnToKitchen: true
       });
@@ -512,7 +512,7 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
 
       assert.equal(clientPostedActions.length, 1);
       assert.equal(clientPostedActions[0].status, 'undelivered');
-      assert.equal(clientPostedActions[0].cancellationReason, 'Customer refused to accept order');
+      assert.equal(clientPostedActions[0].cancellationReason, 'No customer response after 7 mins doorstep wait');
       assert.equal(clientPostedActions[0].cashCollected, 0);
       assert.equal(clientPostedActions[0].deliveredAt, updated.undeliveredAt, 'deliveredAt must forward undeliveredAt');
 
@@ -522,8 +522,27 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
       assert.equal(payoutSummary.payoutBalance, 67.5);
       assert.equal(dataService.getRiderCashSummary('4321').cashInHand, 0);
 
-      // Verify Node & Cloudflare Pages /api/order-action DB update path cleanly persists undelivered state
+      // Verify Node & Cloudflare Pages /api/order-action block early (<7 mins) rider undelivered and succeed after 7+ mins
       const cfRiderToken = createCloudflareAdminToken(3600000, 'rider', process.env, { riderPin: '4321' });
+
+      const { req: earlyReq, res: earlyRes } = createMockReqRes({
+        url: '/api/order-action',
+        headers: { authorization: `Bearer ${nodeRiderToken}` },
+        body: {
+          action: 'update_status',
+          orderId: '#QB-9401',
+          status: 'undelivered',
+          stepIndex: 4,
+          deliveredAt: updated.undeliveredAt,
+          cancellationReason: 'No customer response after 7 mins doorstep wait',
+          cashCollected: 0
+        }
+      });
+      await orderActionHandler(earlyReq, earlyRes);
+      assert.equal(earlyRes.statusCode, 400);
+      assert.equal(earlyRes.responseData?.code, 'DOORSTEP_WAIT_ACTIVE');
+
+      existingDbOrder.address_details.waitingStartedAt = Date.now() - 425000;
 
       const { req: oaReq, res: oaRes } = createMockReqRes({
         url: '/api/order-action',
@@ -534,7 +553,7 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
           status: 'undelivered',
           stepIndex: 4,
           deliveredAt: updated.undeliveredAt,
-          cancellationReason: 'Customer refused to accept order',
+          cancellationReason: 'No customer response after 7 mins doorstep wait',
           cashCollected: 0
         }
       });
@@ -544,7 +563,7 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
       assert.equal(nodePatch.status, 'undelivered');
       assert.equal(nodePatch.cash_collected, 0);
       assert.equal(nodePatch.delivered_at, updated.undeliveredAt);
-      assert.equal(nodePatch.cancellation_reason, 'Customer refused to accept order');
+      assert.equal(nodePatch.cancellation_reason, 'No customer response after 7 mins doorstep wait');
       assert.equal(nodePatch.address_details?.riderWaitingAtDoorstep, false);
       assert.equal(nodePatch.address_details?.waitingStartedAt, undefined);
 
@@ -557,7 +576,7 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
           status: 'undelivered',
           stepIndex: 4,
           deliveredAt: updated.undeliveredAt,
-          cancellationReason: 'Customer refused to accept order',
+          cancellationReason: 'No customer response after 7 mins doorstep wait',
           cashCollected: 0
         })
       });
@@ -567,7 +586,7 @@ test('RIDER PAYOUT CARRY-FORWARD, FULL RETURN COMPENSATION & ADMIN-STORE PARITY 
       assert.equal(cfPatch.status, 'undelivered');
       assert.equal(cfPatch.cash_collected, 0);
       assert.equal(cfPatch.delivered_at, updated.undeliveredAt);
-      assert.equal(cfPatch.cancellation_reason, 'Customer refused to accept order');
+      assert.equal(cfPatch.cancellation_reason, 'No customer response after 7 mins doorstep wait');
       assert.equal(cfPatch.address_details?.riderWaitingAtDoorstep, false);
       assert.equal(cfPatch.address_details?.waitingStartedAt, undefined);
     } finally {

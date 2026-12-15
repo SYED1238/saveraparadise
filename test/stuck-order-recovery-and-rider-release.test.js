@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import orderActionHandler from '../api/order-action.js';
 import { onRequest as cloudflareOrderAction } from '../functions/api/order-action.js';
 import { createAdminToken } from '../api/_auth.js';
+import { createAdminToken as createCfAdminToken } from '../functions/api/_auth.js';
 
 function createMockReqRes({ method = 'POST', body = {}, headers = {}, query = {} }) {
   const req = {
@@ -303,5 +304,192 @@ test('STUCK ORDER RECOVERY, RIDER RELEASE FLOW & TRAP PREVENTION SUITE', async (
       adminJs.includes('btnStaleFilter.dataset.firstStaleId ='),
       'admin.js must update btnStaleFilter.dataset.firstStaleId to avoid stale click closure'
     );
+  });
+
+  await t.test('8. Stage-2 Release Order (on_the_way -> ready_for_pickup) Dual-API Parity, Zero Payout & Migration 32', async () => {
+    const pickedUpOrder = {
+      id: '#QB-STAGE2-REL',
+      status: 'on_the_way',
+      step_index: 3,
+      status_label: 'Rider is on the Way Towards You',
+      assigned_rider_pin: '2233',
+      assigned_rider_name: 'Zaid Khan',
+      assigned_rider_phone: '+91 98451 22334',
+      assigned_rider_vehicle: 'Bike',
+      rider_assigned_at: Date.now() - 120000,
+      cancellation_reason: '[DOORSTEP_WAIT] Waiting at doorstep',
+      address_details: {
+        address: 'Main Street',
+        distanceKm: 1.5,
+        riderPickupStage: 'picked_up',
+        riderAssignedAt: Date.now() - 120000,
+        pickedUpAt: Date.now() - 60000,
+        waitingStartedAt: Date.now() - 30000,
+        riderWaitingAtDoorstep: true
+      }
+    };
+
+    // 8a. Rejects unauthenticated or wrong rider on Stage-2 order
+    const { req: unauthReq, res: unauthRes } = createMockReqRes({
+      headers: { authorization: `Bearer ${otherRiderToken}` },
+      body: { action: 'rider_drop_order', orderId: '#QB-STAGE2-REL', simulateOrders: [structuredClone(pickedUpOrder)] }
+    });
+    await orderActionHandler(unauthReq, unauthRes);
+    assert.equal(unauthRes._getStatusCode(), 403, 'Different rider cannot release an active on_the_way order');
+
+    // 8b. Node API releases picked-up (on_the_way) order back to ready_for_pickup with cleared rider state
+    const nodeSim = [structuredClone(pickedUpOrder)];
+    const { req: nodeReq, res: nodeRes } = createMockReqRes({
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: { action: 'rider_drop_order', orderId: '#QB-STAGE2-REL', reason: 'Vehicle issue / Puncture', simulateOrders: nodeSim }
+    });
+    await orderActionHandler(nodeReq, nodeRes);
+    assert.equal(nodeRes._getStatusCode(), 200, 'Assigned rider can release Stage-2 on_the_way order back to pool');
+    const releasedNode = nodeRes._getData()?.order;
+    assert.equal(releasedNode.status, 'ready_for_pickup');
+    assert.equal(releasedNode.step_index, 2);
+    assert.equal(releasedNode.status_label, 'Ready to Dispatch');
+    assert.equal(releasedNode.assigned_rider_pin, null);
+    assert.equal(releasedNode.assigned_rider_name, null);
+    assert.equal(releasedNode.rider_assigned_at, null);
+    assert.equal(releasedNode.cancellation_reason, null);
+    assert.equal(releasedNode.address_details?.riderPickupStage, undefined);
+    assert.equal(releasedNode.address_details?.pickedUpAt, undefined);
+    assert.equal(releasedNode.address_details?.waitingStartedAt, undefined);
+    assert.equal(releasedNode.address_details?.riderWaitingAtDoorstep, false);
+    assert.equal(releasedNode.address_details?.lastReleasedFromStatus, 'on_the_way');
+    assert.equal(releasedNode.address_details?.bagReturnRequired, true, 'Stage-2 release from on_the_way must flag bagReturnRequired for kitchen verification');
+    assert.equal(releasedNode.address_details?.releasedAfterPickupBy, '2233');
+    assert.ok(Number(releasedNode.address_details?.lastReleasedAt) > 0);
+    assert.equal(releasedNode.dropped_rider_pins?.[0]?.pin, '2233');
+    assert.equal(releasedNode.dropped_rider_pins?.[0]?.reason, 'Vehicle issue / Puncture');
+
+    // 8c. Cloudflare Pages Function parity check for Stage-2 release (preserve process.env)
+    const prevSecret = process.env.SESSION_SECRET;
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      const cfEnv = { NODE_ENV: 'test', SESSION_SECRET: 'test_session_secret_32_characters_long_secure_key!' };
+      const cfRiderToken = createCfAdminToken(3600000, 'rider', cfEnv, { riderPin: '2233', name: 'Zaid Khan' });
+      const cfReq = new Request('https://saveraparadise.com/api/order-action', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${cfRiderToken}`
+        },
+        body: JSON.stringify({
+          action: 'rider_drop_order',
+          orderId: '#QB-STAGE2-REL',
+          reason: 'Stuck in heavy traffic',
+          simulateOrders: [structuredClone(pickedUpOrder)]
+        })
+      });
+      const cfRes = await cloudflareOrderAction({ request: cfReq, env: cfEnv });
+      assert.equal(cfRes.status, 200, 'CF Pages Function must allow Stage-2 rider_drop_order back to ready_for_pickup');
+      const cfData = await cfRes.json();
+      assert.equal(cfData.order?.status, 'ready_for_pickup');
+      assert.equal(cfData.order?.assigned_rider_pin, null);
+      assert.equal(cfData.order?.address_details?.pickedUpAt, undefined);
+      assert.equal(cfData.order?.address_details?.bagReturnRequired, true);
+      assert.equal(cfData.order?.address_details?.releasedAfterPickupBy, '2233');
+    } finally {
+      if (prevSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = prevSecret;
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+    }
+
+    // 8d. Releasing rider faces 3-minute cooldown while another rider can claim immediately
+    const { req: reclaimReq, res: reclaimRes } = createMockReqRes({
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: { action: 'assign_order', orderId: '#QB-STAGE2-REL', riderPin: '2233', simulateOrders: [structuredClone(releasedNode)] }
+    });
+    await orderActionHandler(reclaimReq, reclaimRes);
+    assert.equal(reclaimRes._getStatusCode(), 409, 'Releasing rider must wait 3-min cooldown before reclaiming via assign_order');
+
+    // Releasing rider also blocked from bypassing cooldown via direct claim_order (Node & CF)
+    const { req: claimReclaimReq, res: claimReclaimRes } = createMockReqRes({
+      headers: { authorization: `Bearer ${riderToken}` },
+      body: { action: 'claim_order', orderId: '#QB-STAGE2-REL', riderPin: '2233', riderLat: 12.7209, riderLng: 77.2805, simulateOrders: [structuredClone(releasedNode)] }
+    });
+    await orderActionHandler(claimReclaimReq, claimReclaimRes);
+    assert.equal(claimReclaimRes._getStatusCode(), 409, 'Releasing rider must also be blocked by 3-min cooldown on claim_order');
+
+    const { req: otherClaimReq, res: otherClaimRes } = createMockReqRes({
+      headers: { authorization: `Bearer ${otherRiderToken}` },
+      body: { action: 'assign_order', orderId: '#QB-STAGE2-REL', riderPin: '4422', riderName: 'Tanveer Ahmed', simulateOrders: [structuredClone(releasedNode)] }
+    });
+    await orderActionHandler(otherClaimReq, otherClaimRes);
+    assert.equal(otherClaimRes._getStatusCode(), 200, 'Another rider can immediately claim released order via assign_order');
+    assert.equal(otherClaimRes._getData()?.order?.assigned_rider_pin, '4422');
+
+    // Other rider claiming via claim_order succeeds AND clears bagReturnRequired & releasedAfterPickupBy
+    const { req: otherPickupReq, res: otherPickupRes } = createMockReqRes({
+      headers: { authorization: `Bearer ${otherRiderToken}` },
+      body: { action: 'claim_order', orderId: '#QB-STAGE2-REL', riderPin: '4422', riderName: 'Tanveer Ahmed', riderLat: 12.7209, riderLng: 77.2805, simulateOrders: [structuredClone(releasedNode)] }
+    });
+    await orderActionHandler(otherPickupReq, otherPickupRes);
+    assert.equal(otherPickupRes._getStatusCode(), 200, 'Another rider can pick up released order via claim_order');
+    assert.equal(otherPickupRes._getData()?.order?.status, 'on_the_way');
+    assert.equal(otherPickupRes._getData()?.order?.address_details?.bagReturnRequired, undefined, 'Valid claim_order must clear bagReturnRequired flag');
+    assert.equal(otherPickupRes._getData()?.order?.address_details?.releasedAfterPickupBy, undefined, 'Valid claim_order must clear releasedAfterPickupBy flag');
+
+    // CF parity for claim_order cooldown & flag cleanup
+    const prevSecret2 = process.env.SESSION_SECRET;
+    const prevNodeEnv2 = process.env.NODE_ENV;
+    try {
+      const cfEnv2 = { NODE_ENV: 'test', SESSION_SECRET: 'test_session_secret_32_characters_long_secure_key!' };
+      const cfRelToken = createCfAdminToken(3600000, 'rider', cfEnv2, { riderPin: '2233', name: 'Zaid Khan' });
+      const cfOtherToken = createCfAdminToken(3600000, 'rider', cfEnv2, { riderPin: '4422', name: 'Tanveer Ahmed' });
+
+      const cfReclaim = await cloudflareOrderAction({
+        request: new Request('https://saveraparadise.com/api/order-action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfRelToken}` },
+          body: JSON.stringify({ action: 'claim_order', orderId: '#QB-STAGE2-REL', riderPin: '2233', riderLat: 12.7209, riderLng: 77.2805, simulateOrders: [structuredClone(releasedNode)] })
+        }),
+        env: cfEnv2
+      });
+      assert.equal(cfReclaim.status, 409, 'CF claim_order must block releasing rider during 3-min cooldown');
+
+      const cfOtherPickup = await cloudflareOrderAction({
+        request: new Request('https://saveraparadise.com/api/order-action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfOtherToken}` },
+          body: JSON.stringify({ action: 'claim_order', orderId: '#QB-STAGE2-REL', riderPin: '4422', riderName: 'Tanveer Ahmed', riderLat: 12.7209, riderLng: 77.2805, simulateOrders: [structuredClone(releasedNode)] })
+        }),
+        env: cfEnv2
+      });
+      assert.equal(cfOtherPickup.status, 200);
+      const cfOtherData = await cfOtherPickup.json();
+      assert.equal(cfOtherData.order?.address_details?.bagReturnRequired, undefined, 'CF valid claim_order must clear bagReturnRequired');
+      assert.equal(cfOtherData.order?.address_details?.releasedAfterPickupBy, undefined);
+    } finally {
+      if (prevSecret2 === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = prevSecret2;
+      if (prevNodeEnv2 === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv2;
+    }
+
+    // 8e. UI & DB migration check: Stage-2 button says "Release Order", calls dropAssignedOrder, Migration 32/33, and Kitchen bag-return alert
+    const deliveryHtml = fs.readFileSync(path.join(process.cwd(), 'delivery.html'), 'utf8');
+    const deliveryJs = fs.readFileSync(path.join(process.cwd(), 'delivery.js'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(process.cwd(), 'admin.js'), 'utf8');
+    const mig32 = fs.readFileSync(path.join(process.cwd(), 'supabase_migration_32_rider_release_picked_order.sql'), 'utf8');
+    const rb32 = fs.readFileSync(path.join(process.cwd(), 'supabase_rollback_32_rider_release_picked_order.sql'), 'utf8');
+    const mig33 = fs.readFileSync(path.join(process.cwd(), 'supabase_migration_33_claim_order_cooldown.sql'), 'utf8');
+    const rb33 = fs.readFileSync(path.join(process.cwd(), 'supabase_rollback_33_claim_order_cooldown.sql'), 'utf8');
+
+    assert.match(deliveryJs, /data-action="open-rider-return-modal"[\s\S]*?<span>Release Order<\/span>/);
+    assert.match(deliveryJs, /btnConfirmRiderReturn\.addEventListener\('click'[\s\S]*?dataService\.dropAssignedOrder\(orderId,\s*fullReason\)/);
+    assert.match(adminJs, /badge-bag-return-required[\s\S]*?Bag Released On-The-Road/);
+    assert.match(deliveryHtml, /id="rider-return-modal-title">Release Order<\/h2>/);
+    assert.match(deliveryHtml, /id="btn-confirm-rider-return">[\s\S]*?Confirm Release Order/);
+    assert.match(mig32, /IF OLD\.status = 'on_the_way' AND NEW\.status = 'ready_for_pickup'/);
+    assert.match(mig32, /auth\.role\(\) = 'service_role'/);
+    assert.match(mig32, /NULLIF\(TRIM\(COALESCE\(NEW\.assigned_rider_pin, ''\)\), ''\) IS NULL/);
+    assert.match(rb32, /CREATE OR REPLACE FUNCTION public\.prevent_order_status_reversal\(\)/);
+    assert.match(mig33, /IF p_action = 'claim_order'[\s\S]*?dropped_rider_pins/);
+    assert.match(mig33, /-\s*'bagReturnRequired'\s*-\s*'releasedAfterPickupBy'/);
+    assert.match(rb33, /CREATE OR REPLACE FUNCTION public\.rider_assign_or_claim_order/);
   });
 });

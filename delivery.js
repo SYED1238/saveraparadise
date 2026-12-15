@@ -6,7 +6,7 @@ import QRCode from 'qrcode';
  */
 
 import confetti from 'canvas-confetti';
-import { dataService, RESTAURANT_COORDINATES, DEFAULT_RIDERS, DEFAULT_RIDER_AVATAR_URL, resolveRiderAvatarUrl, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplayOrderId, getShiftStartTimeMs, normalizeComboItems, resolveOrderDirectPickupStops } from './dataService.js';
+import { dataService, DOORSTEP_WAIT_SECONDS, RESTAURANT_COORDINATES, DEFAULT_RIDERS, DEFAULT_RIDER_AVATAR_URL, resolveRiderAvatarUrl, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplayOrderId, getShiftStartTimeMs, normalizeComboItems, resolveOrderDirectPickupStops } from './dataService.js';
 import {
   playNotificationSound,
   sendSystemNotification,
@@ -443,7 +443,7 @@ const initDeliveryApp = () => {
   const payoutOrdersBreakdownList = document.getElementById('payout-orders-breakdown-list');
   const modalPayoutRiderSub = document.getElementById('modal-payout-rider-sub');
 
-  // Customer Unreachable Modal Elements
+  // No Customer Response (7-Min Auto-Return) Modal Elements
   const modalUnreachableBackdrop = document.getElementById('modal-unreachable-backdrop');
   const modalUnreachableClose = document.getElementById('modal-unreachable-close');
   const btnCloseUnreachableModal = document.getElementById('btn-close-unreachable-modal');
@@ -457,15 +457,7 @@ const initDeliveryApp = () => {
   const cnrBtnWhatsapp = document.getElementById('cnr-btn-whatsapp');
   const cnrBtnCallManager = document.getElementById('cnr-btn-call-manager');
   const cnrManagerPhoneDisplay = document.getElementById('cnr-manager-phone-display');
-  const cnrBoxCod = document.getElementById('cnr-box-cod');
-  const cnrCodAmount = document.getElementById('cnr-cod-amount');
-  const cnrCodReason = document.getElementById('cnr-cod-reason');
-  const btnCnrReturnCod = document.getElementById('btn-cnr-return-cod');
-  const cnrBoxPrepaid = document.getElementById('cnr-box-prepaid');
-  const cnrSafedropNote = document.getElementById('cnr-safedrop-note');
-  const btnCnrSafedrop = document.getElementById('btn-cnr-safedrop');
-  const cnrPrepaidReason = document.getElementById('cnr-prepaid-reason');
-  const btnCnrReturnPrepaid = document.getElementById('btn-cnr-return-prepaid');
+  const DOORSTEP_WAIT_TOTAL_SECONDS = Number(DOORSTEP_WAIT_SECONDS) || 420;
 
   // 4-Digit Bag Code Verification & Route Preview Modal Elements
   const modalBagPreviewBackdrop = document.getElementById('modal-bag-preview-backdrop');
@@ -1545,6 +1537,7 @@ const initDeliveryApp = () => {
             syncNativeAcknowledgedRiderAlarms();
             scanRiderNewOrders();
           }
+          checkExpiredDoorstepWaits();
         }).catch(() => {});
       } catch {}
     }
@@ -1563,6 +1556,7 @@ const initDeliveryApp = () => {
             syncNativeAcknowledgedRiderAlarms();
             scanRiderNewOrders();
           }
+          checkExpiredDoorstepWaits();
         }).catch(() => {});
       } catch {}
     }
@@ -2578,18 +2572,15 @@ const initDeliveryApp = () => {
         if (freshCnr && freshCnr.status === 'undelivered') {
           showToast(`📦 Order #${targetId} was marked Returned to Kitchen.`, 'info');
         }
-      } else if (isCashOnDelivery(activeCnrOrder) && !isCashOnDelivery(freshCnr)) {
+      } else {
         activeCnrOrder = freshCnr;
-        if (cnrBoxCod) cnrBoxCod.style.display = 'none';
-        if (cnrBoxPrepaid) cnrBoxPrepaid.style.display = 'block';
-        showToast(`✅ Paid Online — ₹0 to collect for Order #${targetId}!`, 'success');
       }
     }
     if (activeRiderReturnOrder) {
       const targetId = normOrdId(activeRiderReturnOrder.id);
       const freshRet = orders.find(o => o && normOrdId(o.id) === targetId);
       const assignedPin = String(freshRet?.assignedRiderPin || freshRet?.assigned_rider_pin || '').trim();
-      if (!freshRet || ['delivered', 'undelivered', 'cancelled'].includes(freshRet.status) || (assignedPin && assignedPin !== String(currentRider.pin || '').trim())) {
+      if (!freshRet || freshRet.status !== 'on_the_way' || !assignedPin || assignedPin !== String(currentRider.pin || '').trim()) {
         try { localStorage.removeItem(`quickbite_cnr_start_${targetId}`); } catch {}
         if (modalRiderReturnBackdrop) modalRiderReturnBackdrop.classList.remove('open');
         backNav.removeStep('modal-rider-return');
@@ -2597,6 +2588,8 @@ const initDeliveryApp = () => {
         isSubmittingRiderReturn = false;
         if (freshRet && freshRet.status === 'undelivered') {
           showToast(`📦 Order #${targetId} was marked Returned to Kitchen.`, 'info');
+        } else if (freshRet && freshRet.status === 'ready_for_pickup' && !assignedPin) {
+          showToast(`✅ Order #${targetId} was released back to Ready for Pickup.`, 'info');
         }
       }
     }
@@ -3090,16 +3083,19 @@ const initDeliveryApp = () => {
         }
 
         const cnrKey = `quickbite_cnr_start_${cleanId}`;
-        let cnrStartTime = localStorage.getItem(cnrKey) || order.waitingStartedAt;
-        if (!localStorage.getItem(cnrKey) && order.waitingStartedAt) {
+        if (!order.waitingStartedAt && order.riderWaitingAtDoorstep === false) {
+          try { localStorage.removeItem(cnrKey); } catch {}
+        }
+        let cnrStartTime = Number(order.waitingStartedAt) || Number(localStorage.getItem(cnrKey) || 0) || null;
+        if (order.waitingStartedAt && localStorage.getItem(cnrKey) !== String(order.waitingStartedAt)) {
           try { localStorage.setItem(cnrKey, String(order.waitingStartedAt)); } catch {}
         }
         let isWaiting = false;
-        let formattedTimer = '10:00';
+        let formattedTimer = '07:00';
         if (cnrStartTime) {
           isWaiting = true;
           const elapsedSecs = Math.floor((Date.now() - Number(cnrStartTime)) / 1000);
-          const remSecs = Math.max(0, 600 - elapsedSecs);
+          const remSecs = Math.max(0, DOORSTEP_WAIT_TOTAL_SECONDS - elapsedSecs);
           const m = Math.floor(remSecs / 60);
           const s = remSecs % 60;
           formattedTimer = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
@@ -3172,12 +3168,12 @@ const initDeliveryApp = () => {
               </div>
 
               <div class="row-actions-resolution">
-                <!-- 4. Unreachable / Customer Refused Button -->
-                <button type="button" class="btn-action-pill btn-action-unreachable ${isWaiting ? 'is-waiting' : ''}" data-action="open-unreachable-modal" data-id="${safeId}" title="Customer Unreachable / Refused at Doorstep" aria-label="Customer Unreachable or Refused">
+                <!-- 4. No Customer Response (Starts 7-Min Doorstep Auto-Return Timer) -->
+                <button type="button" class="btn-action-pill btn-action-unreachable ${isWaiting ? 'is-waiting' : ''}" data-action="open-unreachable-modal" data-id="${safeId}" title="No customer response at doorstep (starts 7-min auto-return timer)" aria-label="No Customer Response">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true" style="margin-right: 4px; flex-shrink: 0;">
                     <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
                   </svg>
-                  <span>${isWaiting ? `⏱️ ${formattedTimer}` : 'Issue / Refused'}</span>
+                  <span>${isWaiting ? `⏱️ ${formattedTimer}` : 'No Customer Response'}</span>
                 </button>
 
                 <!-- 5. Mark Delivered Button -->
@@ -3189,9 +3185,9 @@ const initDeliveryApp = () => {
                 </button>
               </div>
               <div class="row-actions-return-wrap">
-                <button type="button" class="btn-action-pill btn-action-return-kitchen" data-action="open-rider-return-modal" data-id="${safeId}" title="Return parcel to kitchen with reason">
+                <button type="button" class="btn-action-pill btn-action-return-kitchen" data-action="open-rider-return-modal" data-id="${safeId}" title="Release order back to available pool (₹0 payout)">
                   <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
-                  <span>Return to Kitchen</span>
+                  <span>Release Order</span>
                 </button>
               </div>
             </div>
@@ -3287,6 +3283,10 @@ const initDeliveryApp = () => {
       clearInterval(cardCountdownInterval);
       cardCountdownInterval = null;
     }
+
+    queueMicrotask(() => {
+      checkExpiredDoorstepWaits();
+    });
   }
 
   let cardCountdownInterval = null;
@@ -3301,27 +3301,33 @@ const initDeliveryApp = () => {
       return;
     }
 
+    const ordersList = dataService.getOrders();
     waitingButtons.forEach(btn => {
       const orderId = btn.getAttribute('data-id');
       if (!orderId) return;
       const cleanId = String(orderId).trim().replace(/^#/, '');
+      const matchingOrder = ordersList.find(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanId);
       const cnrKey = `quickbite_cnr_start_${cleanId}`;
-      const cnrStartTime = localStorage.getItem(cnrKey);
+      const cnrStartTime = Number(matchingOrder?.waitingStartedAt) || Number(localStorage.getItem(cnrKey) || 0);
       if (!cnrStartTime) return;
 
-      const elapsedSecs = Math.floor((Date.now() - Number(cnrStartTime)) / 1000);
-      const remSecs = Math.max(0, 600 - elapsedSecs);
+      const elapsedSecs = Math.floor((Date.now() - cnrStartTime) / 1000);
+      const remSecs = Math.max(0, DOORSTEP_WAIT_TOTAL_SECONDS - elapsedSecs);
       const m = Math.floor(remSecs / 60);
       const s = remSecs % 60;
       const formatted = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 
       const textSpan = btn.querySelector('span');
-      if (textSpan) textSpan.textContent = `⏱️ ${formatted}`;
+      if (textSpan) textSpan.textContent = remSecs === 0 ? '🔄 Returning...' : `⏱️ ${formatted}`;
 
       const parentArticle = btn.closest('article');
       if (parentArticle) {
         const strongEl = parentArticle.querySelector('.cnr-waiting-indicator strong');
-        if (strongEl) strongEl.textContent = `${formatted} remaining`;
+        if (strongEl) strongEl.textContent = remSecs === 0 ? 'Auto-returning...' : `${formatted} remaining`;
+      }
+
+      if (remSecs === 0 && matchingOrder && matchingOrder.status === 'on_the_way') {
+        autoReturnUnreachableOrder(matchingOrder);
       }
     });
   }
@@ -4505,29 +4511,143 @@ const initDeliveryApp = () => {
   }
 
   // ========================================================
-  // CUSTOMER UNREACHABLE AT DOORSTEP (CNR) MODAL CONTROLLER
+  // NO CUSTOMER RESPONSE (7-MIN AUTO-RETURN TO KITCHEN) PROTOCOL
   // ========================================================
   let activeCnrOrder = null;
   let cnrTimerInterval = null;
   let isSubmittingCnr = false;
+  const autoReturningOrderIds = new Set();
+  const autoReturnBackoffUntil = new Map();
+
+  async function autoReturnUnreachableOrder(order) {
+    if (!order || order.status !== 'on_the_way') return;
+    const cleanId = String(order.id || '').trim().replace(/^#/, '');
+    if (!cleanId || autoReturningOrderIds.has(cleanId)) return;
+    const blockedUntil = autoReturnBackoffUntil.get(cleanId) || 0;
+    if (Date.now() < blockedUntil) return;
+
+    // Never auto-return an order while rider is actively completing payment in the Delivered modal
+    if (
+      modalConfirmBackdrop &&
+      modalConfirmBackdrop.classList.contains('open') &&
+      activeConfirmOrder &&
+      String(activeConfirmOrder.id || '').trim().replace(/^#/, '') === cleanId
+    ) {
+      return;
+    }
+
+    const startTime = Number(order.waitingStartedAt) || Number(localStorage.getItem(`quickbite_cnr_start_${cleanId}`) || 0);
+    if (!startTime || (Date.now() - startTime) < DOORSTEP_WAIT_TOTAL_SECONDS * 1000) {
+      return;
+    }
+
+    autoReturningOrderIds.add(cleanId);
+    const isModalForThisOrder = Boolean(
+      activeCnrOrder && String(activeCnrOrder.id || '').trim().replace(/^#/, '') === cleanId
+    );
+    if (isModalForThisOrder) {
+      isSubmittingCnr = true;
+    }
+
+    const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
+    try {
+      const hasCoords = Boolean(riderLiveLocation.hasGps && riderLiveLocation.lat && riderLiveLocation.lng);
+      const updateResult = dataService.riderUndeliveredOrder(order.id, {
+        reason: 'No customer response after 7 mins doorstep wait',
+        riderPin: currentRider.pin,
+        returnToKitchen: true,
+        ...(hasCoords ? { riderLat: riderLiveLocation.lat, riderLng: riderLiveLocation.lng } : {})
+      });
+      if (updateResult && updateResult.serverPromise) {
+        await updateResult.serverPromise;
+      }
+
+      autoReturnBackoffUntil.delete(cleanId);
+      try {
+        localStorage.removeItem(`quickbite_cnr_start_${cleanId}`);
+        localStorage.removeItem('quickbite_order_doorstep_wait');
+      } catch {}
+
+      if (isModalForThisOrder) {
+        closeUnreachableModal();
+      }
+      showToast(`📦 7-min timer finished — Order ${order.id} returned to kitchen (No customer response). ₹0 cash liability.`, 'info');
+
+      const remainingParcels = getRiderActiveOrdersList();
+      activeTab = remainingParcels.length > 0 ? 'active' : 'delivered';
+      persistRiderTab(activeTab);
+      updateActiveTabUI();
+      renderPortal();
+    } catch (err) {
+      const errCode = err?.data?.code || err?.code;
+      const remSec = Number(err?.data?.remainingSeconds || err?.remainingSeconds || 0);
+      if (errCode === 'DOORSTEP_WAIT_ACTIVE') {
+        if (remSec > 0) {
+          autoReturnBackoffUntil.delete(cleanId);
+          const syncedStart = Date.now() - Math.max(0, (DOORSTEP_WAIT_TOTAL_SECONDS - remSec) * 1000);
+          try { localStorage.setItem(`quickbite_cnr_start_${cleanId}`, String(syncedStart)); } catch {}
+          order.waitingStartedAt = syncedStart;
+          if (isModalForThisOrder && activeCnrOrder) activeCnrOrder.waitingStartedAt = syncedStart;
+          renderPortal();
+        } else {
+          autoReturnBackoffUntil.set(cleanId, Date.now() + 20000);
+        }
+      } else if (errCode === 'DOORSTEP_WAIT_NOT_STARTED') {
+        autoReturnBackoffUntil.set(cleanId, Date.now() + 60000);
+        try {
+          localStorage.removeItem(`quickbite_cnr_start_${cleanId}`);
+          localStorage.removeItem('quickbite_order_doorstep_wait');
+        } catch {}
+        if (isModalForThisOrder) closeUnreachableModal();
+        showToast(`⚠️ Doorstep timer was not active on server for ${order.id}.`, 'warning');
+        renderPortal();
+      } else {
+        autoReturnBackoffUntil.set(cleanId, Date.now() + 20000);
+        showToast(`⚠️ Auto-return error: ${err?.message || 'Will retry automatically'}`, 'error');
+      }
+    } finally {
+      autoReturningOrderIds.delete(cleanId);
+      if (isModalForThisOrder) {
+        isSubmittingCnr = false;
+      }
+    }
+  }
+
+  function checkExpiredDoorstepWaits() {
+    const currentRider = dataService.getActiveRider();
+    const myPin = String(currentRider?.pin || '').trim();
+    if (!myPin) return;
+    const now = Date.now();
+    const orders = dataService.getOrders();
+    orders.forEach((order) => {
+      if (!order || order.status !== 'on_the_way') return;
+      const oPin = String(order.assignedRiderPin || order.assigned_rider_pin || '').trim();
+      if (oPin !== myPin) return;
+      const cleanId = String(order.id || '').trim().replace(/^#/, '');
+      const startTime = Number(order.waitingStartedAt) || Number(localStorage.getItem(`quickbite_cnr_start_${cleanId}`) || 0);
+      if (startTime > 0 && (now - startTime) >= DOORSTEP_WAIT_TOTAL_SECONDS * 1000) {
+        autoReturnUnreachableOrder(order);
+      }
+    });
+  }
 
   function openUnreachableModal(orderId) {
     const list = dataService.getOrders();
     const cleanId = String(orderId || '').trim().replace(/^#/, '');
     const order = list.find(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanId);
-    if (!order) return;
+    if (!order || order.status !== 'on_the_way') return;
 
     isSubmittingCnr = false;
-    if (btnCnrSafedrop) btnCnrSafedrop.disabled = false;
-    if (btnCnrReturnCod) btnCnrReturnCod.disabled = true;
-    if (btnCnrReturnPrepaid) btnCnrReturnPrepaid.disabled = true;
+    const timerStorageKey = `quickbite_cnr_start_${cleanId}`;
+    const existingStart = Number(order.waitingStartedAt) || Number(localStorage.getItem(timerStorageKey) || 0);
 
-    // 500-Meter Doorstep Geofence Check before starting Doorstep Unreachable protocol
+    // 500-Meter Doorstep Geofence Check when starting a fresh doorstep wait timer
     const dropCoords = getOrderDropCoordinates(order);
     const hasCustomerCoords = Boolean(dropCoords.hasCustomerCoords && dropCoords.lat && dropCoords.lng);
-    if (hasCustomerCoords) {
+    if (!existingStart && hasCustomerCoords) {
       if (!riderLiveLocation.hasGps || (Date.now() - (riderLiveLocation.lastUpdated || 0) > 180000)) {
         showToast('📍 Live GPS required: Please wait for a GPS signal to verify you are at the customer doorstep.', 'warning');
+        initRiderLiveGeolocation(true);
         return;
       }
       const distMeters = calculateStraightDistanceMeters(
@@ -4538,7 +4658,7 @@ const initDeliveryApp = () => {
       );
       if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
         const distDisplay = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters}m`;
-        showToast(`📍 Geofence Alert: You are ${distDisplay} away from customer doorstep. The 10-minute waiting protocol can only be started when you have arrived at the customer doorstep (within 500m).`, 'error');
+        showToast(`📍 Geofence Alert: You are ${distDisplay} away from customer doorstep. The 7-minute waiting protocol can only be started when you have arrived at the customer doorstep (within 500m).`, 'error');
         return;
       }
     }
@@ -4548,23 +4668,32 @@ const initDeliveryApp = () => {
     const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
     const safeId = String(order?.id || '').startsWith('#') ? String(order.id) : `#${order?.id || '0000'}`;
 
-    // Persistent 10-Minute Waiting Countdown Timer
-    const timerStorageKey = `quickbite_cnr_start_${cleanId}`;
-    let startTime = localStorage.getItem(timerStorageKey) || order.waitingStartedAt;
+    // Persistent 7-Minute Waiting Countdown Timer
+    let startTime = existingStart;
     if (!startTime) {
       startTime = Date.now();
-      localStorage.setItem(timerStorageKey, startTime);
-      // Notify kitchen admin and customer live tracking
-      dataService.riderWaitingAtDoorstep(order.id, {
+      localStorage.setItem(timerStorageKey, String(startTime));
+      const hasRiderGps = Boolean(riderLiveLocation.hasGps && riderLiveLocation.lat && riderLiveLocation.lng);
+      const waitRes = dataService.riderWaitingAtDoorstep(order.id, {
         riderPin: currentRider.pin,
-        waitingStartedAt: startTime
+        waitingStartedAt: startTime,
+        ...(hasRiderGps ? { riderLat: riderLiveLocation.lat, riderLng: riderLiveLocation.lng } : {})
       });
-      showToast(`⏱️ 10-Minute doorstep waiting timer started for ${safeId}.`, 'info');
-    } else if (!localStorage.getItem(timerStorageKey)) {
+      if (waitRes && waitRes.serverPromise) {
+        waitRes.serverPromise.catch((err) => {
+          if (activeCnrOrder && String(activeCnrOrder.id || '').trim().replace(/^#/, '') === cleanId) {
+            closeUnreachableModal();
+          }
+          showToast(`❌ ${err?.message || 'Could not start doorstep wait timer'}`, 'error');
+          renderPortal();
+        });
+      }
+      showToast(`⏱️ 7-Minute doorstep waiting timer started for ${safeId}. Customer & kitchen alerted.`, 'info');
+    } else if (localStorage.getItem(timerStorageKey) !== String(startTime)) {
       try { localStorage.setItem(timerStorageKey, String(startTime)); } catch {}
     }
 
-    // Show "Customer Answered / Cancel Wait" button if rider tapped accidentally
+    // Show "Customer Answered / Cancel Wait" button if customer answers or rider tapped accidentally
     const btnRevertUnreachable = document.getElementById('btn-revert-unreachable');
     if (btnRevertUnreachable) {
       btnRevertUnreachable.style.display = 'inline-flex';
@@ -4605,22 +4734,6 @@ const initDeliveryApp = () => {
       cnrBtnCallManager.href = `tel:${String(managerPhone).replace(/[^0-9+]/g, '')}`;
     }
 
-    // Payment-specific resolution UI
-    if (cnrCodReason) cnrCodReason.selectedIndex = 0;
-    if (cnrPrepaidReason) cnrPrepaidReason.selectedIndex = 0;
-
-    const isCod = isCashOnDelivery(order);
-    const cash = extractCashAmount(order.total);
-    if (isCod) {
-      if (cnrBoxCod) cnrBoxCod.style.display = 'block';
-      if (cnrBoxPrepaid) cnrBoxPrepaid.style.display = 'none';
-      if (cnrCodAmount) cnrCodAmount.textContent = `₹${cash}`;
-    } else {
-      if (cnrBoxCod) cnrBoxCod.style.display = 'none';
-      if (cnrBoxPrepaid) cnrBoxPrepaid.style.display = 'block';
-      if (cnrSafedropNote) cnrSafedropNote.value = '';
-    }
-
     // Start live countdown ticker
     if (cnrTimerInterval) clearInterval(cnrTimerInterval);
     updateCnrCountdown();
@@ -4632,30 +4745,15 @@ const initDeliveryApp = () => {
     }
   }
 
-  const INSTANT_REFUSAL_REASONS = new Set(['Customer refused to accept order']);
-  function isCustomerRefusalSelected(orderObj) {
-    const isCodOrder = orderObj ? isCashOnDelivery(orderObj) : true;
-    const selectedReason = isCodOrder ? cnrCodReason?.value : cnrPrepaidReason?.value;
-    return INSTANT_REFUSAL_REASONS.has(String(selectedReason || '').trim());
-  }
-
-  if (cnrCodReason) {
-    cnrCodReason.addEventListener('change', () => updateCnrCountdown());
-  }
-  if (cnrPrepaidReason) {
-    cnrPrepaidReason.addEventListener('change', () => updateCnrCountdown());
-  }
-
   function updateCnrCountdown() {
     if (!activeCnrOrder) return;
     const cleanId = String(activeCnrOrder.id || '').trim().replace(/^#/, '');
-    const startTime = localStorage.getItem(`quickbite_cnr_start_${cleanId}`);
+    const startTime = Number(activeCnrOrder.waitingStartedAt) || Number(localStorage.getItem(`quickbite_cnr_start_${cleanId}`) || 0);
     if (!startTime) return;
 
-    const elapsedSeconds = Math.floor((Date.now() - Number(startTime)) / 1000);
-    const totalDuration = 600; // 10 minutes (600 seconds)
+    const elapsedSeconds = Math.floor((Date.now() - startTime) / 1000);
+    const totalDuration = DOORSTEP_WAIT_TOTAL_SECONDS; // 7 minutes (420 seconds)
     const remainingSeconds = Math.max(0, totalDuration - elapsedSeconds);
-    const isRefusalBypass = isCustomerRefusalSelected(activeCnrOrder);
 
     const minutes = Math.floor(remainingSeconds / 60);
     const seconds = remainingSeconds % 60;
@@ -4673,9 +4771,9 @@ const initDeliveryApp = () => {
     const pct = Math.max(0, Math.min(100, (remainingSeconds / totalDuration) * 100));
     if (cnrProgressFill) {
       cnrProgressFill.style.width = `${pct}%`;
-      if (remainingSeconds === 0 || isRefusalBypass) {
+      if (remainingSeconds === 0) {
         cnrProgressFill.style.background = '#EF4444';
-      } else if (remainingSeconds < 180) {
+      } else if (remainingSeconds < 120) {
         cnrProgressFill.style.background = 'linear-gradient(90deg, #EF4444, #F59E0B)';
       } else {
         cnrProgressFill.style.background = 'linear-gradient(90deg, #F59E0B, #10B981)';
@@ -4684,12 +4782,7 @@ const initDeliveryApp = () => {
 
     if (cnrTimerStatusBadge) {
       if (remainingSeconds === 0) {
-        cnrTimerStatusBadge.textContent = '⚠️ 10 Mins Completed';
-        cnrTimerStatusBadge.style.background = 'rgba(239, 68, 68, 0.2)';
-        cnrTimerStatusBadge.style.color = '#F87171';
-        cnrTimerStatusBadge.style.borderColor = 'rgba(239, 68, 68, 0.4)';
-      } else if (isRefusalBypass) {
-        cnrTimerStatusBadge.textContent = '🚨 Customer Refused (Instant Return)';
+        cnrTimerStatusBadge.textContent = '🔄 Auto-Returning to Kitchen...';
         cnrTimerStatusBadge.style.background = 'rgba(239, 68, 68, 0.2)';
         cnrTimerStatusBadge.style.color = '#F87171';
         cnrTimerStatusBadge.style.borderColor = 'rgba(239, 68, 68, 0.4)';
@@ -4703,29 +4796,16 @@ const initDeliveryApp = () => {
 
     if (cnrClockSub) {
       if (remainingSeconds === 0) {
-        cnrClockSub.textContent = '10-Minute waiting protocol completed. Customer did not respond. Return parcel to kitchen counter.';
-        cnrClockSub.style.color = '#FCA5A5';
-      } else if (isRefusalBypass) {
-        cnrClockSub.textContent = 'Customer refused at doorstep. Immediate Return to Kitchen unlocked (₹0 COD cash liability).';
+        cnrClockSub.textContent = '7-minute timer completed. Automatically returning parcel to kitchen (No customer response)...';
         cnrClockSub.style.color = '#FCA5A5';
       } else {
-        cnrClockSub.textContent = 'Wait 10 mins if customer is not answering, or select "Customer refused" below for instant return';
+        cnrClockSub.textContent = 'Customer & kitchen alerted. Wait 7 mins at the doorstep — at 00:00 the order automatically returns to kitchen.';
         cnrClockSub.style.color = '#CBD5E1';
       }
     }
 
-    const isWaitComplete = remainingSeconds <= 0 || isRefusalBypass;
-    if (btnCnrReturnCod) {
-      btnCnrReturnCod.disabled = !isWaitComplete;
-      btnCnrReturnCod.disabled = isSubmittingCnr || !isWaitComplete;
-      btnCnrReturnCod.style.opacity = (isWaitComplete && !isSubmittingCnr) ? '1' : '0.5';
-      btnCnrReturnCod.style.cursor = (isWaitComplete && !isSubmittingCnr) ? 'pointer' : 'not-allowed';
-    }
-    if (btnCnrReturnPrepaid) {
-      btnCnrReturnPrepaid.disabled = !isWaitComplete;
-      btnCnrReturnPrepaid.disabled = isSubmittingCnr || !isWaitComplete;
-      btnCnrReturnPrepaid.style.opacity = (isWaitComplete && !isSubmittingCnr) ? '1' : '0.5';
-      btnCnrReturnPrepaid.style.cursor = (isWaitComplete && !isSubmittingCnr) ? 'pointer' : 'not-allowed';
+    if (remainingSeconds === 0 && !isSubmittingCnr && activeCnrOrder.status === 'on_the_way') {
+      autoReturnUnreachableOrder(activeCnrOrder);
     }
   }
 
@@ -4740,7 +4820,6 @@ const initDeliveryApp = () => {
     backNav.removeStep('modal-unreachable');
     activeCnrOrder = null;
     isSubmittingCnr = false;
-    if (btnCnrSafedrop) btnCnrSafedrop.disabled = false;
     renderPortal();
   }
 
@@ -4752,213 +4831,6 @@ const initDeliveryApp = () => {
     });
   }
 
-  // COD Return to Kitchen
-  if (btnCnrReturnCod) {
-    btnCnrReturnCod.addEventListener('click', async () => {
-      if (!activeCnrOrder || isSubmittingCnr) return;
-      const orderId = activeCnrOrder.id;
-      const cleanId = String(orderId).replace(/^#/, '');
-      const timerStorageKey = `quickbite_cnr_start_${cleanId}`;
-      let startTime = Number(localStorage.getItem(timerStorageKey)) || 0;
-      if (!startTime) {
-        startTime = Number(activeCnrOrder.waitingStartedAt) || Date.now();
-        localStorage.setItem(timerStorageKey, String(startTime));
-      }
-      const reason = cnrCodReason ? cnrCodReason.value : 'Customer did not answer calls/doorbell after 10 mins wait';
-      const isRefusalBypass = INSTANT_REFUSAL_REASONS.has(String(reason || '').trim());
-      const elapsedSeconds = Math.floor((Date.now() - startTime) / 1000);
-      if (!isRefusalBypass) {
-        if (startTime > 0 && elapsedSeconds < 600) {
-          const remaining = Math.ceil((600 - elapsedSeconds) / 60);
-          showToast(`⏱️ Please wait the full 10 minutes at the customer's doorstep before returning the parcel (${remaining}m remaining).`, 'warning');
-          return;
-        }
-      }
-      const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
-
-      btnCnrReturnCod.disabled = true;
-      isSubmittingCnr = true;
-      try {
-        const updateResult = dataService.riderUndeliveredOrder(orderId, {
-          reason,
-          riderPin: currentRider.pin,
-          returnToKitchen: true
-        });
-        if (updateResult && updateResult.serverPromise) {
-          await updateResult.serverPromise;
-        }
-
-        localStorage.removeItem(`quickbite_cnr_start_${cleanId}`);
-        closeUnreachableModal();
-        showToast(`📦 Order ${orderId} marked for return to kitchen counter. COD cash liability remains ₹0.`, 'info');
-
-        const remainingParcels = getRiderActiveOrdersList();
-        activeTab = remainingParcels.length > 0 ? 'active' : 'delivered';
-        persistRiderTab(activeTab);
-        updateActiveTabUI();
-        renderPortal();
-      } catch (err) {
-        showToast(`❌ Could not mark returned: ${err?.message || 'Server error'}`, 'error');
-        renderPortal();
-      } finally {
-        isSubmittingCnr = false;
-        if (activeCnrOrder) {
-          updateCnrCountdown();
-        } else if (btnCnrReturnCod) {
-          btnCnrReturnCod.disabled = false;
-        }
-      }
-    });
-  }
-
-  // Prepaid Safe Drop
-  if (btnCnrSafedrop) {
-    btnCnrSafedrop.addEventListener('click', async () => {
-      if (!activeCnrOrder) return;
-      if (isCustomerRefusalSelected(activeCnrOrder)) {
-        showToast('⚠️ Safe Drop is disabled when customer refused the order. Use "Return Parcel to Kitchen" below.', 'warning');
-        return;
-      }
-      const orderId = activeCnrOrder.id;
-
-      // Live GPS signal verification
-      if (!riderLiveLocation.hasGps || (Date.now() - (riderLiveLocation.lastUpdated || 0) > 180000)) {
-        showToast('📍 Live GPS signal required for Safe Drop verification. Please wait for GPS fix.', 'warning');
-        initRiderLiveGeolocation(true);
-        return;
-      }
-
-      // 500-Meter Doorstep Geofence Check for Safe Drop
-      const dropCoords = getOrderDropCoordinates(activeCnrOrder);
-      if (dropCoords.hasCustomerCoords && dropCoords.lat && dropCoords.lng) {
-        const distMeters = calculateStraightDistanceMeters(
-          riderLiveLocation.lat,
-          riderLiveLocation.lng,
-          dropCoords.lat,
-          dropCoords.lng
-        );
-        if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
-          const distDisplay = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters}m`;
-          showToast(`⚠️ Safe Drop Blocked: You are ${distDisplay} away. Safe Drop requires being at the customer's doorstep (within 500m).`, 'error');
-          return;
-        }
-      }
-      const cleanId = String(orderId).replace(/^#/, '');
-      const note = (cnrSafedropNote?.value || '').trim() || 'Left at customer doorstep / with building security';
-      const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
-
-      const payoutCfg = dataService.getPayoutConfig();
-      const shiftStart = typeof getShiftStartTimeMs === 'function' ? getShiftStartTimeMs() : Date.now();
-      const myPin = String(currentRider.pin || '').trim();
-      const currentDelivered = dataService.getOrders().filter(o => {
-        if (!o) return false;
-        const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
-        if (o.status !== 'delivered' || oPin !== myPin) return false;
-        const ts = Number(o.deliveredAt || o.undeliveredAt || o.updatedAt || o.claimedAt || o.createdAt || 0);
-        return !ts || ts >= shiftStart;
-      });
-      const orderPayout = dataService.calculateOrderPayout(activeCnrOrder, currentDelivered.length + 1, payoutCfg);
-
-      btnCnrSafedrop.disabled = true;
-      try {
-        const updateResult = dataService.riderSafeDropPrepaid(orderId, {
-          safeDropNote: note,
-          riderPin: currentRider.pin,
-          riderPayoutAmount: orderPayout.amount,
-          riderPayoutFormula: orderPayout.formula
-        });
-        if (updateResult && updateResult.serverPromise) {
-          await updateResult.serverPromise;
-        }
-
-        localStorage.removeItem(`quickbite_cnr_start_${cleanId}`);
-
-        try {
-          confetti({ particleCount: 80, spread: 60, origin: { y: 0.6 } });
-        } catch {}
-
-        closeUnreachableModal();
-        const updatedSummary = dataService.getRiderPayoutSummary(currentRider.pin);
-        showToast(`🚪 Order ${orderId} delivered via Safe Drop: ${note} (+₹${orderPayout.amount.toFixed(2)} credited! Balance: ₹${updatedSummary.payoutBalance.toFixed(2)})`, 'success');
-
-        const remainingParcels = getRiderActiveOrdersList();
-        activeTab = remainingParcels.length > 0 ? 'active' : 'delivered';
-        persistRiderTab(activeTab);
-        updateActiveTabUI();
-        renderPortal();
-      } catch (err) {
-        showToast(`❌ Could not complete Safe Drop: ${err?.message || 'Server error'}`, 'error');
-        renderPortal();
-      } finally {
-        if (btnCnrSafedrop) btnCnrSafedrop.disabled = false;
-      }
-    });
-  }
-
-  // Prepaid Return to Kitchen
-  if (btnCnrReturnPrepaid) {
-    btnCnrReturnPrepaid.addEventListener('click', async () => {
-      if (!activeCnrOrder || isSubmittingCnr) return;
-      const orderId = activeCnrOrder.id;
-      const cleanId = String(orderId).replace(/^#/, '');
-
-      const reason = cnrPrepaidReason ? cnrPrepaidReason.value : 'Inaccessible location / customer unreachable';
-      const isRefusalBypass = INSTANT_REFUSAL_REASONS.has(String(reason || '').trim());
-
-      // Enforce 10-minute wait time unless customer explicitly refused parcel at doorstep
-      let startTime = parseInt(localStorage.getItem(`quickbite_cnr_start_${cleanId}`) || '0', 10);
-      if (!startTime) {
-        startTime = Number(activeCnrOrder.waitingStartedAt) || Date.now();
-        localStorage.setItem(`quickbite_cnr_start_${cleanId}`, String(startTime));
-      }
-      const elapsedSeconds = startTime > 0 ? Math.floor((Date.now() - startTime) / 1000) : 0;
-      if (!isRefusalBypass) {
-        if (startTime > 0 && elapsedSeconds < 600) {
-          const remaining = 600 - elapsedSeconds;
-          const mins = Math.floor(remaining / 60);
-          const secs = remaining % 60;
-          showToast(`⏳ Return to Kitchen locked: Please wait ${mins}m ${secs}s more before returning parcel to counter.`, 'warning');
-          return;
-        }
-      }
-
-      const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
-
-      btnCnrReturnPrepaid.disabled = true;
-      isSubmittingCnr = true;
-      try {
-        const updateResult = dataService.riderUndeliveredOrder(orderId, {
-          reason,
-          riderPin: currentRider.pin,
-          returnToKitchen: true
-        });
-        if (updateResult && updateResult.serverPromise) {
-          await updateResult.serverPromise;
-        }
-
-        localStorage.removeItem(`quickbite_cnr_start_${cleanId}`);
-        closeUnreachableModal();
-        showToast(`📦 Prepaid order ${orderId} marked for return to kitchen counter.`, 'info');
-
-        const remainingParcels = getRiderActiveOrdersList();
-        activeTab = remainingParcels.length > 0 ? 'active' : 'delivered';
-        persistRiderTab(activeTab);
-        updateActiveTabUI();
-        renderPortal();
-      } catch (err) {
-        showToast(`❌ Could not mark returned: ${err?.message || 'Server error'}`, 'error');
-        renderPortal();
-      } finally {
-        isSubmittingCnr = false;
-        if (activeCnrOrder) {
-          updateCnrCountdown();
-        } else if (btnCnrReturnPrepaid) {
-          btnCnrReturnPrepaid.disabled = false;
-        }
-      }
-    });
-  }
-
   // Revert Accidental Unreachable Wait Button ("Customer Answered / Cancel Wait")
   const btnRevertUnreachable = document.getElementById('btn-revert-unreachable');
   if (btnRevertUnreachable) {
@@ -4966,26 +4838,26 @@ const initDeliveryApp = () => {
       if (!activeCnrOrder) return;
       const targetOrder = activeCnrOrder;
       const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
+      const cleanId = String(targetOrder.id || '').trim().replace(/^#/, '');
 
-      // Revert wait in dataService and Supabase
-      dataService.cancelDoorstepWait(targetOrder.id, { riderPin: currentRider.pin });
-
+      autoReturnBackoffUntil.delete(cleanId);
       // Clean local timer
       if (cnrTimerInterval) {
         clearInterval(cnrTimerInterval);
         cnrTimerInterval = null;
       }
-      const cleanId = String(targetOrder.id || '').trim().replace(/^#/, '');
       localStorage.removeItem(`quickbite_cnr_start_${cleanId}`);
-
       closeUnreachableModal();
+
+      // Revert wait in dataService and Supabase
+      dataService.cancelDoorstepWait(targetOrder.id, { riderPin: currentRider.pin });
+
       showToast('✓ Customer answered! Wait timer cancelled.', 'success');
-      renderPortal();
     });
   }
 
   // ========================================================
-  // RIDER DIRECT RETURN TO KITCHEN MODAL CONTROLLER
+  // RIDER RELEASE ORDER (STAGE 2 -> READY FOR PICKUP POOL) MODAL CONTROLLER
   // ========================================================
   const modalRiderReturnBackdrop = document.getElementById('modal-rider-return-backdrop');
   const modalRiderReturnClose = document.getElementById('modal-rider-return-close');
@@ -5004,27 +4876,6 @@ const initDeliveryApp = () => {
     const cleanId = String(orderId || '').trim().replace(/^#/, '');
     const order = list.find(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanId);
     if (!order) return;
-
-    // Enforce 500-Meter Doorstep Geofence Check
-    const dropCoords = getOrderDropCoordinates(order);
-    const hasCustomerCoords = Boolean(dropCoords.hasCustomerCoords && dropCoords.lat && dropCoords.lng);
-    if (hasCustomerCoords) {
-      if (!riderLiveLocation.hasGps || (Date.now() - (riderLiveLocation.lastUpdated || 0) > 180000)) {
-        showToast('📍 Live GPS required: Please wait for a GPS signal to verify you are at the customer doorstep.', 'warning');
-        return;
-      }
-      const distMeters = calculateStraightDistanceMeters(
-        riderLiveLocation.lat,
-        riderLiveLocation.lng,
-        dropCoords.lat,
-        dropCoords.lng
-      );
-      if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
-        const distDisplay = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters}m`;
-        showToast(`📍 Geofence Alert: You are ${distDisplay} away from customer doorstep. Move within 500m of customer or ask Kitchen/Owner to mark Return to Kitchen.`, 'error');
-        return;
-      }
-    }
 
     activeRiderReturnOrder = order;
     isSubmittingRiderReturn = false;
@@ -5062,39 +4913,37 @@ const initDeliveryApp = () => {
       if (isSubmittingRiderReturn || !activeRiderReturnOrder) return;
       const orderId = activeRiderReturnOrder.id;
       const cleanId = String(orderId || '').trim().replace(/^#/, '');
-      const baseReason = riderReturnReasonSelect ? riderReturnReasonSelect.value : 'Customer refused to accept order';
+      const baseReason = riderReturnReasonSelect ? riderReturnReasonSelect.value : 'Vehicle issue / Puncture';
       const note = riderReturnNoteInput ? riderReturnNoteInput.value.trim() : '';
       const fullReason = note ? `${baseReason}: ${note}` : baseReason;
-      const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
 
       isSubmittingRiderReturn = true;
       const origHtml = btnConfirmRiderReturn.innerHTML;
       btnConfirmRiderReturn.disabled = true;
-      btnConfirmRiderReturn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Returning...';
+      btnConfirmRiderReturn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Releasing...';
 
       try {
-        const updateResult = dataService.riderUndeliveredOrder(orderId, {
-          reason: fullReason,
-          riderPin: currentRider.pin,
-          returnToKitchen: true
-        });
-        if (updateResult && updateResult.serverPromise) {
-          await updateResult.serverPromise;
+        const res = await dataService.dropAssignedOrder(orderId, fullReason);
+        if (!res || !res.success) {
+          showToast(res?.error || 'Failed to release order', 'warning');
+          renderPortal();
+          return;
         }
         try { localStorage.removeItem(`quickbite_cnr_start_${cleanId}`); } catch {}
         if (cnrTimerInterval) {
           clearInterval(cnrTimerInterval);
           cnrTimerInterval = null;
         }
+        markRiderStatusAlerted(orderId, 'ready_for_pickup', true);
         closeRiderReturnModal();
-        showToast(`↩️ Order ${orderId} marked for Return to Kitchen (₹0 cash collected).`, 'info');
+        showToast(`✅ Order ${orderId} released back to Ready for Pickup (₹0 payout).`, 'success');
         const remainingParcels = getRiderActiveOrdersList();
-        activeTab = remainingParcels.length > 0 ? 'active' : 'delivered';
+        activeTab = remainingParcels.length > 0 ? 'active' : 'ready';
         persistRiderTab(activeTab);
         updateActiveTabUI();
         renderPortal();
       } catch (err) {
-        showToast(`❌ Could not return parcel: ${err?.message || 'Server error'}`, 'error');
+        showToast(`❌ Could not release order: ${err?.message || 'Server error'}`, 'error');
         renderPortal();
       } finally {
         isSubmittingRiderReturn = false;

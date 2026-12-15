@@ -44,6 +44,16 @@ import {
 } from './securityUtils.js';
 import { initIosPasscodeLock } from './passcodeLockService.js';
 import { requestWakeLock, releaseWakeLock, isWakeLockActive, onWakeLockChange } from './wakeLockService.js';
+import {
+  toAdminLocalDateKey,
+  parseAdminOrderTimestampMs,
+  getAdminOrderCreatedMs,
+  getAdminOrderNumericTotal,
+  getAdminOrderDateBounds,
+  filterOrdersByAdminDate,
+  sortAdminOrders,
+  formatAdminOrderDateTime
+} from './adminOrderUtils.js';
 import './pwa.css';
 
 const initAdminApp = () => {
@@ -576,6 +586,10 @@ const initAdminApp = () => {
   let activeCategoryFilter = 'all';
   let dishSearchQuery = '';
   let activeOrderFilter = 'accepted';
+  let activeOrderDateFilter = 'today'; // 'today' | 'yesterday' | 'custom' | 'all'
+  let activeOrderDateKey = toAdminLocalDateKey(new Date());
+  let activeOrderSort = 'newest'; // 'newest' | 'oldest' | 'amount_desc' | 'amount_asc' | 'status'
+  let isLoadingOlderHistoryForDate = false;
   let orderSearchQuery = '';
   let adminOrdersPage = 1;
   const ADMIN_ORDERS_PER_PAGE = 25;
@@ -1550,8 +1564,18 @@ const initAdminApp = () => {
   // DOM Elements - Orders
   const ordersContainer = document.getElementById('orders-cards-container');
   const ordersEmptyState = document.getElementById('orders-empty-state');
+  const ordersEmptyTitle = document.getElementById('orders-empty-title');
+  const ordersEmptyDesc = document.getElementById('orders-empty-desc');
+  const ordersEmptyActions = document.getElementById('orders-empty-actions');
   const orderSearchInput = document.getElementById('order-search-input');
   const ordersStatusTabs = document.getElementById('orders-status-tabs');
+  const ordersDateBar = document.getElementById('orders-date-bar');
+  const adminOrderDateInput = document.getElementById('admin-order-date-input');
+  const btnOrderDatePrev = document.getElementById('btn-order-date-prev');
+  const btnOrderDateNext = document.getElementById('btn-order-date-next');
+  const ordersDateSummaryPill = document.getElementById('orders-date-summary-pill');
+  const ordersDateSummaryText = document.getElementById('orders-date-summary-text');
+  const adminOrderSortSelect = document.getElementById('admin-order-sort-select');
   const btnRefreshOrders = document.getElementById('btn-refresh-orders');
   const btnCreateOrderDemo = document.getElementById('btn-create-order-demo');
   const btnMockOrderHeader = document.getElementById('btn-mock-order');
@@ -5198,19 +5222,11 @@ const initAdminApp = () => {
   function calculateOrderKPIs(orders) {
     const list = Array.isArray(orders) ? orders.filter(Boolean) : [];
     const visibleOrders = list.filter(o => o.status !== 'pending_payment' && isMainKitchenOrderVisible(o));
-    const total = visibleOrders.length;
-    const accepted = visibleOrders.filter(o => o.status === 'accepted' || o.status === 'pending').length;
-    const cooking = visibleOrders.filter(o => o.status === 'cooking').length;
-    const ready = visibleOrders.filter(o => o.status === 'ready_for_pickup').length;
-    const outForDelivery = visibleOrders.filter(o => o.status === 'on_the_way').length;
-    const delivered = visibleOrders.filter(o => o.status === 'delivered').length;
-    const undelivered = visibleOrders.filter(o => o.status === 'undelivered').length;
-    const cancelled = visibleOrders.filter(o => o.status === 'cancelled').length;
 
     let totalRevenue = 0;
     let todayRevenue = 0;
     const now = new Date();
-    const todayStart = getShiftStartTimeMs(now);
+    const todayStart = getAdminOrderDateBounds('today', '', now.getTime()).startMs;
 
     visibleOrders.forEach(o => {
       // Exclude cancelled and undelivered returned orders from revenue
@@ -5218,12 +5234,30 @@ const initAdminApp = () => {
         const num = parseFloat(String(o.total ?? '0').replace(/[^0-9.]/g, ''));
         if (!isNaN(num)) {
           totalRevenue += num;
-          const rawCreated = o.createdAt ?? o.created_at;
-          const createdMs = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
-          if (!isNaN(createdMs) && createdMs >= todayStart) {
+          const createdMs = getAdminOrderCreatedMs(o);
+          if (createdMs > 0 && createdMs >= todayStart) {
             todayRevenue += num;
           }
         }
+      }
+    });
+
+    // Scope status KPI counts and All Orders pill to the active date filter (default: Today)
+    const dateScopedOrders = filterOrdersByAdminDate(visibleOrders, activeOrderDateFilter, activeOrderDateKey, now.getTime());
+    const total = dateScopedOrders.length;
+    const accepted = dateScopedOrders.filter(o => o.status === 'accepted' || o.status === 'pending').length;
+    const cooking = dateScopedOrders.filter(o => o.status === 'cooking').length;
+    const ready = dateScopedOrders.filter(o => o.status === 'ready_for_pickup').length;
+    const outForDelivery = dateScopedOrders.filter(o => o.status === 'on_the_way').length;
+    const delivered = dateScopedOrders.filter(o => o.status === 'delivered').length;
+    const undelivered = dateScopedOrders.filter(o => o.status === 'undelivered').length;
+    const cancelled = dateScopedOrders.filter(o => o.status === 'cancelled').length;
+
+    let dateRevenue = 0;
+    dateScopedOrders.forEach(o => {
+      if (o.status !== 'cancelled' && o.status !== 'undelivered') {
+        const num = getAdminOrderNumericTotal(o);
+        if (Number.isFinite(num)) dateRevenue += num;
       }
     });
 
@@ -5262,6 +5296,10 @@ const initAdminApp = () => {
     if (kpiTotalRevenue) kpiTotalRevenue.textContent = `₹${Math.round(todayRevenue)}`;
     const revScopeLabel = dataService._hasLoadedFullOrderHistory ? 'Recent History' : 'Last 2 days';
     if (kpiAlltimeRevenue) kpiAlltimeRevenue.textContent = `(${revScopeLabel}: ₹${Math.round(totalRevenue)})`;
+
+    if (typeof syncOrderDateAndSortControlsUI === 'function') {
+      syncOrderDateAndSortControlsUI({ dateTotalCount: total, dateTotalRevenue: dateRevenue });
+    }
 
     updateOrderBadges();
   }
@@ -5476,6 +5514,11 @@ const initAdminApp = () => {
               if (orderSearchInput) orderSearchInput.value = staleId;
               const clearAdminSearchBtn = document.getElementById('btn-clear-admin-order-search');
               if (clearAdminSearchBtn) clearAdminSearchBtn.style.display = 'inline-flex';
+              if (typeof setAdminOrderDateFilter === 'function') {
+                setAdminOrderDateFilter('all', '', { skipRender: true, skipAutoHistory: true });
+              } else {
+                activeOrderDateFilter = 'all';
+              }
               if (typeof setActiveOrderFilter === 'function') {
                 setActiveOrderFilter('all');
               } else {
@@ -5499,7 +5542,11 @@ const initAdminApp = () => {
     }
 
     let filtered = Array.isArray(orders) ? orders.filter(Boolean) : [];
-    filtered = filtered.filter(o => o.status !== 'pending_payment' && isMainKitchenOrderVisible(o));
+    const allVisibleOrders = filtered.filter(o => o.status !== 'pending_payment' && isMainKitchenOrderVisible(o));
+
+    // Date filter (defaults to Today's orders)
+    const dateScopedOrders = filterOrdersByAdminDate(allVisibleOrders, activeOrderDateFilter, activeOrderDateKey, now.getTime());
+    filtered = dateScopedOrders;
 
     // Status filter
     if (activeOrderFilter && activeOrderFilter !== 'all') {
@@ -5514,31 +5561,39 @@ const initAdminApp = () => {
     }
 
     // Search query
+    const matchesOrderSearch = (o, q) => {
+      if (!o) return false;
+      const oid = String(o.id || '').toLowerCase();
+      const dispId = formatDisplayOrderId(o.id, o.pickupCode).toLowerCase();
+      const itemsFromArr = Array.isArray(o.items) ? o.items.map(it => it?.name || '').join(' ').toLowerCase() : '';
+      const items = `${String(o.itemsSummary || '').toLowerCase()} ${itemsFromArr}`;
+      const cname = String(o.customerName || '').toLowerCase();
+      const cphone = String(o.customerPhone || o.phone || '').toLowerCase();
+      const pcode = String(o.pickupCode || '').toLowerCase();
+      const payMethod = (o.paymentMethod || (o.isPaidOnline ? 'online paid' : (o.doorstepUpi ? 'doorstep upi' : 'cod cash'))).toLowerCase();
+      return oid.includes(q) ||
+             dispId.includes(q) ||
+             items.includes(q) ||
+             cname.includes(q) ||
+             cphone.includes(q) ||
+             pcode.includes(q) ||
+             payMethod.includes(q);
+    };
+
     if (orderSearchQuery) {
       const q = String(orderSearchQuery).toLowerCase().trim();
-      filtered = filtered.filter(o => {
-        if (!o) return false;
-        const oid = String(o.id || '').toLowerCase();
-        const dispId = formatDisplayOrderId(o.id, o.pickupCode).toLowerCase();
-        const itemsFromArr = Array.isArray(o.items) ? o.items.map(it => it?.name || '').join(' ').toLowerCase() : '';
-        const items = `${String(o.itemsSummary || '').toLowerCase()} ${itemsFromArr}`;
-        const cname = String(o.customerName || '').toLowerCase();
-        const cphone = String(o.customerPhone || o.phone || '').toLowerCase();
-        const pcode = String(o.pickupCode || '').toLowerCase();
-        const payMethod = (o.paymentMethod || (o.isPaidOnline ? 'online paid' : (o.doorstepUpi ? 'doorstep upi' : 'cod cash'))).toLowerCase();
-        return oid.includes(q) ||
-               dispId.includes(q) ||
-               items.includes(q) ||
-               cname.includes(q) ||
-               cphone.includes(q) ||
-               pcode.includes(q) ||
-               payMethod.includes(q);
-      });
+      filtered = filtered.filter(o => matchesOrderSearch(o, q));
     }
+
+    // Order sorter (newest first by default)
+    filtered = sortAdminOrders(filtered, activeOrderSort);
 
     if (filtered.length === 0) {
       ordersContainer.innerHTML = '';
       ordersEmptyState.style.display = 'block';
+      if (typeof renderAdminOrdersEmptyState === 'function') {
+        renderAdminOrdersEmptyState(allVisibleOrders, dateScopedOrders, matchesOrderSearch);
+      }
       const oldPagination = document.getElementById('admin-orders-pagination');
       if (oldPagination) oldPagination.style.display = 'none';
       checkOverduePendingOrders();
@@ -5557,7 +5612,9 @@ const initAdminApp = () => {
     const pageOrders = filtered.slice(startIndex, endIndex);
 
     ordersContainer.innerHTML = pageOrders.map(order => {
-      const timeAgo = formatTimeAgo(order.createdAt);
+      const orderCreatedTs = getAdminOrderCreatedMs(order) || order.createdAt || order.created_at;
+      const timeAgo = formatTimeAgo(orderCreatedTs);
+      const dateTimeMeta = formatAdminOrderDateTime(orderCreatedTs, now.getTime());
       const statusClass = `status-${order.status || 'accepted'}`;
       let statusLabel = '';
       const rawStatusLabelStr = String(order.statusLabel || '');
@@ -5605,9 +5662,8 @@ const initAdminApp = () => {
 
       // Check if order has been waiting without cooking for > 5 minutes
       const isUnstarted = (order.status || 'accepted') === 'accepted' || order.status === 'pending';
-      const rawCreated = order.createdAt ?? order.created_at;
-      const createdMs = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
-      const ageMs = !isNaN(createdMs) && createdMs > 0 ? Math.max(0, Date.now() - createdMs) : 0;
+      const createdMs = getAdminOrderCreatedMs(order);
+      const ageMs = createdMs > 0 ? Math.max(0, Date.now() - createdMs) : 0;
       const actualAgeMins = Math.floor(ageMs / 60000);
       const isOverdue = isUnstarted && ageMs >= 5 * 60 * 1000;
       const overdueMins = Math.max(5, actualAgeMins);
@@ -5823,6 +5879,15 @@ const initAdminApp = () => {
       }
 
       const isDoorstepWaiting = order.status === 'on_the_way' && order.riderWaitingAtDoorstep;
+      const addrDetails = order.addressDetails || order.address_details || {};
+      const isBagReturnRequired = order.status === 'ready_for_pickup' && Boolean(addrDetails.bagReturnRequired || addrDetails.releasedAfterPickupBy || addrDetails.lastReleasedFromStatus === 'on_the_way');
+      const releasedByName = String(addrDetails.lastReleasedBy || '').trim();
+      const bagReturnAlertHtml = isBagReturnRequired ? `
+        <div class="badge-bag-return-required" style="background:#FFFBEB; border:1.5px solid #F59E0B; color:#92400E; padding:8px 12px; border-radius:8px; margin:8px 0; font-size:0.82rem; font-weight:700; display:flex; align-items:center; gap:6px;">
+          <i class="fa-solid fa-triangle-exclamation" style="color:#D97706;"></i>
+          <span>Bag Released On-The-Road${releasedByName ? ` (${escapeHtml(releasedByName)})` : ''} — Verify Parcel Returned</span>
+        </div>
+      ` : '';
       const doorstepWaitingBadgeHtml = isDoorstepWaiting ? `
         <div class="badge-doorstep-waiting" style="background:#FFFBEB; border:1.5px solid #FDE68A; color:#92400E; padding:8px 12px; border-radius:8px; margin:8px 0; font-size:0.82rem; font-weight:700; display:flex; align-items:center; justify-content:space-between; gap:8px;">
           <span><i class="fa-solid fa-hourglass-half fa-spin" style="color:#D97706; margin-right:4px;"></i> ⚠️ Rider Waiting at Doorstep (Customer Unreachable)</span>
@@ -5905,16 +5970,16 @@ const initAdminApp = () => {
         totalLabel = order.status === 'delivered' ? 'Total Paid' : 'To Collect';
       }
 
-      // Kitchen Urgency Timer
+      // Kitchen Urgency Timer & Order Date/Time Display
       let timeClass = 'order-time-tag';
-      let timeDisplay = timeAgo;
+      let timeDisplay = `${dateTimeMeta.dateTimeCompact} · ${timeAgo}`;
       if (isUnstarted) {
         if (actualAgeMins >= 5) {
           timeClass = 'order-time-tag time-urgent';
-          timeDisplay = `⚠️ Waiting ${actualAgeMins}m!`;
+          timeDisplay = `⚠️ Waiting ${actualAgeMins}m! · ${dateTimeMeta.dateTimeCompact}`;
         } else if (actualAgeMins >= 3) {
           timeClass = 'order-time-tag time-warning';
-          timeDisplay = `🕒 ${timeAgo} (Prepare soon)`;
+          timeDisplay = `🕒 ${dateTimeMeta.dateTimeCompact} · ${timeAgo} (Prepare soon)`;
         }
       }
 
@@ -5979,7 +6044,7 @@ const initAdminApp = () => {
                     <span class="status-pulse-dot"></span>
                     ${safeStatusLabel}
                   </span>
-                  <span class="${timeClass}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</span>
+                  <span class="${timeClass}" title="Placed ${escapeHtml(dateTimeMeta.fullLabel)}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</span>
                 </div>
                 ${overdueBadgeHtml}
               </div>
@@ -6009,6 +6074,7 @@ const initAdminApp = () => {
             </div>
 
             ${compactActiveRiderRowHtml}
+            ${bagReturnAlertHtml}
             ${doorstepWaitingBadgeHtml}
             ${undeliveredReasonHtml}
             ${compactCodUtilityRowHtml}
@@ -6046,7 +6112,7 @@ const initAdminApp = () => {
             <div class="order-card-header-left">
               <div class="order-id-label">${escapeHtml(displayOrderId)}</div>
               ${bagBadgeHtml}
-              <div class="${timeClass}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</div>
+              <div class="${timeClass}" title="Placed ${escapeHtml(dateTimeMeta.fullLabel)}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</div>
               ${overdueBadgeHtml}
             </div>
             <div class="order-card-header-right">
@@ -6062,6 +6128,7 @@ const initAdminApp = () => {
           </div>
 
           ${riderTagHtml}
+          ${bagReturnAlertHtml}
           ${doorstepWaitingBadgeHtml}
           ${undeliveredReasonHtml}
 
@@ -6359,7 +6426,9 @@ const initAdminApp = () => {
 
     if (orderModalTimeSub) {
       const riderStr = order.assignedRiderName ? ` • 🏍️ Rider: ${order.assignedRiderName}` : ' • 📦 Waiting for Rider Pickup';
-      orderModalTimeSub.textContent = `Placed ${formatTimeAgo(order.createdAt)}${riderStr}`;
+      const orderCreatedTs = getAdminOrderCreatedMs(order) || order.createdAt || order.created_at;
+      const placedDateStr = formatAdminOrderDateTime(orderCreatedTs).fullLabel;
+      orderModalTimeSub.textContent = `Placed ${placedDateStr} (${formatTimeAgo(orderCreatedTs)})${riderStr}`;
     }
 
     const rawAddrs = dataService.getAllAddressesRaw();
@@ -7679,6 +7748,292 @@ const initAdminApp = () => {
     return `${days}d ago`;
   }
 
+  function syncOrderDateAndSortControlsUI({ dateTotalCount = 0, dateTotalRevenue = 0 } = {}) {
+    const now = Date.now();
+    const todayKey = toAdminLocalDateKey(now);
+    const yesterdayDate = new Date(now);
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterdayKey = toAdminLocalDateKey(yesterdayDate);
+
+    if (activeOrderDateFilter === 'today') {
+      activeOrderDateKey = todayKey;
+    } else if (activeOrderDateFilter === 'yesterday') {
+      activeOrderDateKey = yesterdayKey;
+    }
+
+    if (ordersDateBar) {
+      ordersDateBar.querySelectorAll('.orders-date-pill[data-date-mode]').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-date-mode') === activeOrderDateFilter);
+      });
+    }
+
+    if (adminOrderDateInput) {
+      adminOrderDateInput.max = todayKey;
+      const targetVal = activeOrderDateFilter === 'all'
+        ? ''
+        : (activeOrderDateFilter === 'today'
+          ? todayKey
+          : (activeOrderDateFilter === 'yesterday' ? yesterdayKey : activeOrderDateKey));
+      if (document.activeElement !== adminOrderDateInput && adminOrderDateInput.value !== targetVal) {
+        adminOrderDateInput.value = targetVal;
+      }
+      adminOrderDateInput.classList.toggle('is-custom-date', activeOrderDateFilter === 'custom');
+    }
+
+    if (btnOrderDateNext) {
+      const atOrPastToday = activeOrderDateFilter === 'today' ||
+        activeOrderDateFilter === 'all' ||
+        (activeOrderDateFilter === 'custom' && activeOrderDateKey >= todayKey);
+      btnOrderDateNext.disabled = atOrPastToday;
+    }
+
+    if (adminOrderSortSelect && adminOrderSortSelect.value !== activeOrderSort) {
+      adminOrderSortSelect.value = activeOrderSort;
+    }
+
+    if (ordersDateSummaryText) {
+      if (isLoadingOlderHistoryForDate) {
+        ordersDateSummaryText.textContent = 'Loading older history...';
+        if (ordersDateSummaryPill) ordersDateSummaryPill.classList.add('is-loading');
+      } else {
+        if (ordersDateSummaryPill) ordersDateSummaryPill.classList.remove('is-loading');
+        const bounds = getAdminOrderDateBounds(activeOrderDateFilter, activeOrderDateKey, now);
+        const scopeLabel = activeOrderDateFilter === 'all'
+          ? (dataService._hasLoadedFullOrderHistory ? 'All Loaded Dates' : 'Last 2 Days')
+          : bounds.shortLabel;
+        const countWord = dateTotalCount === 1 ? 'order' : 'orders';
+        const revNum = Math.round(Number(dateTotalRevenue) || 0);
+        ordersDateSummaryText.textContent = `${scopeLabel} • ${dateTotalCount} ${countWord} • ₹${revNum.toLocaleString('en-IN')}`;
+      }
+    }
+  }
+
+  function autoPromoteHistoricalEmptyAcceptedFilter() {
+    if (activeOrderFilter !== 'accepted' || activeOrderDateFilter === 'today') return;
+    const allOrders = dataService.getOrders();
+    const visibleOrders = (Array.isArray(allOrders) ? allOrders.filter(Boolean) : [])
+      .filter(o => o.status !== 'pending_payment' && isMainKitchenOrderVisible(o));
+    const dateScoped = filterOrdersByAdminDate(visibleOrders, activeOrderDateFilter, activeOrderDateKey, Date.now());
+    const hasAcceptedOrPending = dateScoped.some(o => o.status === 'accepted' || o.status === 'pending');
+    if (dateScoped.length > 0 && !hasAcceptedOrPending) {
+      activeOrderFilter = 'all';
+      document.querySelectorAll('.orders-kpi-grid .kpi-card[data-filter]').forEach(c => {
+        c.classList.toggle('active', c.getAttribute('data-filter') === 'all');
+      });
+      const btnAllOrdersEl = document.getElementById('btn-filter-all-orders');
+      if (btnAllOrdersEl) btnAllOrdersEl.classList.add('active');
+      if (ordersStatusTabs) {
+        ordersStatusTabs.querySelectorAll('.order-filter-tab').forEach(t => {
+          t.classList.toggle('active', t.getAttribute('data-filter') === 'all');
+        });
+      }
+    }
+  }
+
+  function maybeAutoLoadHistoryForDate(mode, dateKey) {
+    if (mode !== 'custom' && mode !== 'yesterday') return;
+    if (dataService._hasLoadedFullOrderHistory || typeof dataService.loadOrderHistory !== 'function') return;
+    if (isLoadingOlderHistoryForDate) return;
+    const now = Date.now();
+    const bounds = getAdminOrderDateBounds(mode, dateKey, now);
+    // Live recent sync covers ~52 hours; auto-load full history when browsing older dates
+    if (bounds.startMs < (now - 50 * 60 * 60 * 1000)) {
+      isLoadingOlderHistoryForDate = true;
+      syncOrderDateAndSortControlsUI();
+      dataService.loadOrderHistory(true)
+        .then(() => {
+          if (dataService._hasLoadedFullOrderHistory) {
+            const histBtn = document.getElementById('btn-load-older-orders');
+            if (histBtn) {
+              histBtn.disabled = true;
+              histBtn.innerHTML = '<i class="fa-solid fa-check"></i> History Loaded';
+            }
+            autoPromoteHistoricalEmptyAcceptedFilter();
+          } else {
+            showToast('Could not reach server to load older history.', 'warning');
+          }
+        })
+        .catch(() => {
+          showToast('Could not load older history for this date.', 'warning');
+        })
+        .finally(() => {
+          isLoadingOlderHistoryForDate = false;
+          renderOrders();
+          updateOrderBadges();
+        });
+    }
+  }
+
+  function setAdminOrderDateFilter(mode, customDateKey = '', { skipRender = false, skipAutoHistory = false } = {}) {
+    const now = Date.now();
+    const todayKey = toAdminLocalDateKey(now);
+    const yestDate = new Date(now);
+    yestDate.setDate(yestDate.getDate() - 1);
+    const yesterdayKey = toAdminLocalDateKey(yestDate);
+
+    let nextMode = ['today', 'yesterday', 'custom', 'all'].includes(mode) ? mode : 'today';
+    let nextKey = String(customDateKey || '').trim();
+
+    if (nextMode === 'custom') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(nextKey)) {
+        nextMode = 'today';
+        nextKey = todayKey;
+      } else if (nextKey === todayKey) {
+        nextMode = 'today';
+      } else if (nextKey === yesterdayKey) {
+        nextMode = 'yesterday';
+      } else if (nextKey > todayKey) {
+        nextMode = 'today';
+        nextKey = todayKey;
+      }
+    } else if (nextMode === 'today') {
+      nextKey = todayKey;
+    } else if (nextMode === 'yesterday') {
+      nextKey = yesterdayKey;
+    } else {
+      nextKey = '';
+    }
+
+    activeOrderDateFilter = nextMode;
+    activeOrderDateKey = nextKey;
+    adminOrdersPage = 1;
+
+    if (activeOrderDateFilter !== 'today' && !skipRender) {
+      autoPromoteHistoricalEmptyAcceptedFilter();
+    }
+
+    if (!skipAutoHistory) {
+      maybeAutoLoadHistoryForDate(activeOrderDateFilter, activeOrderDateKey);
+    }
+
+    if (!skipRender) {
+      renderOrders();
+    } else {
+      syncOrderDateAndSortControlsUI();
+    }
+  }
+
+  function stepAdminOrderDate(deltaDays) {
+    const nowDate = new Date();
+    const todayKey = toAdminLocalDateKey(nowDate);
+    if (activeOrderDateFilter === 'all') {
+      setAdminOrderDateFilter(deltaDays < 0 ? 'yesterday' : 'today');
+      return;
+    }
+    const yestDate = new Date(nowDate);
+    yestDate.setDate(yestDate.getDate() - 1);
+    const baseKey = activeOrderDateFilter === 'today'
+      ? todayKey
+      : (activeOrderDateFilter === 'yesterday'
+        ? toAdminLocalDateKey(yestDate)
+        : (activeOrderDateKey || todayKey));
+    const [yyyy, mm, dd] = baseKey.split('-').map(Number);
+    if (!yyyy || !mm || !dd) {
+      setAdminOrderDateFilter('today');
+      return;
+    }
+    const stepped = new Date(yyyy, mm - 1, dd + deltaDays);
+    const nextKey = toAdminLocalDateKey(stepped);
+    if (deltaDays > 0 && nextKey > todayKey) return;
+    if (nextKey > todayKey) {
+      setAdminOrderDateFilter('today');
+      return;
+    }
+    setAdminOrderDateFilter('custom', nextKey);
+  }
+
+  function renderAdminOrdersEmptyState(allVisibleOrders, dateScopedOrders, matchesSearchFn) {
+    if (!ordersEmptyTitle || !ordersEmptyDesc || !ordersEmptyActions) return;
+    const now = Date.now();
+    const bounds = getAdminOrderDateBounds(activeOrderDateFilter, activeOrderDateKey, now);
+    const statusNames = {
+      all: 'All',
+      accepted: 'Accepted',
+      cooking: 'Preparing',
+      ready_for_pickup: 'Ready to Dispatch',
+      on_the_way: 'Dispatched',
+      delivered: 'Delivered',
+      undelivered: 'Undelivered',
+      cancelled: 'Cancelled'
+    };
+    const filterName = statusNames[activeOrderFilter] || 'Selected';
+    const actionsHtml = [];
+
+    if (isLoadingOlderHistoryForDate) {
+      ordersEmptyTitle.textContent = `Loading Orders for ${bounds.label}...`;
+      ordersEmptyDesc.textContent = 'Fetching older order history from the server. Please wait a moment.';
+      ordersEmptyActions.innerHTML = '';
+      ordersEmptyActions.style.display = 'none';
+      return;
+    }
+
+    if (orderSearchQuery) {
+      const q = String(orderSearchQuery).toLowerCase().trim();
+      const crossMatches = allVisibleOrders.filter(o => matchesSearchFn(o, q)).length;
+      ordersEmptyTitle.textContent = 'No Matching Orders Found';
+      if (crossMatches > 0 && (activeOrderDateFilter !== 'all' || activeOrderFilter !== 'all')) {
+        ordersEmptyDesc.textContent = `No matches for "${orderSearchQuery}" in ${bounds.shortLabel} (${filterName}), but ${crossMatches} match${crossMatches === 1 ? '' : 'es'} exist across all dates & statuses.`;
+        actionsHtml.push(`<button type="button" class="btn-empty-reset-filter" data-empty-action="show-all-matches"><i class="fa-solid fa-magnifying-glass"></i> Show All Matches (${crossMatches})</button>`);
+      } else {
+        ordersEmptyDesc.textContent = `No orders matched "${orderSearchQuery}". Try another Order ID, customer name, or clear search.`;
+      }
+      actionsHtml.push(`<button type="button" class="btn-empty-reset-filter is-secondary" data-empty-action="clear-search"><i class="fa-solid fa-xmark"></i> Clear Search</button>`);
+    } else if (activeOrderFilter !== 'all' && dateScopedOrders.length > 0) {
+      ordersEmptyTitle.textContent = `No ${filterName} Orders • ${bounds.shortLabel}`;
+      ordersEmptyDesc.textContent = `${dateScopedOrders.length} order${dateScopedOrders.length === 1 ? ' is' : 's are'} in other statuses for ${bounds.shortLabel}.`;
+      actionsHtml.push(`<button type="button" class="btn-empty-reset-filter" data-empty-action="show-all-status"><i class="fa-solid fa-layer-group"></i> View All ${bounds.shortLabel} Orders (${dateScopedOrders.length})</button>`);
+    } else if (activeOrderDateFilter === 'today') {
+      ordersEmptyTitle.textContent = 'No Orders Today Yet';
+      if (allVisibleOrders.length > 0) {
+        ordersEmptyDesc.textContent = `Showing today's orders by default. ${allVisibleOrders.length} recent order${allVisibleOrders.length === 1 ? '' : 's'} are available in previous days.`;
+        actionsHtml.push(`<button type="button" class="btn-empty-reset-filter" data-empty-action="show-yesterday"><i class="fa-solid fa-clock-rotate-left"></i> View Yesterday</button>`);
+        actionsHtml.push(`<button type="button" class="btn-empty-reset-filter is-secondary" data-empty-action="show-all-dates">Show All Loaded (${allVisibleOrders.length})</button>`);
+      } else {
+        ordersEmptyDesc.textContent = 'Live customer orders placed on your storefront will appear here automatically in real time.';
+      }
+    } else {
+      ordersEmptyTitle.textContent = `No Orders • ${bounds.label}`;
+      ordersEmptyDesc.textContent = activeOrderDateFilter === 'all'
+        ? 'No orders found in loaded history.'
+        : `No orders were recorded on ${bounds.label}.`;
+      actionsHtml.push(`<button type="button" class="btn-empty-reset-filter" data-empty-action="show-today"><i class="fa-solid fa-calendar-day"></i> Back to Today</button>`);
+    }
+
+    if (actionsHtml.length > 0) {
+      ordersEmptyActions.innerHTML = actionsHtml.join('');
+      ordersEmptyActions.style.display = 'flex';
+      ordersEmptyActions.querySelectorAll('[data-empty-action]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const act = btn.getAttribute('data-empty-action');
+          if (act === 'show-all-status') {
+            setActiveOrderFilter('all');
+          } else if (act === 'show-yesterday') {
+            setAdminOrderDateFilter('yesterday', '', { skipRender: true });
+            setActiveOrderFilter('all');
+          } else if (act === 'show-all-dates') {
+            setAdminOrderDateFilter('all', '', { skipRender: true });
+            setActiveOrderFilter('all');
+          } else if (act === 'show-today') {
+            setAdminOrderDateFilter('today');
+          } else if (act === 'show-all-matches') {
+            setAdminOrderDateFilter('all', '', { skipRender: true, skipAutoHistory: true });
+            setActiveOrderFilter('all');
+          } else if (act === 'clear-search') {
+            if (orderSearchInput) orderSearchInput.value = '';
+            orderSearchQuery = '';
+            const clearBtn = document.getElementById('btn-clear-admin-order-search');
+            if (clearBtn) clearBtn.style.display = 'none';
+            adminOrdersPage = 1;
+            renderOrders();
+          }
+        });
+      });
+    } else {
+      ordersEmptyActions.innerHTML = '';
+      ordersEmptyActions.style.display = 'none';
+    }
+  }
+
   function setActiveOrderFilter(targetFilter) {
     activeOrderFilter = targetFilter || 'accepted';
     adminOrdersPage = 1;
@@ -7702,6 +8057,50 @@ const initAdminApp = () => {
     }
 
     renderOrders();
+  }
+
+  // Date selector controls (Today / Yesterday / All Dates + Date Input + Prev/Next)
+  if (ordersDateBar) {
+    ordersDateBar.querySelectorAll('.orders-date-pill[data-date-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-date-mode');
+        if (mode) setAdminOrderDateFilter(mode);
+      });
+    });
+  }
+  if (adminOrderDateInput) {
+    adminOrderDateInput.value = activeOrderDateKey;
+    adminOrderDateInput.max = toAdminLocalDateKey(Date.now());
+    const dateInputWrap = adminOrderDateInput.closest('.orders-date-input-wrap');
+    if (dateInputWrap) {
+      dateInputWrap.addEventListener('click', (e) => {
+        if (e.target !== adminOrderDateInput && typeof adminOrderDateInput.showPicker === 'function') {
+          try { adminOrderDateInput.showPicker(); } catch {}
+        }
+      });
+    }
+    adminOrderDateInput.addEventListener('change', () => {
+      const picked = (adminOrderDateInput.value || '').trim();
+      if (!picked) {
+        setAdminOrderDateFilter('all');
+      } else {
+        setAdminOrderDateFilter('custom', picked);
+      }
+    });
+  }
+  if (btnOrderDatePrev) {
+    btnOrderDatePrev.addEventListener('click', () => stepAdminOrderDate(-1));
+  }
+  if (btnOrderDateNext) {
+    btnOrderDateNext.addEventListener('click', () => stepAdminOrderDate(1));
+  }
+  if (adminOrderSortSelect) {
+    adminOrderSortSelect.value = activeOrderSort;
+    adminOrderSortSelect.addEventListener('change', () => {
+      activeOrderSort = adminOrderSortSelect.value || 'newest';
+      adminOrdersPage = 1;
+      renderOrders();
+    });
   }
 
   // Interactive KPI Cards: Tap any KPI card (Accepted, Preparing, Ready, Dispatched, Delivered, Cancelled)
@@ -7798,10 +8197,20 @@ const initAdminApp = () => {
       btnLoadOlderOrders.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading...';
       try {
         await dataService.loadOrderHistory(true);
+        if (activeOrderDateFilter === 'today') {
+          setAdminOrderDateFilter('all', '', { skipRender: true, skipAutoHistory: true });
+        }
+        autoPromoteHistoricalEmptyAcceptedFilter();
         renderOrders();
         updateOrderBadges();
-        btnLoadOlderOrders.innerHTML = '<i class="fa-solid fa-check"></i> History Loaded';
-        showToast(`📜 Loaded ${dataService.getOrders().length} orders (including older history)`, 'success');
+        if (dataService._hasLoadedFullOrderHistory) {
+          btnLoadOlderOrders.innerHTML = '<i class="fa-solid fa-check"></i> History Loaded';
+          showToast(`📜 Loaded ${dataService.getOrders().length} orders (showing all loaded dates)`, 'success');
+        } else {
+          btnLoadOlderOrders.disabled = false;
+          btnLoadOlderOrders.innerHTML = origHtml;
+          showToast('Could not load older history from server right now.', 'warning');
+        }
       } catch {
         btnLoadOlderOrders.disabled = false;
         btnLoadOlderOrders.innerHTML = origHtml;
@@ -8510,6 +8919,9 @@ const initAdminApp = () => {
       const targetOrder = (normDisplayedId && ringingOrdersQueue.find(o => o && String(o.id || '').trim().replace(/^#/, '') === normDisplayedId)) || ringingOrdersQueue[0] || ringingOrdersQueue[ringingOrdersQueue.length - 1];
       const targetId = targetOrder?.id || rawBannerId || displayedId;
       stopKitchenAlarm(true, { orderId: targetId });
+      if (activeOrderDateFilter !== 'today') {
+        setAdminOrderDateFilter('today', '', { skipRender: true, skipAutoHistory: true });
+      }
       switchView('view-orders');
       if (targetId) {
         setTimeout(() => {

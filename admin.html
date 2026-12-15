@@ -868,7 +868,7 @@
         </div>
       </div>
 
-      <!-- Orders Filter & Search Bar -->
+      <!-- Orders Filter, Date Selector, Sorter & Search Bar -->
       <div class="orders-filter-bar">
         <div class="orders-status-tabs" id="orders-status-tabs" style="display: none !important;">
           <button class="order-filter-tab active" data-filter="accepted">Accepted</button>
@@ -880,12 +880,60 @@
           <button class="order-filter-tab" data-filter="cancelled" style="color: #DC2626;">❌ Cancelled</button>
         </div>
 
-        <div class="orders-search-input-wrap">
-          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-          <input type="text" id="order-search-input" aria-label="Search orders by Order ID, customer, items, or payment mode" placeholder="Search by Order ID (#QB-..), customer, items, or COD/Online...">
-          <button type="button" id="btn-clear-admin-order-search" class="btn-clear-search" aria-label="Clear order search" title="Clear search" style="display: none;">
-            <i class="fa-solid fa-xmark"></i>
-          </button>
+        <!-- Date Selector & Summary Strip (Defaults to Today's Orders) -->
+        <div class="orders-date-bar" id="orders-date-bar">
+          <div class="orders-date-presets" role="group" aria-label="Filter orders by date">
+            <button type="button" class="orders-date-pill active" data-date-mode="today" id="btn-order-date-today" title="Show only today's orders">
+              <span class="date-live-dot" aria-hidden="true"></span> Today
+            </button>
+            <button type="button" class="orders-date-pill" data-date-mode="yesterday" id="btn-order-date-yesterday" title="Show yesterday's orders">
+              Yesterday
+            </button>
+            <button type="button" class="orders-date-pill" data-date-mode="all" id="btn-order-date-all" title="Show orders across all loaded dates">
+              All Dates
+            </button>
+          </div>
+
+          <div class="orders-date-picker-group">
+            <button type="button" class="btn-order-date-step" id="btn-order-date-prev" title="Previous day" aria-label="Previous day">
+              <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+            </button>
+            <label class="orders-date-input-wrap" for="admin-order-date-input" title="Select any date to view orders">
+              <i class="fa-regular fa-calendar-days" aria-hidden="true"></i>
+              <input type="date" id="admin-order-date-input" aria-label="Select orders date">
+            </label>
+            <button type="button" class="btn-order-date-step" id="btn-order-date-next" title="Next day" aria-label="Next day">
+              <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+            </button>
+          </div>
+
+          <div class="orders-date-summary-pill" id="orders-date-summary-pill" aria-live="polite">
+            <i class="fa-regular fa-calendar-check" aria-hidden="true"></i>
+            <span id="orders-date-summary-text">Today • 0 orders</span>
+          </div>
+        </div>
+
+        <!-- Search + Order Sorter Row -->
+        <div class="orders-search-sort-row">
+          <div class="orders-search-input-wrap">
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <input type="text" id="order-search-input" aria-label="Search orders by Order ID, customer, items, or payment mode" placeholder="Search by Order ID (#QB-..), customer, items, or COD/Online...">
+            <button type="button" id="btn-clear-admin-order-search" class="btn-clear-search" aria-label="Clear order search" title="Clear search" style="display: none;">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+
+          <label class="orders-sort-wrap" for="admin-order-sort-select" title="Sort visible orders">
+            <i class="fa-solid fa-arrow-down-wide-short" aria-hidden="true"></i>
+            <span class="orders-sort-label">Sort:</span>
+            <select id="admin-order-sort-select" class="orders-sort-select" aria-label="Sort orders">
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="amount_desc">Amount: High → Low</option>
+              <option value="amount_asc">Amount: Low → High</option>
+              <option value="status">Stage Priority</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -943,8 +991,9 @@
       <!-- Empty state when no orders exist -->
       <div class="orders-empty-state" id="orders-empty-state" style="display: none;">
         <div class="empty-icon">📦</div>
-        <h3>No Customer Orders Yet</h3>
-        <p>Live customer orders placed on your storefront will appear here automatically in real time.</p>
+        <h3 id="orders-empty-title">No Customer Orders Yet</h3>
+        <p id="orders-empty-desc">Live customer orders placed on your storefront will appear here automatically in real time.</p>
+        <div class="orders-empty-actions" id="orders-empty-actions" style="display: none;"></div>
       </div>
 
     </section>

@@ -28,6 +28,7 @@ const PUSH_MAJOR_STAGES = new Set([
   'ready_for_pickup',
   'on_the_way',
   'delivered',
+  'undelivered',
   'cancelled'
 ]);
 
@@ -493,6 +494,7 @@ export function buildOrderStagePushPayload({
   status = '',
   prevStatus = '',
   isEtaRefresh = false,
+  isDoorstepWait = false,
   riderName = '',
   etaMins = null
 } = {}) {
@@ -521,6 +523,23 @@ export function buildOrderStagePushPayload({
 
   if (!PUSH_MAJOR_STAGES.has(nextStatus)) {
     return null;
+  }
+
+  if (isDoorstepWait && nextStatus === 'on_the_way') {
+    return {
+      title: `Rider at Your Door · #${shortId}`,
+      body: riderFirstName
+        ? `Rider ${riderFirstName} is waiting at your doorstep. Returning to kitchen in 7 mins if unanswered.`
+        : 'Your delivery partner is waiting at your doorstep. Returning to kitchen in 7 mins if unanswered.',
+      icon: DEFAULT_PUSH_ICON,
+      badge: DEFAULT_PUSH_BADGE,
+      tag,
+      renotify: true,
+      silent: false,
+      url,
+      orderId: cleanOrderId,
+      status: nextStatus
+    };
   }
 
   if (effectiveEtaRefresh) {
@@ -582,6 +601,10 @@ export function buildOrderStagePushPayload({
     case 'delivered':
       title = 'Order Delivered!';
       body = 'Enjoy your meal from Savera Paradise';
+      break;
+    case 'undelivered':
+      title = `Order Returned to Kitchen · #${shortId}`;
+      body = 'Delivery partner waited 7 mins at your doorstep with no response. Parcel returned to kitchen.';
       break;
     case 'cancelled': {
       title = 'Order Cancelled';
@@ -910,6 +933,7 @@ export async function notifyOrderStatusPush({
   status = '',
   prevStatus = '',
   isEtaRefresh = false,
+  isDoorstepWait = false,
   riderName = '',
   etaMins = null,
   env = null,
@@ -926,6 +950,7 @@ export async function notifyOrderStatusPush({
       status,
       prevStatus,
       isEtaRefresh,
+      isDoorstepWait,
       riderName,
       etaMins
     });
