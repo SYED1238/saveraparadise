@@ -430,6 +430,7 @@ public class WebAppInterface {
         try {
             if (!isCurrentOriginTrusted()) return;
             OrderMonitorService.syncDutyServiceLifecycle(context, onDuty);
+            MainActivity.onRiderDutyChanged(onDuty);
         } catch (Exception ignored) {}
     }
 
@@ -608,6 +609,55 @@ public class WebAppInterface {
         try {
             if (!isCurrentOriginTrusted()) return;
             MainActivity.triggerNativeGpsEnablePrompt();
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public String getLastNativeLocationJson() {
+        try {
+            if (!isCurrentOriginTrusted()) return null;
+            return MainActivity.getLastRiderNativeGpsJson();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @JavascriptInterface
+    public void requestNativeLocationFix() {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            MainActivity.triggerImmediateNativeLocationFix();
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public int getAppVersionCode() {
+        try {
+            android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return (int) info.getLongVersionCode();
+            }
+            return info.versionCode;
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    @JavascriptInterface
+    public String getAppVersionName() {
+        try {
+            android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            return info != null && info.versionName != null ? info.versionName : "";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public void checkPlayStoreUpdate() {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            MainActivity.triggerPlayStoreUpdateCheck();
         } catch (Exception ignored) {}
     }
 

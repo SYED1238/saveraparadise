@@ -162,7 +162,39 @@ test('RIDER LIVE GPS TURN-ON PROMPT, ERROR CLASSIFICATION & AUTO-RETRY SUITE', a
     assert.match(
       deliveryJs,
       /if \(!acceptPositionFix\(pos\)\)\s*\{\s*\/\/[^\n]*\s*applyGpsFailureState\('acquiring'\);\s*\}/s,
-      'Coarse >500m fallback fixes must classify as acquiring instead of gps_off in browser/PWA'
+      'Coarse >1000m fallback fixes must classify as acquiring instead of gps_off in browser/PWA'
     );
+  });
+
+  await t.test('12. Persistent auto-pair: Android FusedLocation streaming, PROVIDERS_CHANGED BroadcastReceiver, indoor stability & Play Store auto-update', () => {
+    // 1. MainActivity streams FusedLocationProviderClient in foreground & tracks OS Location toggle in real time
+    assert.match(mainActivityJava, /LocationManager\.PROVIDERS_CHANGED_ACTION/, 'MainActivity must subscribe to LocationManager.PROVIDERS_CHANGED_ACTION');
+    assert.match(mainActivityJava, /Context\.RECEIVER_NOT_EXPORTED/, 'Android 13+ BroadcastReceiver must specify RECEIVER_NOT_EXPORTED');
+    assert.match(mainActivityJava, /startRiderFusedLocationUpdates\s*\(/, 'MainActivity must start continuous FusedLocation updates');
+    assert.match(mainActivityJava, /stopRiderFusedLocationUpdates\s*\(/, 'MainActivity must pause FusedLocation updates in onPause / off-duty');
+    assert.match(mainActivityJava, /window\.__onNativeLocationFix/, 'MainActivity must dispatch FusedLocation fixes into WebView');
+    assert.match(mainActivityJava, /window\.__onNativeGpsDisabled/, 'MainActivity must immediately notify WebView when Location toggle turns OFF');
+    assert.match(mainActivityJava, /triggerPlayStoreUpdateCheck\s*\(/, 'MainActivity must expose Play Store update trigger');
+    assert.match(mainActivityJava, /AppUpdateType\.FLEXIBLE/, 'MainActivity must support FLEXIBLE Play update fallback');
+
+    // 2. WebAppInterface exposes native FusedLocation snapshot/trigger, version helpers & Play update trigger cleanly
+    assert.match(webAppInterfaceJava, /@JavascriptInterface\s+public\s+String\s+getLastNativeLocationJson\(\)/);
+    assert.match(webAppInterfaceJava, /@JavascriptInterface\s+public\s+void\s+requestNativeLocationFix\(\)/);
+    assert.match(webAppInterfaceJava, /@JavascriptInterface\s+public\s+int\s+getAppVersionCode\(\)/);
+    assert.match(webAppInterfaceJava, /@JavascriptInterface\s+public\s+String\s+getAppVersionName\(\)/);
+    assert.match(webAppInterfaceJava, /@JavascriptInterface\s+public\s+void\s+checkPlayStoreUpdate\(\)/);
+
+    // 3. delivery.js auto-pairs on permission/toggle changes, stays paired indoors (<=1000m) and disconnects cleanly when Location turns OFF
+    assert.match(deliveryJs, /window\.__onNativeLocationFix\s*=/);
+    assert.match(deliveryJs, /window\.__onNativeGpsDisabled\s*=/);
+    assert.match(deliveryJs, /window\.__onNativePermissionResult\s*=/);
+    assert.match(deliveryJs, /function\s+initBrowserGeoPermissionWatcher\(\)/);
+    assert.match(deliveryJs, /function\s+startNativeOsLocationMonitor\(\)/);
+    assert.match(deliveryJs, /function\s+isNativeOsLocationReady\(\)/);
+    assert.match(deliveryJs, /accuracy\s*<=\s*1000\s*&&\s*\(isNativeOsLocationReady\(\)/);
+    assert.match(deliveryJs, /window\.AndroidNative\.checkPlayStoreUpdate\(\)/);
+
+    // 4. build.gradle bumps rider versionCode to 20 (1.2.8) so existing Play Store v1.2.7 auto-updates cleanly
+    assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 20[\s\S]*versionName "1\.2\.8"/);
   });
 });

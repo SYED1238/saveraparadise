@@ -387,14 +387,14 @@ describe('FoodBliz Rider Live Notification, Instant Accept GPS & Progress Bar Su
     }
   });
 
-  test('3. Gradle bumps ONLY rider flavor to 19 / 1.2.7 and rider AndroidManifest stays Play-Store safe with POST_PROMOTED_NOTIFICATIONS', () => {
+  test('3. Gradle bumps ONLY rider flavor to 20 / 1.2.8 and rider AndroidManifest stays Play-Store safe with POST_PROMOTED_NOTIFICATIONS', () => {
     const buildGradle = fs.readFileSync(path.join(ROOT, 'android/app/build.gradle'), 'utf8');
     const riderManifest = fs.readFileSync(path.join(ROOT, 'android/app/src/rider/AndroidManifest.xml'), 'utf8');
 
-    // Rider bumped to 19 / 1.2.7
+    // Rider bumped to 20 / 1.2.8
     assert.match(
       buildGradle,
-      /rider\s*\{[\s\S]*?applicationId\s+"com\.foodbliz\.rider"[\s\S]*?versionCode\s+19[\s\S]*?versionName\s+"1\.2\.7"/
+      /rider\s*\{[\s\S]*?applicationId\s+"com\.foodbliz\.rider"[\s\S]*?versionCode\s+20[\s\S]*?versionName\s+"1\.2\.8"/
     );
     // Other flavors untouched
     assert.match(buildGradle, /kitchenPlay\s*\{[\s\S]*?versionCode\s+4[\s\S]*?versionName\s+"1\.0\.3"/);

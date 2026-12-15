@@ -7,8 +7,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -56,7 +58,9 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.google.android.gms.common.api.ResolvableApiException;
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
 import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.location.LocationSettingsRequest;
 import com.google.android.gms.location.LocationSettingsResponse;
@@ -69,7 +73,9 @@ import com.google.android.play.core.appupdate.AppUpdateInfo;
 import com.google.android.play.core.appupdate.AppUpdateManager;
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
 import com.google.android.play.core.appupdate.AppUpdateOptions;
+import com.google.android.play.core.install.InstallStateUpdatedListener;
 import com.google.android.play.core.install.model.AppUpdateType;
+import com.google.android.play.core.install.model.InstallStatus;
 import com.google.android.play.core.install.model.UpdateAvailability;
 
 public class MainActivity extends AppCompatActivity {
@@ -85,16 +91,19 @@ public class MainActivity extends AppCompatActivity {
     private int renderCrashCount = 0;
     private static final int PERMISSION_REQUEST_CODE = 1001;
     private static final int GPS_ENABLE_REQUEST_CODE = 1003;
-    private static final long PLAY_UPDATE_RECHECK_MS = 15 * 60 * 1000L;
+    private static final long PLAY_UPDATE_RECHECK_MS = 5 * 60 * 1000L;
     private AppUpdateManager appUpdateManager;
     private boolean playUpdatePromptShownThisSession = false;
     private long lastPlayUpdateCheckMs = 0L;
+    private InstallStateUpdatedListener playInstallStateListener = null;
+    private boolean isPlayInstallListenerRegistered = false;
 
     private final ActivityResultLauncher<IntentSenderRequest> playUpdateLauncher =
         registerForActivityResult(
             new ActivityResultContracts.StartIntentSenderForResult(),
             result -> {
                 if (result.getResultCode() != RESULT_OK) {
+                    playUpdatePromptShownThisSession = false;
                     android.util.Log.w("MainActivity", "Play in-app update ended with resultCode=" + result.getResultCode());
                 }
             }
@@ -110,6 +119,14 @@ public class MainActivity extends AppCompatActivity {
     private int nativeAcceptSeq = 0;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private CancellationTokenSource activeAcceptGpsCancelSource = null;
+    private FusedLocationProviderClient riderFusedLocationClient = null;
+    private LocationCallback riderLocationCallback = null;
+    private volatile boolean isRiderLocationUpdatesActive = false;
+    private volatile String lastRiderNativeGpsJson = null;
+    private volatile long lastRiderNativeGpsTimestamp = 0L;
+    private boolean isLocationReceiverRegistered = false;
+    private BroadcastReceiver locationProviderReceiver = null;
+    private Boolean lastReportedLocationEnabled = null;
 
     public static void triggerWebAlarmStop() {
         MainActivity act = activeActivityRef != null ? activeActivityRef.get() : null;
@@ -173,6 +190,69 @@ public class MainActivity extends AppCompatActivity {
         MainActivity act = activeActivityRef != null ? activeActivityRef.get() : null;
         if (act != null) {
             act.runOnUiThread(act::promptToEnableDeviceGps);
+        }
+    }
+
+    public static void triggerPlayStoreUpdateCheck() {
+        MainActivity act = activeActivityRef != null ? activeActivityRef.get() : null;
+        if (act != null) {
+            act.runOnUiThread(() -> act.checkForPlayStoreUpdates(true));
+        }
+    }
+
+    @Nullable
+    public static String getLastRiderNativeGpsJson() {
+        MainActivity act = activeActivityRef != null ? activeActivityRef.get() : null;
+        if (act == null || !act.isDeviceLocationEnabled() || !act.hasAnyLocationPermission()) {
+            return null;
+        }
+        long ageMs = System.currentTimeMillis() - act.lastRiderNativeGpsTimestamp;
+        if (act.lastRiderNativeGpsJson != null && ageMs >= 0L && ageMs <= 10 * 60 * 1000L) {
+            return act.lastRiderNativeGpsJson;
+        }
+        return null;
+    }
+
+    public static void triggerImmediateNativeLocationFix() {
+        MainActivity act = activeActivityRef != null ? activeActivityRef.get() : null;
+        if (act != null && act.getPackageName().toLowerCase().contains("rider")) {
+            act.runOnUiThread(() -> {
+                if (!act.hasAnyLocationPermission()) {
+                    return;
+                }
+                if (!act.isDeviceLocationEnabled()) {
+                    act.stopRiderFusedLocationUpdates();
+                    act.notifyWebViewGpsDisabled();
+                    return;
+                }
+                if (OrderMonitorService.isRiderOnDuty(act)) {
+                    act.startRiderFusedLocationUpdates(true);
+                }
+            });
+        }
+    }
+
+    public static void onRiderDutyChanged(boolean onDuty) {
+        MainActivity act = activeActivityRef != null ? activeActivityRef.get() : null;
+        if (act != null && act.getPackageName().toLowerCase().contains("rider")) {
+            act.runOnUiThread(() -> {
+                if (onDuty && act.hasAnyLocationPermission() && act.isDeviceLocationEnabled()) {
+                    act.startRiderFusedLocationUpdates(true);
+                    act.notifyWebViewGpsEnabled();
+                } else if (!onDuty) {
+                    act.stopRiderFusedLocationUpdates();
+                }
+            });
+        }
+    }
+
+    public boolean hasAnyLocationPermission() {
+        try {
+            boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            boolean hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            return hasFine || hasCoarse;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -621,6 +701,14 @@ public class MainActivity extends AppCompatActivity {
                     triggerWebAlarmStop();
                 }
                 dispatchPendingNativeAcceptToWebViewIfReady();
+                if (getPackageName().toLowerCase().contains("rider") && !mainFrameLoadFailed) {
+                    if (!isDeviceLocationEnabled()) {
+                        notifyWebViewGpsDisabled();
+                    } else if (OrderMonitorService.isRiderOnDuty(MainActivity.this) && hasAnyLocationPermission()) {
+                        startRiderFusedLocationUpdates(false);
+                        dispatchCachedNativeLocationToWebView();
+                    }
+                }
             }
 
             @Override
@@ -934,13 +1022,198 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
-    private void notifyWebViewGpsEnabled() {
-        if (webView != null) {
-            webView.post(() -> webView.evaluateJavascript(
-                "if (typeof window.__onNativeGpsEnabled === 'function') window.__onNativeGpsEnabled();",
-                null
-            ));
+    private boolean isRiderTrustedOrigin() {
+        try {
+            if (lastKnownUrl != null && !lastKnownUrl.isEmpty()) {
+                Uri uri = Uri.parse(lastKnownUrl);
+                String host = uri != null ? uri.getHost() : null;
+                return host == null || isTrustedPortalHost(host);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
         }
+    }
+
+    private void notifyWebViewGpsEnabled() {
+        if (webView != null && !isFinishing() && !isDestroyed() && isRiderTrustedOrigin()) {
+            webView.post(() -> {
+                if (webView != null && !isFinishing() && !isDestroyed()) {
+                    webView.evaluateJavascript(
+                        "if (typeof window.__onNativeGpsEnabled === 'function') window.__onNativeGpsEnabled();",
+                        null
+                    );
+                }
+            });
+        }
+    }
+
+    private void notifyWebViewGpsDisabled() {
+        lastRiderNativeGpsJson = null;
+        lastRiderNativeGpsTimestamp = 0L;
+        if (webView != null && isPortalPageFinished && !mainFrameLoadFailed && !isFinishing() && !isDestroyed() && isRiderTrustedOrigin()) {
+            webView.post(() -> {
+                if (webView != null && !isFinishing() && !isDestroyed()) {
+                    webView.evaluateJavascript(
+                        "if (typeof window.__onNativeGpsDisabled === 'function') window.__onNativeGpsDisabled();",
+                        null
+                    );
+                }
+            });
+        }
+    }
+
+    private void dispatchCachedNativeLocationToWebView() {
+        final String json = getLastRiderNativeGpsJson();
+        if (json == null || webView == null || !isPortalPageFinished || mainFrameLoadFailed || isFinishing() || isDestroyed() || !isRiderTrustedOrigin()) {
+            return;
+        }
+        webView.post(() -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                webView.evaluateJavascript(
+                    "if (typeof window.__onNativeLocationFix === 'function') window.__onNativeLocationFix(" + json + ");",
+                    null
+                );
+            }
+        });
+    }
+
+    private void dispatchNativeLocationFixToWebView(@Nullable Location loc) {
+        final String json = buildNativeGpsJson(loc);
+        if (json == null) return;
+        lastRiderNativeGpsJson = json;
+        lastRiderNativeGpsTimestamp = System.currentTimeMillis();
+        if (webView != null && isPortalPageFinished && !mainFrameLoadFailed && !isFinishing() && !isDestroyed() && isRiderTrustedOrigin()) {
+            webView.post(() -> {
+                if (webView != null && !isFinishing() && !isDestroyed()) {
+                    webView.evaluateJavascript(
+                        "if (typeof window.__onNativeLocationFix === 'function') window.__onNativeLocationFix(" + json + ");",
+                        null
+                    );
+                }
+            });
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void startRiderFusedLocationUpdates(boolean requestImmediateFix) {
+        if (!getPackageName().toLowerCase().contains("rider") || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!OrderMonitorService.isRiderOnDuty(this) || !hasAnyLocationPermission() || !isDeviceLocationEnabled()) {
+            return;
+        }
+        try {
+            if (riderFusedLocationClient == null) {
+                riderFusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
+            }
+            if (requestImmediateFix || lastRiderNativeGpsJson == null) {
+                riderFusedLocationClient.getLastLocation()
+                    .addOnSuccessListener(this, loc -> {
+                        if (loc != null && loc.getLatitude() != 0.0 && loc.getLongitude() != 0.0) {
+                            long ageMs = Long.MAX_VALUE;
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && loc.getElapsedRealtimeNanos() > 0L) {
+                                ageMs = (SystemClock.elapsedRealtimeNanos() - loc.getElapsedRealtimeNanos()) / 1_000_000L;
+                            } else if (loc.getTime() > 0L) {
+                                ageMs = System.currentTimeMillis() - loc.getTime();
+                            }
+                            if (ageMs >= 0L && ageMs <= 300_000L) {
+                                dispatchNativeLocationFixToWebView(loc);
+                            }
+                        }
+                    });
+                riderFusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                    .addOnSuccessListener(this, loc -> {
+                        if (loc != null) {
+                            dispatchNativeLocationFixToWebView(loc);
+                        }
+                    });
+            }
+            if (isRiderLocationUpdatesActive) {
+                return;
+            }
+            if (riderLocationCallback == null) {
+                riderLocationCallback = new LocationCallback() {
+                    @Override
+                    public void onLocationResult(@NonNull LocationResult locationResult) {
+                        Location latest = locationResult.getLastLocation();
+                        if (latest != null) {
+                            dispatchNativeLocationFixToWebView(latest);
+                        }
+                    }
+                };
+            }
+            LocationRequest locationRequest = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5000L)
+                .setMinUpdateIntervalMillis(3000L)
+                .setMaxUpdateDelayMillis(8000L)
+                .build();
+            riderFusedLocationClient.requestLocationUpdates(locationRequest, riderLocationCallback, Looper.getMainLooper());
+            isRiderLocationUpdatesActive = true;
+        } catch (Exception e) {
+            android.util.Log.w("MainActivity", "Failed starting FusedLocation stream", e);
+        }
+    }
+
+    private void stopRiderFusedLocationUpdates() {
+        isRiderLocationUpdatesActive = false;
+        if (riderFusedLocationClient != null && riderLocationCallback != null) {
+            try {
+                riderFusedLocationClient.removeLocationUpdates(riderLocationCallback);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void registerLocationProviderReceiver() {
+        if (!getPackageName().toLowerCase().contains("rider") || isLocationReceiverRegistered) {
+            return;
+        }
+        try {
+            if (locationProviderReceiver == null) {
+                locationProviderReceiver = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        if (isFinishing() || isDestroyed()) return;
+                        boolean enabled = isDeviceLocationEnabled();
+                        if (lastReportedLocationEnabled != null && lastReportedLocationEnabled == enabled) {
+                            return;
+                        }
+                        lastReportedLocationEnabled = enabled;
+                        if (!enabled) {
+                            stopRiderFusedLocationUpdates();
+                            notifyWebViewGpsDisabled();
+                        } else if (OrderMonitorService.isRiderOnDuty(MainActivity.this)) {
+                            if (hasAnyLocationPermission()) {
+                                startRiderFusedLocationUpdates(true);
+                            }
+                            notifyWebViewGpsEnabled();
+                        }
+                    }
+                };
+            }
+            IntentFilter filter = new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                filter.addAction(LocationManager.MODE_CHANGED_ACTION);
+            }
+            lastReportedLocationEnabled = isDeviceLocationEnabled();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(locationProviderReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(locationProviderReceiver, filter);
+            }
+            isLocationReceiverRegistered = true;
+        } catch (Exception e) {
+            android.util.Log.w("MainActivity", "Failed registering LocationProviderReceiver", e);
+        }
+    }
+
+    private void unregisterLocationProviderReceiver() {
+        if (!isLocationReceiverRegistered || locationProviderReceiver == null) {
+            return;
+        }
+        try {
+            unregisterReceiver(locationProviderReceiver);
+        } catch (IllegalArgumentException ignored) {}
+        isLocationReceiverRegistered = false;
     }
 
     @Override
@@ -948,6 +1221,10 @@ public class MainActivity extends AppCompatActivity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == GPS_ENABLE_REQUEST_CODE) {
             if (resultCode == RESULT_OK || isDeviceLocationEnabled()) {
+                lastReportedLocationEnabled = true;
+                if (getPackageName().toLowerCase().contains("rider") && OrderMonitorService.isRiderOnDuty(this) && hasAnyLocationPermission()) {
+                    startRiderFusedLocationUpdates(true);
+                }
                 notifyWebViewGpsEnabled();
             }
         }
@@ -974,10 +1251,16 @@ public class MainActivity extends AppCompatActivity {
                     }
                     final int availability = appUpdateInfo.updateAvailability();
                     final boolean immediateAllowed = appUpdateInfo.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE);
-                    if (!immediateAllowed) {
+                    final boolean flexibleAllowed = appUpdateInfo.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE);
+                    if (appUpdateInfo.installStatus() == InstallStatus.DOWNLOADED) {
+                        try {
+                            appUpdateManager.completeUpdate();
+                        } catch (Exception e) {
+                            android.util.Log.w("MainActivity", "Failed completing downloaded Play update", e);
+                        }
                         return;
                     }
-                    if (availability == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
+                    if (availability == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS && immediateAllowed) {
                         try {
                             appUpdateManager.startUpdateFlowForResult(
                                 appUpdateInfo,
@@ -994,14 +1277,45 @@ public class MainActivity extends AppCompatActivity {
                     if (availability == UpdateAvailability.UPDATE_AVAILABLE && shouldCheckNewUpdate) {
                         lastPlayUpdateCheckMs = now;
                         playUpdatePromptShownThisSession = true;
-                        try {
-                            appUpdateManager.startUpdateFlowForResult(
-                                appUpdateInfo,
-                                playUpdateLauncher,
-                                AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build()
-                            );
-                        } catch (Exception e) {
-                            android.util.Log.w("MainActivity", "Failed to start Play update flow", e);
+                        if (immediateAllowed) {
+                            try {
+                                appUpdateManager.startUpdateFlowForResult(
+                                    appUpdateInfo,
+                                    playUpdateLauncher,
+                                    AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build()
+                                );
+                            } catch (Exception e) {
+                                playUpdatePromptShownThisSession = false;
+                                android.util.Log.w("MainActivity", "Failed to start Play update flow", e);
+                            }
+                        } else if (flexibleAllowed) {
+                            try {
+                                if (playInstallStateListener == null) {
+                                    playInstallStateListener = state -> {
+                                        if (state.installStatus() == InstallStatus.DOWNLOADED && appUpdateManager != null) {
+                                            try {
+                                                if (isPlayInstallListenerRegistered) {
+                                                    appUpdateManager.unregisterListener(playInstallStateListener);
+                                                    isPlayInstallListenerRegistered = false;
+                                                }
+                                                appUpdateManager.completeUpdate();
+                                            } catch (Exception ignored) {}
+                                        }
+                                    };
+                                }
+                                if (!isPlayInstallListenerRegistered) {
+                                    appUpdateManager.registerListener(playInstallStateListener);
+                                    isPlayInstallListenerRegistered = true;
+                                }
+                                appUpdateManager.startUpdateFlowForResult(
+                                    appUpdateInfo,
+                                    playUpdateLauncher,
+                                    AppUpdateOptions.newBuilder(AppUpdateType.FLEXIBLE).build()
+                                );
+                            } catch (Exception e) {
+                                playUpdatePromptShownThisSession = false;
+                                android.util.Log.w("MainActivity", "Failed to start flexible Play update flow", e);
+                            }
                         }
                     }
                 })
@@ -1029,6 +1343,9 @@ public class MainActivity extends AppCompatActivity {
                 if (!isDeviceLocationEnabled()) {
                     promptToEnableDeviceGps();
                 } else {
+                    if (hasAnyLocationPermission()) {
+                        startRiderFusedLocationUpdates(true);
+                    }
                     notifyWebViewGpsEnabled();
                 }
             }
@@ -1295,6 +1612,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (getPackageName().toLowerCase().contains("rider")) {
+            registerLocationProviderReceiver();
             if (webView != null) {
                 webView.post(() -> webView.evaluateJavascript(
                     "if (typeof window.__checkRiderAppUpdate === 'function') window.__checkRiderAppUpdate();",
@@ -1305,20 +1623,37 @@ public class MainActivity extends AppCompatActivity {
                 updateRiderScreenWakeFlag(false);
                 OrderMonitorService.cancelKeepAliveWatchdogs(this);
                 OrderMonitorService.stopNativeAlarm(false);
+                stopRiderFusedLocationUpdates();
             } else if (isDeviceLocationEnabled()) {
+                if (hasAnyLocationPermission()) {
+                    startRiderFusedLocationUpdates(false);
+                }
                 notifyWebViewGpsEnabled();
+            } else {
+                stopRiderFusedLocationUpdates();
+                notifyWebViewGpsDisabled();
             }
         }
     }
 
     @Override
     protected void onPause() {
+        stopRiderFusedLocationUpdates();
+        unregisterLocationProviderReceiver();
         super.onPause();
         OrderMonitorService.setAppInForeground(false);
     }
 
     @Override
     protected void onDestroy() {
+        stopRiderFusedLocationUpdates();
+        unregisterLocationProviderReceiver();
+        if (isPlayInstallListenerRegistered && appUpdateManager != null && playInstallStateListener != null) {
+            try {
+                appUpdateManager.unregisterListener(playInstallStateListener);
+            } catch (Exception ignored) {}
+            isPlayInstallListenerRegistered = false;
+        }
         if (activeAcceptGpsCancelSource != null) {
             try { activeAcceptGpsCancelSource.cancel(); } catch (Exception ignored) {}
             activeAcceptGpsCancelSource = null;
