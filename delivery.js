@@ -7503,6 +7503,10 @@ const initDeliveryApp = () => {
 
   function syncRiderRouteModalState() {
     if (!activeRouteOrderId || !modalRiderRouteBackdrop || !modalRiderRouteBackdrop.classList.contains('open')) return;
+    if (typeof isRiderBreakSilenceActive === 'function' && isRiderBreakSilenceActive()) {
+      closeRiderRouteModal();
+      return;
+    }
     const norm = (val) => String(val || '').trim().replace(/^#/, '');
     const targetClean = norm(activeRouteOrderId);
     const allOrders = dataService.getOrders();
@@ -7759,6 +7763,14 @@ const initDeliveryApp = () => {
         fitRiderRouteBoundsNow(false);
       }
     });
+    if (typeof setTimeout === 'function') {
+      setTimeout(() => {
+        if (seq === routePreviewRenderSeq && routePreviewMap && modalRiderRouteBackdrop?.classList.contains('open')) {
+          routePreviewMap.invalidateSize(false);
+          fitRiderRouteBoundsNow(false);
+        }
+      }, 310);
+    }
 
     // Build ordered route legs: [You ->] Stop 1 [-> Stop N] -> Customer Drop
     const legs = [];
@@ -7896,6 +7908,13 @@ const initDeliveryApp = () => {
   if (modalRiderRouteBackdrop) {
     modalRiderRouteBackdrop.addEventListener('click', (e) => {
       if (e.target === modalRiderRouteBackdrop) closeRiderRouteModal();
+    });
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && modalRiderRouteBackdrop && modalRiderRouteBackdrop.classList.contains('open')) {
+        closeRiderRouteModal();
+      }
     });
   }
   if (btnRiderLayerStreet) {
@@ -8447,7 +8466,7 @@ const initDeliveryApp = () => {
     }
     if (typeof document !== 'undefined') {
       const openModal = document.querySelector(
-        '#modal-confirm-delivery-backdrop.open, #modal-unreachable-backdrop.open, #modal-rider-return-backdrop.open, #modal-bag-preview-backdrop.open, #modal-rider-avatar-backdrop.open, #modal-rider-full-profile-backdrop.open, #modal-cash-summary-backdrop.open, #modal-payout-summary-backdrop.open, #modal-rider-drop-backdrop.open'
+        '#modal-confirm-delivery-backdrop.open, #modal-unreachable-backdrop.open, #modal-rider-return-backdrop.open, #modal-bag-preview-backdrop.open, #modal-rider-route-backdrop.open, #modal-rider-avatar-backdrop.open, #modal-rider-full-profile-backdrop.open, #modal-cash-summary-backdrop.open, #modal-payout-summary-backdrop.open, #modal-rider-drop-backdrop.open'
       );
       if (openModal) return true;
     }

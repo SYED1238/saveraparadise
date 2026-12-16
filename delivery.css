@@ -7888,7 +7888,7 @@ body.rider-alarm-ringing {
 }
 
 .rider-route-header {
-  padding-right: 34px;
+  padding-right: 48px;
   margin-bottom: 12px;
 }
 
@@ -7959,6 +7959,15 @@ body.rider-alarm-ringing {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+#rider-route-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .tracker-map-status-pill.is-prep {
@@ -8279,6 +8288,14 @@ body.rider-alarm-ringing {
 }
 
 @media (max-width: 480px) {
+  .btn-row-see-route {
+    padding: 10px 12px;
+    font-size: 0.82rem;
+  }
+  .row-kitchen-action .btn-row-pickup {
+    padding: 10px 10px;
+    font-size: 0.84rem;
+  }
   .tracker-map-viewport {
     height: 230px;
   }
@@ -8286,7 +8303,7 @@ body.rider-alarm-ringing {
     padding: 6px 8px;
   }
   .tracker-map-status-pill {
-    max-width: 145px;
+    max-width: 138px;
     font-size: 0.68rem;
   }
   .tracker-map-layer-btn {

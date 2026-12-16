@@ -667,9 +667,24 @@ test('5. Live status & accept button updates dynamically inside popup across coo
   assert.equal(env.elements.btnRiderRouteAction.disabled, true);
   assert.match(env.elements.btnRiderRouteAction.innerHTML, /Accepted by Suresh/);
 
-  // 7) Claimed by current rider auto-closes modal
+  // 7) Going On Break closes Route Preview modal cleanly
+  env.state.orders[0].assignedRiderPin = '';
+  await env.api.openRiderRouteModal('#QB-202');
+  assert.equal(env.elements.modalRiderRouteBackdrop.classList.contains('open'), true);
+  env.state.onBreak = true;
+  env.api.syncRiderRouteModalState();
+  assert.equal(env.elements.modalRiderRouteBackdrop.classList.contains('open'), false);
+  env.state.onBreak = false;
+
+  // 8) Claimed by current rider auto-closes modal
+  await env.api.openRiderRouteModal('#QB-202');
   env.state.orders[0].assignedRiderPin = '1234';
   env.api.syncRiderRouteModalState();
   assert.equal(env.elements.modalRiderRouteBackdrop.classList.contains('open'), false);
   assert.equal(env.api.getActiveRouteOrderId(), null);
+
+  // 9) OTA reload guard and post-transition invalidateSize guard exist in delivery.js
+  const fullSrc = readText('delivery.js');
+  assert.match(fullSrc, /#modal-rider-route-backdrop\.open/);
+  assert.match(fullSrc, /seq === routePreviewRenderSeq && routePreviewMap/);
 });
