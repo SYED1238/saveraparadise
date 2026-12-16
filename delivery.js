@@ -7475,8 +7475,8 @@ const initDeliveryApp = () => {
     }
     const bounds = L.latLngBounds(routePreviewFitPoints);
     routePreviewMap.fitBounds(bounds, {
-      paddingTopLeft: [26, 56],
-      paddingBottomRight: [48, 26],
+      paddingTopLeft: [24, 68],
+      paddingBottomRight: [50, 26],
       maxZoom: 17,
       animate
     });

@@ -7980,6 +7980,13 @@ body.rider-alarm-ringing {
   z-index: 660;
 }
 
+.rider-modal-close.rider-route-floating-close:hover {
+  background: #FFFFFF;
+  color: var(--fb-coral, #E66B50);
+  border-color: rgba(230, 107, 80, 0.35);
+  transform: scale(1.06);
+}
+
 .tracker-map-floating-controls {
   position: absolute;
   bottom: 12px;
@@ -8134,11 +8141,13 @@ body.rider-alarm-ringing {
   width: 100%;
   border-radius: 22px 22px 0 0;
   overflow: hidden;
+  isolation: isolate;
+  transform: translateZ(0);
 }
 
 .tracker-map-viewport {
   width: 100%;
-  height: clamp(265px, 41dvh, 345px);
+  height: clamp(200px, 40dvh, 345px);
   background-color: #F8FAFC;
   position: relative;
   z-index: 1;
@@ -8388,7 +8397,7 @@ body.rider-alarm-ringing {
     font-size: 0.84rem;
   }
   .tracker-map-viewport {
-    height: clamp(250px, 40dvh, 320px);
+    height: clamp(200px, 39dvh, 320px);
   }
   .rider-route-floating-top-left {
     top: 10px;
