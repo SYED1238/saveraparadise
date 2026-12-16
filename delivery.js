@@ -554,7 +554,9 @@ const initDeliveryApp = () => {
         pauseRiderBreakActivity();
       } else {
         requestWakeLock();
-        restoreRiderGpsState();
+        if (restoreRiderGpsState() && isRiderGpsSyncedAndFresh()) {
+          updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+        }
         if (getSystemNotificationPermission() === 'default') {
           requestSystemNotificationPermission().catch(() => {});
         } else if (getSystemNotificationPermission() === 'denied') {
@@ -648,7 +650,7 @@ const initDeliveryApp = () => {
         pauseRiderBreakActivity();
       } else {
         requestWakeLock();
-        if (restoreRiderGpsState()) {
+        if (restoreRiderGpsState() && isRiderGpsSyncedAndFresh()) {
           updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
         }
         if (!checkAndHandlePendingGpsResync()) {
@@ -1715,7 +1717,7 @@ const initDeliveryApp = () => {
     lastGpsProbeAt = now;
     const probeSeq = ++gpsProbeSeq;
 
-    if (riderLiveLocation.hasGps) {
+    if (riderLiveLocation.hasGps && isRiderGpsSyncedAndFresh()) {
       updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
     } else if (gpsLastFailureReason === 'gps_off') {
       updateGpsStatusBadge('inactive', '📍 GPS Off — Tap to Turn On');
@@ -1976,7 +1978,7 @@ const initDeliveryApp = () => {
   function resumeRiderDutyActivity() {
     if (!isStaffSessionActive('rider')) return;
     requestWakeLock();
-    if (restoreRiderGpsState()) {
+    if (restoreRiderGpsState() && isRiderGpsSyncedAndFresh()) {
       updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
     }
     initRiderLiveGeolocation(true);
@@ -2269,6 +2271,27 @@ const initDeliveryApp = () => {
     return null;
   }
 
+  function syncReadyPickupButtonsWithGpsState(gpsReady) {
+    if (!riderOrdersList || activeTab !== 'ready') return;
+    const buttons = riderOrdersList.querySelectorAll(
+      '.btn-row-pickup[data-action="start-delivery"]:not(.btn-row-pickup-locked):not(.btn-row-pickup-waiting):not(.btn-row-pickup-out-of-range)'
+    );
+    buttons.forEach((btn) => {
+      if (!btn || btn.disabled) return;
+      btn.classList.toggle('needs-gps-sync', !gpsReady);
+      const iconEl = btn.querySelector('i');
+      if (iconEl) {
+        iconEl.className = `fa-solid ${gpsReady ? 'fa-bolt' : 'fa-location-crosshairs'}`;
+      }
+      const textEl = btn.querySelector('span');
+      if (textEl) {
+        textEl.textContent = gpsReady ? 'Take Order' : 'Sync GPS & Take Order';
+      }
+      const readyTitle = btn.getAttribute('data-ready-title') || 'One-tap to take order and head to restaurant';
+      btn.title = gpsReady ? readyTitle : 'Tap to Sync Live GPS & Take Order';
+    });
+  }
+
   function updatePickupGpsGateUI() {
     const gateBar = document.getElementById('rider-pickup-gps-gate');
     const gateText = document.getElementById('pickup-gps-gate-text');
@@ -2282,6 +2305,7 @@ const initDeliveryApp = () => {
       if (gateBtnLabel) gateBtnLabel.textContent = 'Re-Sync GPS';
       if (btnSync) btnSync.classList.remove('needs-gps');
       if (fullProfileGps) fullProfileGps.textContent = 'GPS paused while On Break';
+      syncReadyPickupButtonsWithGpsState(isRiderGpsSyncedAndFresh());
       return;
     }
 
@@ -2292,6 +2316,7 @@ const initDeliveryApp = () => {
     if (btnSync) {
       btnSync.classList.toggle('needs-gps', !gpsReady);
     }
+    syncReadyPickupButtonsWithGpsState(gpsReady);
 
     if (!gpsReady) {
       gateBar.className = 'pickup-gps-gate-bar gps-required';
@@ -2420,6 +2445,17 @@ const initDeliveryApp = () => {
   function requestLiveGpsSyncForPickup(onSynced, options = {}) {
     if (!('geolocation' in navigator)) {
       showToast('⚠️ Location Required: GPS is not supported on this device.', 'error');
+      return;
+    }
+
+    if (!options.force && isRiderGpsSyncedAndFresh()) {
+      gpsLastFailureReason = 'none';
+      pendingNativeResolutionCallback = null;
+      stopGpsAutoRetryLoop();
+      updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+      if (typeof onSynced === 'function') {
+        onSynced();
+      }
       return;
     }
 
@@ -3109,16 +3145,17 @@ const initDeliveryApp = () => {
             </div>
           `;
         } else {
+          const takeOrderTitle = pickupTargets.length > 1
+            ? `One-tap to take order and head to ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'Savera Main')).join(' + ')}`
+            : (pickupTarget?.isOutsideCorner
+              ? `One-tap to take order and head to ${escapeHtml(pickupTarget.name)}`
+              : 'One-tap to take order and head to restaurant');
           const readyBtnTitle = gpsReady
-            ? (pickupTargets.length > 1
-              ? `One-tap to take order and head to ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'Savera Main')).join(' + ')}`
-              : (pickupTarget?.isOutsideCorner
-                ? `One-tap to take order and head to ${escapeHtml(pickupTarget.name)}`
-                : 'One-tap to take order and head to restaurant'))
+            ? takeOrderTitle
             : 'Tap to Sync Live GPS & Take Order';
           actionHtml = `
             <div class="row-kitchen-action">
-              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" title="${readyBtnTitle}">
+              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" data-ready-title="${takeOrderTitle}" title="${readyBtnTitle}">
                 <i class="fa-solid ${gpsReady ? 'fa-bolt' : 'fa-location-crosshairs'}"></i>
                 <span>${gpsReady ? 'Take Order' : 'Sync GPS & Take Order'}</span>
               </button>
@@ -3648,6 +3685,9 @@ const initDeliveryApp = () => {
     }
 
     if (!isRiderGpsSyncedAndFresh()) {
+      consumeNativeCachedLocationSnapshot();
+    }
+    if (!isRiderGpsSyncedAndFresh()) {
       showToast('⚠️ Location Required: Please turn on and sync your Live GPS Location to accept an order.', 'error');
       requestLiveGpsSyncForPickup(() => executeOneTapOrderAccept(latestOrder, code, triggerBtn));
       return;
@@ -3784,6 +3824,9 @@ const initDeliveryApp = () => {
     const code = order.pickupCode || String(order.id).replace(/\D/g, '').slice(-4) || cleanId.slice(-4);
 
     // Gate 3: Mandatory Live GPS Location Turn-On & Sync before accepting (works from any distance)
+    if (!isRiderGpsSyncedAndFresh()) {
+      consumeNativeCachedLocationSnapshot();
+    }
     if (!isRiderGpsSyncedAndFresh()) {
       requestLiveGpsSyncForPickup(() => executeOneTapOrderAccept(order, code, triggerBtn));
       return;

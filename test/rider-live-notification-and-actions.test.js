@@ -904,4 +904,117 @@ describe('FoodBliz Rider Live Notification, Instant Accept GPS & Progress Bar Su
       /function handleRiderOrderStatusSync\(payload\)[\s\S]*sendSystemNotification\([\s\S]*onClick:\s*\(\)\s*=>\s*\{[\s\S]*stopRiderAlarm\(\);[\s\S]*cur\.status === 'ready_for_pickup'[\s\S]*activeTab = 'ready';/
     );
   });
+
+  test('10. When GPS is already synced, ready CTA flips to Take Order and requestLiveGpsSyncForPickup short-circuits without requesting GPS', () => {
+    const deliveryJs = fs.readFileSync(path.join(ROOT, 'delivery.js'), 'utf8');
+
+    const extractFn = (src, fnName) => {
+      const marker = `function ${fnName}(`;
+      const start = src.indexOf(marker);
+      assert.notEqual(start, -1, `Could not find ${marker}`);
+      let pIdx = src.indexOf('(', start);
+      let pDepth = 0;
+      for (; pIdx < src.length; pIdx++) {
+        if (src[pIdx] === '(') pDepth++;
+        else if (src[pIdx] === ')') {
+          pDepth--;
+          if (pDepth === 0) break;
+        }
+      }
+      let idx = src.indexOf('{', pIdx);
+      let depth = 0;
+      let inStr = null;
+      let escaped = false;
+      for (; idx < src.length; idx++) {
+        const ch = src[idx];
+        if (inStr) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === inStr) inStr = null;
+          continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+          inStr = ch;
+          continue;
+        }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) return src.slice(start, idx + 1);
+        }
+      }
+      assert.fail(`Unclosed function ${fnName}`);
+    };
+
+    const syncButtonsCode = extractFn(deliveryJs, 'syncReadyPickupButtonsWithGpsState');
+    const requestSyncCode = extractFn(deliveryJs, 'requestLiveGpsSyncForPickup');
+
+    const makeMockButton = ({ disabled = false } = {}) => {
+      const classes = new Set(['btn-row-pickup', 'needs-gps-sync']);
+      const iconEl = { className: 'fa-solid fa-location-crosshairs' };
+      const textEl = { textContent: 'Sync GPS & Take Order' };
+      return {
+        disabled,
+        title: 'Tap to Sync Live GPS & Take Order',
+        classList: {
+          toggle: (cls, force) => (force ? classes.add(cls) : classes.delete(cls)),
+          contains: (cls) => classes.has(cls)
+        },
+        getAttribute: (attr) => (attr === 'data-ready-title' ? 'One-tap to take order and head to restaurant' : null),
+        querySelector: (sel) => (sel === 'i' ? iconEl : (sel === 'span' ? textEl : null)),
+        _iconEl: iconEl,
+        _textEl: textEl
+      };
+    };
+
+    const readyBtn = makeMockButton({ disabled: false });
+    const inFlightBtn = makeMockButton({ disabled: true });
+    const toastLog = [];
+    const badgeCalls = [];
+    let geoCalls = 0;
+    let onSyncedCalled = false;
+
+    const sandbox = {
+      activeTab: 'ready',
+      riderOrdersList: {
+        querySelectorAll: () => [readyBtn, inFlightBtn]
+      },
+      navigator: {
+        geolocation: {
+          getCurrentPosition: () => { geoCalls += 1; }
+        }
+      },
+      riderLiveLocation: { lat: 12.72, lng: 77.28, accuracy: 9, hasGps: true, lastUpdated: Date.now() },
+      gpsLastFailureReason: 'acquiring',
+      pendingNativeResolutionCallback: () => {},
+      isManualGpsSyncInFlight: false,
+      stopGpsAutoRetryLoop: () => {},
+      isRiderGpsSyncedAndFresh: () => true,
+      updateGpsStatusBadge: (status, label) => { badgeCalls.push({ status, label }); },
+      showToast: (msg, type) => { toastLog.push({ msg, type }); }
+    };
+
+    vm.runInNewContext(`${syncButtonsCode}\n${requestSyncCode}`, sandbox);
+
+    // 1. syncReadyPickupButtonsWithGpsState(true) converts stale Sync GPS & Take Order button to Take Order
+    sandbox.syncReadyPickupButtonsWithGpsState(true);
+    assert.equal(readyBtn.classList.contains('needs-gps-sync'), false);
+    assert.equal(readyBtn._iconEl.className, 'fa-solid fa-bolt');
+    assert.equal(readyBtn._textEl.textContent, 'Take Order');
+    assert.equal(readyBtn.title, 'One-tap to take order and head to restaurant');
+    // Disabled button remains untouched while order acceptance is in progress
+    assert.equal(inFlightBtn._textEl.textContent, 'Sync GPS & Take Order');
+
+    // 2. requestLiveGpsSyncForPickup short-circuits cleanly when GPS is already synced
+    sandbox.requestLiveGpsSyncForPickup(() => { onSyncedCalled = true; });
+    assert.equal(onSyncedCalled, true, 'Must execute onSynced immediately when GPS is already synced');
+    assert.equal(geoCalls, 0, 'Must not re-request geolocation when GPS is already synced');
+    assert.equal(toastLog.length, 0, 'Must not show Requesting live GPS location toast when already synced');
+    assert.deepEqual(badgeCalls, [{ status: 'active', label: 'Live GPS (±9m)' }]);
+
+    // 3. Structural invariants: updatePickupGpsGateUI & handlers keep button synced and check cached native fix
+    assert.match(deliveryJs, /function updatePickupGpsGateUI\(\)[\s\S]*syncReadyPickupButtonsWithGpsState\(gpsReady\);/);
+    assert.match(deliveryJs, /function handleStartDelivery\([\s\S]*consumeNativeCachedLocationSnapshot\(\)/);
+    assert.match(deliveryJs, /function executeOneTapOrderAccept\([\s\S]*consumeNativeCachedLocationSnapshot\(\)/);
+  });
 });
