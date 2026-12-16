@@ -2856,6 +2856,12 @@ const initDeliveryApp = () => {
     }
   }
 
+  function isOrderHiddenByTestingMode(order, riderOverride = null) {
+    if (!order || typeof dataService.isOrderHiddenByRiderTestingMode !== 'function') return false;
+    const activeRider = riderOverride || dataService.getActiveRider();
+    return dataService.isOrderHiddenByRiderTestingMode(order, activeRider?.pin || null);
+  }
+
   // ========================================================
   // RENDER ORDERS & KPIS
   // ========================================================
@@ -2946,16 +2952,19 @@ const initDeliveryApp = () => {
     // active: Out for delivery tasks assigned to this specific rider or awaiting fleet claim
     // delivered: Delivered orders completed by this specific rider
     const readyOrders = orders.filter(o => {
+      if (isOrderHiddenByTestingMode(o, currentRider)) return false;
       const assignedPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
       if (assignedPin) return false;
       return (o.status === 'ready_for_pickup' || o.status === 'cooking' || o.status === 'accepted' || o.status === 'pending');
     });
     const readyForPickupOrders = orders.filter(o =>
+      !isOrderHiddenByTestingMode(o, currentRider) &&
       o.status === 'ready_for_pickup' &&
       !String(o.assignedRiderPin || o.assigned_rider_pin || '').trim()
     );
     const riderPinStr = String(currentRider.pin || '').trim();
     const activeOrders = orders.filter(o => {
+      if (isOrderHiddenByTestingMode(o, currentRider)) return false;
       const assignedPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
       if (o.status === 'on_the_way') {
         return assignedPin === riderPinStr || !assignedPin;
@@ -3702,6 +3711,13 @@ const initDeliveryApp = () => {
       return;
     }
 
+    if (isOrderHiddenByTestingMode(latestOrder, currentRider)) {
+      stopRiderAlarm({ acknowledge: false });
+      showToast('🧪 Testing mode is active — upcoming orders are restricted to the selected test rider.', 'warning');
+      renderPortal();
+      return;
+    }
+
     const orderRiderPin = String(latestOrder.assignedRiderPin || latestOrder.assigned_rider_pin || '').trim();
     if (orderRiderPin && orderRiderPin !== String(currentRider.pin || '').trim()) {
       showToast(`⚠️ Order ${latestOrder.id} was already accepted by ${latestOrder.assignedRiderName || 'another rider'}.`, 'warning');
@@ -3820,6 +3836,12 @@ const initDeliveryApp = () => {
       showToast('❌ Order details not found.', 'error');
       return;
     }
+    const pickupRider = dataService.getActiveRider() || { pin: '0000' };
+    if (isOrderHiddenByTestingMode(order, pickupRider)) {
+      showToast('🧪 Testing mode is active — upcoming orders are restricted to the selected test rider.', 'warning');
+      renderPortal();
+      return;
+    }
 
     // Gate 1: Order must be ready for pickup and not already accepted by another rider
     if (order.status !== 'ready_for_pickup') {
@@ -3839,6 +3861,11 @@ const initDeliveryApp = () => {
       return;
     }
     const currentRider = dataService.getActiveRider() || { pin: '0000' };
+    if (isOrderHiddenByTestingMode(order, currentRider)) {
+      showToast('🧪 Testing mode is active — upcoming orders are restricted to the selected test rider.', 'warning');
+      renderPortal();
+      return;
+    }
     const orderRiderPin = String(order.assignedRiderPin || order.assigned_rider_pin || '').trim();
     if (orderRiderPin && orderRiderPin !== String(currentRider.pin || '').trim()) {
       showToast(`⚠️ Order ${order.id} was already accepted by ${order.assignedRiderName || 'another rider'}.`, 'warning');
@@ -3879,6 +3906,12 @@ const initDeliveryApp = () => {
       allOrders.find(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanId);
     if (!order) {
       showToast('❌ Order details not found.', 'error');
+      return;
+    }
+    const pickupRider = dataService.getActiveRider() || { pin: '0000' };
+    if (isOrderHiddenByTestingMode(order, pickupRider)) {
+      showToast('🧪 Testing mode is active — upcoming orders are restricted to the selected test rider.', 'warning');
+      renderPortal();
       return;
     }
     if (order.status === 'on_the_way') {
@@ -5481,7 +5514,21 @@ const initDeliveryApp = () => {
   dataService.subscribeToChanges('payout_config_updated', () => renderPortal());
   dataService.subscribeToChanges('km_rate_updated', () => renderPortal());
   dataService.subscribeToChanges('settings', (detail) => {
-    if (detail?.settings?.payoutConfig || detail?.settings?.kmPayoutRate) {
+    if (typeof dataService.isRiderBlockedByTestingMode === 'function' && dataService.isRiderBlockedByTestingMode()) {
+      ringingParcelsQueue.length = 0;
+      if (isRiderAlarmRinging) {
+        stopRiderAlarm({ acknowledge: false });
+      }
+      if (pendingClaimOrder && isOrderHiddenByTestingMode(pendingClaimOrder)) {
+        closeBagPreviewModal();
+      }
+      if (typeof dataService._pruneBlockedTestingModeOrdersLocal === 'function') {
+        dataService._pruneBlockedTestingModeOrdersLocal();
+      }
+      renderPortal();
+      return;
+    }
+    if (detail?.settings?.payoutConfig || detail?.settings?.kmPayoutRate || detail?.settings?.riderTestingModeEnabled !== undefined) {
       renderPortal();
     }
   });
@@ -6181,10 +6228,14 @@ const initDeliveryApp = () => {
     knownDeliveryIds.add(cleanId);
     knownDeliveryIds.add(`#${cleanId}`);
 
-    // If assigned to another rider, do NOT alarm or alert this rider!
+    // If assigned to another rider or hidden by Owner Testing Mode, do NOT alarm or alert this rider!
     const assignedPin = String(order.assignedRiderPin || order.assigned_rider_pin || '').trim();
     const currentRider = dataService.getActiveRider();
     const myPin = String(currentRider?.pin || '').trim();
+    if (isOrderHiddenByTestingMode(order, currentRider)) {
+      renderPortal();
+      return;
+    }
     if (assignedPin && myPin && assignedPin !== myPin) {
       renderPortal();
       return;
@@ -6279,6 +6330,17 @@ const initDeliveryApp = () => {
     const currentRider = dataService.getActiveRider();
     const myPin = String(currentRider?.pin || '').trim();
     const assignedPin = String(order?.assignedRiderPin || order?.assigned_rider_pin || payload.assignedRiderPin || '').trim();
+    if (order && isOrderHiddenByTestingMode(order, currentRider)) {
+      const qIdx = ringingParcelsQueue.findIndex(p => normalizeId(p.id) === cleanId);
+      if (qIdx >= 0) {
+        ringingParcelsQueue.splice(qIdx, 1);
+        if (ringingParcelsQueue.length === 0) {
+          stopRiderAlarm({ acknowledge: false });
+        }
+      }
+      renderPortal();
+      return;
+    }
     const pickupStage = String(order?.riderPickupStage || order?.addressDetails?.riderPickupStage || payload.riderPickupStage || '').trim();
 
     if (payload.action === 'rider_released' || payload.action === 'rider_dropped') {
@@ -6392,6 +6454,11 @@ const initDeliveryApp = () => {
         const rId = normalizeId(ringingParcelsQueue[i]?.id);
         const liveOrd = latestList.find(o => o && normalizeId(o.id) === rId);
         const livePin = String(liveOrd?.assignedRiderPin || liveOrd?.assigned_rider_pin || '').trim();
+        if (liveOrd && isOrderHiddenByTestingMode(liveOrd, currentRider)) {
+          ringingParcelsQueue.splice(i, 1);
+          clearRiderStatusAlerted(rId, 'ready_for_pickup');
+          continue;
+        }
         if (!liveOrd || liveOrd.status !== 'ready_for_pickup' || (livePin && (!myPin || livePin !== myPin))) {
           ringingParcelsQueue.splice(i, 1);
           if (!liveOrd || (livePin && (!myPin || livePin !== myPin)) || liveOrd.status !== 'ready_for_pickup') {
@@ -6413,10 +6480,12 @@ const initDeliveryApp = () => {
         const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
         const cleanOrdId = normalizeId(o.id);
         const claimedByOther = Boolean(oPin && (!myPin || oPin !== myPin));
-        if (o.status === 'ready_for_pickup' && !oPin) {
+        const hiddenByTestMode = isOrderHiddenByTestingMode(o, currentRider);
+        if (o.status === 'ready_for_pickup' && !oPin && !hiddenByTestMode) {
           activeUnclaimedReadySet.add(cleanOrdId);
         }
         if (
+          hiddenByTestMode ||
           (o.status === 'ready_for_pickup' && claimedByOther) ||
           (o.status === 'on_the_way' && claimedByOther) ||
           o.status === 'accepted' ||
@@ -6453,7 +6522,7 @@ const initDeliveryApp = () => {
       const pendingClean = normalizeId(pendingClaimOrder.id);
       const livePending = latestList.find(o => o && normalizeId(o.id) === pendingClean);
       const livePendingPin = String(livePending?.assignedRiderPin || livePending?.assigned_rider_pin || '').trim();
-      if (!livePending || (livePendingPin && myPin && livePendingPin !== myPin)) {
+      if (!livePending || isOrderHiddenByTestingMode(livePending, currentRider) || (livePendingPin && myPin && livePendingPin !== myPin)) {
         closeBagPreviewModal();
       }
     }
@@ -6466,6 +6535,7 @@ const initDeliveryApp = () => {
       });
       const nowScan = Date.now();
       const readyArrivals = newArrivals.filter(o => {
+        if (isOrderHiddenByTestingMode(o, currentRider)) return false;
         const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
         const refTs = Number(o.updatedAt || o.createdAt || 0);
         return o.status === 'ready_for_pickup' && !oPin && (!refTs || (nowScan - refTs) < 2 * 60 * 60 * 1000);
@@ -6486,6 +6556,7 @@ const initDeliveryApp = () => {
       const nowScan = Date.now();
       const unalertedReady = latestList.find(o => {
         if (!o || o.status !== 'ready_for_pickup') return false;
+        if (isOrderHiddenByTestingMode(o, currentRider)) return false;
         const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
         if (oPin) return false;
         const refTs = Number(o.updatedAt || o.createdAt || 0);
@@ -6576,48 +6647,35 @@ const initDeliveryApp = () => {
 
   function checkRiderNoRiderReRingWaves() {
     if (!isStaffSessionActive('rider') || !isDutyOn || isRiderBreakSilenceActive()) return;
+    if (typeof dataService.isRiderBlockedByTestingMode === 'function' && dataService.isRiderBlockedByTestingMode()) return;
     syncNativeAcknowledgedRiderAlarms();
-
     const normalizeId = (id) => String(id || '').trim().replace(/^#/, '');
     const latestList = dataService.getOrders();
     const currentRider = dataService.getActiveRider();
     const myPin = String(currentRider?.pin || '').trim();
     const now = Date.now();
-
     let triggeredWaveAlert = false;
     for (const o of latestList) {
       if (!o || !o.id || o.status !== 'ready_for_pickup') continue;
+      if (isOrderHiddenByTestingMode(o, currentRider)) continue;
       const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
       if (oPin) continue;
       if (getRiderCurrentActiveOrder(o.id)) continue;
       if (isRiderInDropCooldown(o, myPin, now)) continue;
-
       const cleanId = normalizeId(o.id);
       const readyAtMs = parseTimestampFlexibleRider(o.readyAt || o.ready_at || o.addressDetails?.readyAt || o.address_details?.readyAt);
       const relAtMs = parseTimestampFlexibleRider(o.lastReleasedAt || o.last_released_at || o.addressDetails?.lastReleasedAt || o.address_details?.lastReleasedAt);
       const anchorMs = Math.max(readyAtMs, relAtMs);
       if (!anchorMs || now < anchorMs) continue;
-
       const elapsedMs = now - anchorMs;
       if (elapsedMs < RIDER_NO_RIDER_INTERVAL_MS || elapsedMs > 2 * 60 * 60 * 1000) continue;
-
       const wave = Math.min(RIDER_NO_RIDER_MAX_WAVES, Math.floor(elapsedMs / RIDER_NO_RIDER_INTERVAL_MS));
       if (wave < 1) continue;
       if (isRiderNoRiderWaveAlerted(cleanId, anchorMs, wave)) continue;
-
       markRiderNoRiderWaveAlerted(cleanId, anchorMs, wave);
-
-      if (ringingParcelsQueue.some(p => normalizeId(p.id) === cleanId)) {
-        continue;
-      }
-
+      if (ringingParcelsQueue.some(p => normalizeId(p.id) === cleanId)) continue;
       clearRiderStatusAlerted(o.id, 'ready_for_pickup');
-      try {
-        if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.clearOrderAlarmAck === 'function') {
-          window.AndroidNative.clearOrderAlarmAck(`#${cleanId}`);
-        }
-      } catch {}
-
+      try { window.AndroidNative?.clearOrderAlarmAck?.(`#${cleanId}`); } catch {}
       if (!triggeredWaveAlert) {
         startRiderAlarm(o);
       } else {
@@ -6627,7 +6685,6 @@ const initDeliveryApp = () => {
           titleEl.textContent = `🚨 ${ringingParcelsQueue.length} PARCELS READY FOR PICKUP!`;
         }
       }
-
       const waitMins = Math.max(5, Math.floor(elapsedMs / 60000));
       const alertCopy = formatRiderIncomingAlertCopy(o);
       if (!triggeredWaveAlert) {
@@ -6642,8 +6699,7 @@ const initDeliveryApp = () => {
         data: { orderId: o.id, url: '/delivery.html' },
         onClick: () => {
           stopRiderAlarm();
-          const curOrders = dataService.getOrders();
-          const cur = curOrders.find(x => normalizeId(x.id) === cleanId);
+          const cur = dataService.getOrders().find(x => normalizeId(x.id) === cleanId);
           if (cur && cur.status === 'ready_for_pickup') {
             activeTab = 'ready';
             persistRiderTab('ready');
@@ -6763,18 +6819,24 @@ const initDeliveryApp = () => {
             const parsed = JSON.parse(rawStored);
             if (Array.isArray(parsed)) {
               const clean = String(code).trim().replace(/\D/g, '');
-              order = parsed.find(o => {
+              const matchedLocal = parsed.find(o => {
                 if (!o || !o.id) return false;
                 const digits = String(o.id).replace(/\D/g, '');
                 const bag = o.pickupCode ? String(o.pickupCode).replace(/\D/g, '') : digits.slice(-4);
                 return bag === clean || digits === clean || (clean.length >= 4 && digits.endsWith(clean));
               });
-              if (order) {
+              if (matchedLocal && !isOrderHiddenByTestingMode(matchedLocal, currentRider)) {
+                order = matchedLocal;
                 dataService.saveOrders(parsed);
               }
             }
           }
         } catch {}
+      }
+
+      if (order && isOrderHiddenByTestingMode(order, currentRider)) {
+        showToast('🧪 Testing mode is active — upcoming parcels are restricted to the selected test rider.', 'warning');
+        return;
       }
 
       const orderRiderPin = String(order?.assignedRiderPin || order?.assigned_rider_pin || '').trim();
@@ -6811,6 +6873,10 @@ const initDeliveryApp = () => {
           dataService.syncSettingsFromSupabase(true)
         ]);
           order = dataService.findOrderByBagCode(code);
+          if (order && isOrderHiddenByTestingMode(order, currentRider)) {
+            showToast('🧪 Testing mode is active — upcoming parcels are restricted to the selected test rider.', 'warning');
+            return;
+          }
         } catch {}
       }
 
@@ -7051,18 +7117,24 @@ const initDeliveryApp = () => {
       return;
     }
 
+    const tmState = typeof dataService.getRiderTestingModeState === 'function'
+      ? dataService.getRiderTestingModeState()
+      : { enabled: false, isBlocked: false };
+    const testModeChip = (tmState.enabled && !tmState.isBlocked)
+      ? '<span class="dispatch-status-chip" style="background:rgba(245,158,11,0.14);color:#b45309;border:1px solid rgba(245,158,11,0.35);">🧪 Test Mode</span>'
+      : '';
     if (readyOrders.length > 0) {
       const count = readyOrders.length;
       container.innerHTML = `
         <span class="dispatch-status-chip active">
           <i class="fa-solid fa-bell fa-shake"></i> ${count} Ready
-        </span>
+        </span>${testModeChip}
       `;
     } else {
       container.innerHTML = `
         <span class="dispatch-status-chip clear">
           <i class="fa-solid fa-circle-check"></i> Clear
-        </span>
+        </span>${testModeChip}
       `;
     }
   }

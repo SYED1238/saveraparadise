@@ -1943,6 +1943,186 @@ tr.rider-row-off-duty td {
   color: #64748B;
 }
 
+/* Rider Testing Mode Card (above fleet rider list) */
+.fleet-testing-mode-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.fleet-testing-mode-card.is-active {
+  background: #FFFBEB;
+  border-color: #F59E0B;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.14);
+}
+
+.fleet-testing-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fleet-testing-info {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.fleet-testing-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fleet-testing-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: #0F172A;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fleet-testing-mode-card.is-active .fleet-testing-title i {
+  color: #D97706;
+}
+
+.fleet-testing-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #E2E8F0;
+  color: #475569;
+  letter-spacing: 0.02em;
+}
+
+.fleet-testing-mode-card.is-active .fleet-testing-badge {
+  background: #FEF3C7;
+  color: #B45309;
+  border: 1px solid #F59E0B;
+}
+
+.fleet-testing-desc {
+  margin: 4px 0 0;
+  font-size: 0.76rem;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.fleet-testing-mode-card.is-active .fleet-testing-desc {
+  color: #92400E;
+}
+
+.fleet-testing-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fleet-testing-select {
+  min-width: 210px;
+  max-width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #CBD5E1;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #0F172A;
+  font-size: 0.82rem;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+
+.fleet-testing-select:focus {
+  border-color: #F59E0B;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
+}
+
+.fleet-testing-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fleet-testing-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.fleet-testing-slider {
+  position: relative;
+  width: 42px;
+  height: 22px;
+  background: #CBD5E1;
+  border-radius: 999px;
+  transition: background-color 0.2s ease;
+  flex-shrink: 0;
+}
+
+.fleet-testing-slider::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+  transition: transform 0.2s ease;
+}
+
+.fleet-testing-switch input:checked + .fleet-testing-slider {
+  background: #D97706;
+}
+
+.fleet-testing-switch input:checked + .fleet-testing-slider::after {
+  transform: translateX(20px);
+}
+
+.fleet-testing-switch input:disabled + .fleet-testing-slider {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.fleet-testing-toggle-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #475569;
+  min-width: 26px;
+}
+
+.fleet-testing-mode-card.is-active .fleet-testing-toggle-label {
+  color: #B45309;
+}
+
+.rider-test-target-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #FEF3C7;
+  color: #B45309;
+  border: 1px solid #F59E0B;
+}
+
 /* Orders Table Elements */
 .order-id-badge {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

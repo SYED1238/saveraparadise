@@ -1449,6 +1449,160 @@ function renderKPICards(orders) {
   }
 }
 
+let isSavingFleetTestingMode = false;
+let ownerDraftTestingPin = undefined;
+
+function renderFleetTestingModeControls(ridersListOverride = null) {
+  const cardEl = document.getElementById('fleet-testing-mode-card');
+  const selectEl = document.getElementById('fleet-testing-rider-select');
+  const toggleEl = document.getElementById('fleet-testing-mode-toggle');
+  const badgeEl = document.getElementById('fleet-testing-status-badge');
+  const toggleLabelEl = document.getElementById('fleet-testing-toggle-label');
+  const descEl = document.getElementById('fleet-testing-mode-desc');
+  if (!cardEl || !selectEl || !toggleEl) return;
+
+  const riders = Array.isArray(ridersListOverride) ? ridersListOverride : dataService.getRiders();
+  const activeEligibleRiders = (riders || []).filter(r => r && r.pin && String(r.status || '').toLowerCase() !== 'inactive');
+  const tmState = typeof dataService.getRiderTestingModeState === 'function'
+    ? dataService.getRiderTestingModeState()
+    : { enabled: false, selectedPin: null };
+  const serverPin = tmState.selectedPin ? String(tmState.selectedPin).trim() : '';
+  const isActive = Boolean(tmState.enabled && serverPin);
+  if (isActive) {
+    ownerDraftTestingPin = undefined;
+  }
+  const desiredPin = isActive
+    ? serverPin
+    : (ownerDraftTestingPin !== undefined ? ownerDraftTestingPin : serverPin);
+
+  const prevFocused = document.activeElement === selectEl;
+  const optionsHtml = [
+    '<option value="">Select Rider...</option>',
+    ...activeEligibleRiders.map(r => {
+      const pinStr = String(r.pin).trim();
+      const dutyMeta = getRiderDutyMeta(r);
+      const label = `${r.name || 'Rider'} (${pinStr}) • ${dutyMeta.shortLabel}`;
+      return `<option value="${escapeHtml(pinStr)}">${escapeHtml(label)}</option>`;
+    })
+  ].join('');
+  if (selectEl.innerHTML !== optionsHtml) {
+    selectEl.innerHTML = optionsHtml;
+  }
+
+  const hasDesiredOption = Boolean(desiredPin && activeEligibleRiders.some(r => String(r.pin).trim() === desiredPin));
+  selectEl.value = hasDesiredOption ? desiredPin : '';
+  if (!isSavingFleetTestingMode) {
+    toggleEl.checked = isActive && hasDesiredOption;
+    toggleEl.disabled = activeEligibleRiders.length === 0;
+    selectEl.disabled = activeEligibleRiders.length === 0;
+  }
+  if (prevFocused) {
+    try { selectEl.focus(); } catch {}
+  }
+
+  const selectedRiderObj = activeEligibleRiders.find(r => String(r.pin).trim() === selectEl.value) || null;
+  const activeRiderObj = isActive ? activeEligibleRiders.find(r => String(r.pin).trim() === serverPin) || selectedRiderObj : null;
+
+  cardEl.classList.toggle('is-active', Boolean(isActive && activeRiderObj));
+  if (toggleLabelEl) {
+    toggleLabelEl.textContent = (isActive && activeRiderObj) ? 'ON' : 'OFF';
+  }
+  if (badgeEl) {
+    badgeEl.textContent = (isActive && activeRiderObj)
+      ? `ON • ${activeRiderObj.name || serverPin}`
+      : 'OFF';
+  }
+  if (descEl) {
+    if (isActive && activeRiderObj) {
+      descEl.innerHTML = `Active: Upcoming orders &amp; parcels are visible and claimable <strong>only to ${escapeHtml(activeRiderObj.name || 'Selected Rider')} (${escapeHtml(serverPin)})</strong>. All other riders see no upcoming parcels.`;
+    } else if (activeEligibleRiders.length === 0) {
+      descEl.textContent = 'Add or activate a delivery rider below to enable Rider Testing Mode.';
+    } else {
+      descEl.innerHTML = 'When ON, upcoming orders &amp; parcels are shown and claimable <strong>only</strong> to the selected rider. Other riders will not see them.';
+    }
+  }
+}
+
+async function saveFleetTestingMode({ enabled, pin = undefined }) {
+  const selectEl = document.getElementById('fleet-testing-rider-select');
+  const toggleEl = document.getElementById('fleet-testing-mode-toggle');
+  if (isSavingFleetTestingMode) return false;
+  isSavingFleetTestingMode = true;
+  if (toggleEl) toggleEl.disabled = true;
+  if (selectEl) selectEl.disabled = true;
+
+  try {
+    await ensureLiveSettingsSyncedForSave();
+    const patch = {
+      riderTestingModeEnabled: Boolean(enabled),
+      ...(pin !== undefined ? { riderTestingModePin: pin ? String(pin).trim() : null } : {})
+    };
+    const res = await dataService.patchSettings(patch);
+    assertOwnerCloudSettingsSynced(res);
+
+    const riders = dataService.getRiders() || [];
+    const targetRider = riders.find(r => r && String(r.pin).trim() === String(pin || '').trim());
+    if (enabled && targetRider) {
+      showToast(`🧪 Testing Mode ON — Upcoming parcels visible only to ${targetRider.name} (${targetRider.pin})`, 'success');
+    } else {
+      showToast('✅ Testing Mode OFF — All on-duty riders can now see upcoming parcels', 'info');
+    }
+    renderFleetTestingModeControls(riders);
+    renderDashboard();
+    return true;
+  } catch (err) {
+    showToast(`❌ Could not update Testing Mode: ${err?.message || 'Cloud sync failed'}`, 'error');
+    renderFleetTestingModeControls();
+    return false;
+  } finally {
+    isSavingFleetTestingMode = false;
+    if (toggleEl) toggleEl.disabled = false;
+    if (selectEl) selectEl.disabled = false;
+    renderFleetTestingModeControls();
+  }
+}
+
+function initFleetTestingModeControls() {
+  const selectEl = document.getElementById('fleet-testing-rider-select');
+  const toggleEl = document.getElementById('fleet-testing-mode-toggle');
+  if (!selectEl || !toggleEl) return;
+
+  renderFleetTestingModeControls();
+
+  toggleEl.addEventListener('change', async () => {
+    const wantsOn = Boolean(toggleEl.checked);
+    const selectedPin = String(selectEl.value || '').trim();
+    if (wantsOn && !selectedPin) {
+      toggleEl.checked = false;
+      showToast('⚠️ Select a delivery rider first before turning Testing Mode ON', 'warning');
+      try { selectEl.focus(); } catch {}
+      return;
+    }
+    await saveFleetTestingMode({
+      enabled: wantsOn,
+      pin: wantsOn ? selectedPin : (selectedPin || null)
+    });
+  });
+
+  selectEl.addEventListener('change', async () => {
+    const nextPin = String(selectEl.value || '').trim();
+    const tmState = typeof dataService.getRiderTestingModeState === 'function'
+      ? dataService.getRiderTestingModeState()
+      : { enabled: false };
+    if (tmState.enabled) {
+      ownerDraftTestingPin = undefined;
+      if (!nextPin) {
+        await saveFleetTestingMode({ enabled: false, pin: null });
+      } else {
+        await saveFleetTestingMode({ enabled: true, pin: nextPin });
+      }
+    } else {
+      ownerDraftTestingPin = nextPin || '';
+      renderFleetTestingModeControls();
+    }
+  });
+}
+
 // ==============================================================
 // 8. DELIVERY BOYS PERFORMANCE, KMS & CASH PAYOUTS
 // ==============================================================
@@ -1458,6 +1612,13 @@ function renderRiderFleetTable(orders) {
   if (!tbody) return;
 
   const riders = dataService.getRiders();
+  renderFleetTestingModeControls(riders);
+  const tmFleetState = typeof dataService.getRiderTestingModeState === 'function'
+    ? dataService.getRiderTestingModeState()
+    : { enabled: false, selectedPin: null };
+  const activeTestPin = (tmFleetState.enabled && tmFleetState.selectedPin)
+    ? String(tmFleetState.selectedPin).trim()
+    : '';
   const fleetDutyCounts = computeFleetDutyCounts(riders);
   const elCountOnline = document.getElementById('fleet-count-online');
   const elCountOffline = document.getElementById('fleet-count-offline');
@@ -1623,6 +1784,7 @@ function renderRiderFleetTable(orders) {
                 <span class="rider-duty-badge ${dutyMeta.cssClass}" title="Live Rider Duty Status">
                   <span class="duty-dot"></span> ${escapeHtml(dutyMeta.shortLabel)}
                 </span>
+                ${(activeTestPin && String(st.pin || '').trim() === activeTestPin) ? '<span class="rider-test-target-badge" title="Selected for Testing Mode"><i class="fa-solid fa-flask"></i> Test Only</span>' : ''}
               </div>
               ${st.phone ? `<a href="tel:${sanitizePhone(st.phone)}" class="rider-phone-link"><i class="fa-solid fa-phone"></i> ${escapeHtml(st.phone)}</a>` : '<span style="font-size:0.74rem;color:#64748b;">No phone</span>'}
               ${st.upiVpa ? `<span class="rider-upi-vpa"><i class="fa-solid fa-bolt"></i> ${escapeHtml(st.upiVpa)}</span>` : ''}
@@ -1758,6 +1920,7 @@ function renderRiderFleetTable(orders) {
                   <span class="rider-duty-badge ${dutyMeta.cssClass}" style="margin-top: 4px;" title="Live Rider Duty Status">
                     <span class="duty-dot"></span> ${escapeHtml(dutyMeta.label)}
                   </span>
+                  ${(activeTestPin && String(st.pin || '').trim() === activeTestPin) ? '<span class="rider-test-target-badge" style="margin-top: 4px; margin-left: 4px;" title="Selected for Testing Mode"><i class="fa-solid fa-flask"></i> Test Only</span>' : ''}
                   ${st.upiVpa ? `<div style="font-size:0.72rem; color:#2563EB; font-weight:600; margin-top:2px;"><i class="fa-solid fa-bolt"></i> UPI: ${escapeHtml(st.upiVpa)}</div>` : ''}
                 </div>
               </div>
@@ -3068,6 +3231,7 @@ function initActions() {
 
   // Delivery Boys View Toggle (Cards vs Table)
   wireResponsiveViewToggle(document.getElementById('rider-view-toggle'), 'rider-cards-container', 'rider-table-wrapper');
+  initFleetTestingModeControls();
 
   // Delivery Fleet Onboarding & PIN Modal Controls
   const btnAddRider = document.getElementById('btn-owner-add-rider');
@@ -3306,6 +3470,10 @@ function initActions() {
   dataService.subscribeToChanges('km_rate_updated', () => renderDashboard());
   dataService.subscribeToChanges('payout_config_updated', () => renderDashboard());
   dataService.subscribeToChanges('cod_blocks_updated', () => renderDashboard());
+  dataService.subscribeToChanges('settings', () => {
+    renderFleetTestingModeControls();
+    renderRiderFleetTable(dataService.getOrders());
+  });
 }
 
 // ==============================================================

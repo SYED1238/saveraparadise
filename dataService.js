@@ -395,7 +395,9 @@ export const DEFAULT_SETTINGS = {
   multiCornerPickupMode: 'bring_to_savera',
   cornersCouponsMasterEnabled: true,
   cornersDynamicPricingMasterEnabled: true,
-  mainCornerImage: '/savera-logo.png'
+  mainCornerImage: '/savera-logo.png',
+  // Fleet Rider Testing Mode (restricts upcoming pool parcels to the selected rider)
+  riderTestingModeEnabled: false
 };
 
 // ========================================================
@@ -2986,6 +2988,13 @@ class QuickBiteDataService {
     this.sharedBroadcastChannel = null;
     this._lastRemoteDutyUpdates = new Map();
     this._dutySyncInFlightByPin = new Map();
+    this._riderTestingModeState = { enabled: false, isSelectedRider: true };
+    this._ownerTestingModePin = null;
+    if (this.portalType === 'owner' && typeof sessionStorage !== 'undefined') {
+      try {
+        this._ownerTestingModePin = sessionStorage.getItem('quickbite_owner_testing_pin') || null;
+      } catch {}
+    }
     try {
       if (typeof BroadcastChannel !== 'undefined' && typeof window !== 'undefined') {
         this.syncBroadcastChannel = new BroadcastChannel('quickbite_sync_channel');
@@ -3084,6 +3093,24 @@ class QuickBiteDataService {
           if (!e.key || e.key === STORAGE_KEYS.CORNERS || e.key === 'quickbite_corners_sync') {
             this.cornersCache = null;
             this._lastCornersFetchAt = 0;
+          }
+          if ((!e.key || e.key === STORAGE_KEYS.SETTINGS) && this.portalType === 'delivery' && this.isStaffAuthorized()) {
+            try {
+              const nextSettings = e.newValue ? JSON.parse(e.newValue) : null;
+              if (nextSettings && typeof nextSettings === 'object') {
+                const nextEnabled = Boolean(nextSettings.riderTestingModeEnabled);
+                if (!nextEnabled) {
+                  this._riderTestingModeState = { enabled: false, isSelectedRider: true };
+                } else if (!this._riderTestingModeState?.enabled) {
+                  // Fail closed for delivery portal until server get_settings/sync_orders verifies riderTestingModeIsMe
+                  this._riderTestingModeState = { enabled: true, isSelectedRider: false };
+                  this._pruneBlockedTestingModeOrdersLocal();
+                }
+              }
+            } catch {}
+            this.notifyChange('settings', { settings: this.getSettings(), source: 'storage_event' });
+            this.syncSettingsFromSupabase(true).catch(() => {});
+            this.syncOrdersFromSupabase(true).catch(() => {});
           }
         });
 
@@ -3845,6 +3872,12 @@ class QuickBiteDataService {
           if (actionRes && Number.isFinite(Number(actionRes.cutoffMs))) {
             serverCutoffMs = Number(actionRes.cutoffMs);
           }
+          if (this.portalType === 'delivery' && actionRes && actionRes.testingMode && typeof actionRes.testingMode === 'object') {
+            this._riderTestingModeState = {
+              enabled: Boolean(actionRes.testingMode.enabled),
+              isSelectedRider: actionRes.testingMode.enabled ? Boolean(actionRes.testingMode.isSelectedRider) : true
+            };
+          }
           if (
             actionRes &&
             actionRes.unchanged &&
@@ -3852,6 +3885,9 @@ class QuickBiteDataService {
             (syncMode !== 'history' || this._hasLoadedFullOrderHistory) &&
             (!includeUnsettled || this._hasLoadedUnsettledSettlements)
           ) {
+            if (this.portalType === 'delivery' && this.isRiderBlockedByTestingMode()) {
+              this._pruneBlockedTestingModeOrdersLocal();
+            }
             this._lastOrdersSyncTime = Date.now();
             return this.getOrders();
           }
@@ -3889,6 +3925,9 @@ class QuickBiteDataService {
               this._lastOrdersSyncVersion = 0;
             }
             this.isSupabaseConnected = true;
+            if (this.portalType === 'delivery' && this.isRiderBlockedByTestingMode()) {
+              this._pruneBlockedTestingModeOrdersLocal();
+            }
             if (syncMode === 'recent' && this._hasLoadedFullOrderHistory) {
               return this.getOrders();
             }
@@ -4525,6 +4564,9 @@ class QuickBiteDataService {
           if (existingIdx !== -1) {
             return;
           }
+          if (this.portalType === 'delivery' && this.isOrderHiddenByRiderTestingMode(order)) {
+            return;
+          }
 
           let isPlacedOnThisDevice = false;
           try {
@@ -4663,6 +4705,9 @@ class QuickBiteDataService {
               this.saveOrders(orders, { action: 'status_updated', orderId: payload.orderId, order: orders[idx], prevStatus, source: 'supabase_broadcast', timestamp: payload.timestamp || Date.now() });
             } else if ((payload.status === 'ready_for_pickup' || (payload.order && payload.order.status === 'ready_for_pickup')) && this.portalType !== 'customer' && this.isStaffAuthorized()) {
               // Eliminate discovery blindspot: sync immediately when an order becomes ready for pickup
+              if (this.portalType === 'delivery' && this.isOrderHiddenByRiderTestingMode(payload.order || { assignedRiderPin: payload.assignedRiderPin })) {
+                return;
+              }
               this.syncOrdersFromSupabase(true).catch(() => {});
             }
           }
@@ -5141,6 +5186,13 @@ class QuickBiteDataService {
       };
 
       if (localIdx !== -1) {
+        if (this.portalType === 'delivery' && this.isOrderHiddenByRiderTestingMode(mergedOrder)) {
+          orders.splice(localIdx, 1);
+          this.ordersCache = orders;
+          try { localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders)); } catch {}
+          this.notifyChange('orders', { action: 'testing_mode_pruned', orderId: mergedOrder.id, source: 'supabase_delta' });
+          return;
+        }
         const prevStatus = local.status;
         const hasDiff = local.status !== effectiveStatus ||
                         local.eta !== effectiveEta ||
@@ -5176,6 +5228,9 @@ class QuickBiteDataService {
           });
         }
       } else {
+        if (this.portalType === 'delivery' && this.isOrderHiddenByRiderTestingMode(mergedOrder)) {
+          return;
+        }
         orders.unshift(mergedOrder);
         this.ordersCache = orders;
         try { localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders)); } catch {}
@@ -6375,8 +6430,14 @@ class QuickBiteDataService {
   broadcastSettings(settings) {
     if (typeof window === 'undefined') return;
     try {
+      const safeSettings = (settings && typeof settings === 'object') ? { ...settings } : settings;
+      if (safeSettings && typeof safeSettings === 'object') {
+        delete safeSettings.riderTestingModePin;
+        delete safeSettings.riderTestingModePinHmac;
+        delete safeSettings.riderTestingModeIsMe;
+      }
       this._ensureBroadcastSubscribedAndSend('settings_updated', {
-        settings,
+        settings: safeSettings,
         timestamp: Date.now()
       }).catch(err => console.warn('[Supabase Realtime] settings broadcast error:', err));
     } catch (err) {
@@ -6807,6 +6868,126 @@ class QuickBiteDataService {
     return out;
   }
 
+  _getSettingsSyncAuthHeader() {
+    if (typeof window === 'undefined') return null;
+    try {
+      const ss = typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+      const ls = typeof localStorage !== 'undefined' ? localStorage : null;
+      const keyByPortal = {
+        owner: 'quickbite_owner_token',
+        delivery: 'quickbite_rider_token',
+        admin: 'quickbite_admin_token',
+        corner: 'quickbite_corner_token'
+      };
+      const primaryKey = keyByPortal[this.portalType];
+      if (!primaryKey) return null;
+      return (ss?.getItem(primaryKey) || ls?.getItem(primaryKey)) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  _captureServerTestingModeState(rawSettings) {
+    if (!rawSettings || typeof rawSettings !== 'object') return;
+    if (this.portalType === 'owner') {
+      if (Object.prototype.hasOwnProperty.call(rawSettings, 'riderTestingModePin')) {
+        const cleanPin = rawSettings.riderTestingModePin ? String(rawSettings.riderTestingModePin).trim() : null;
+        this._ownerTestingModePin = cleanPin;
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            if (cleanPin) sessionStorage.setItem('quickbite_owner_testing_pin', cleanPin);
+            else sessionStorage.removeItem('quickbite_owner_testing_pin');
+          }
+        } catch {}
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(rawSettings, 'riderTestingModeEnabled') ||
+        Object.prototype.hasOwnProperty.call(rawSettings, 'riderTestingModeIsMe')) {
+      const enabled = Boolean(rawSettings.riderTestingModeEnabled);
+      const hasIsMe = Object.prototype.hasOwnProperty.call(rawSettings, 'riderTestingModeIsMe');
+      this._riderTestingModeState = {
+        enabled,
+        isSelectedRider: enabled
+          ? (hasIsMe ? Boolean(rawSettings.riderTestingModeIsMe) : Boolean(this._riderTestingModeState?.enabled && this._riderTestingModeState?.isSelectedRider))
+          : true
+      };
+    }
+  }
+
+  getOwnerTestingModePin() {
+    if (this.portalType !== 'owner') return null;
+    if (this._ownerTestingModePin) return this._ownerTestingModePin;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const pin = sessionStorage.getItem('quickbite_owner_testing_pin');
+        if (pin) {
+          this._ownerTestingModePin = pin;
+          return pin;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  getRiderTestingModeState() {
+    const settings = this.getSettings();
+    const enabled = Boolean(this._riderTestingModeState?.enabled ?? settings?.riderTestingModeEnabled);
+    if (!enabled) {
+      return {
+        enabled: false,
+        isSelectedRider: true,
+        isBlocked: false,
+        selectedPin: this.portalType === 'owner' ? this.getOwnerTestingModePin() : null
+      };
+    }
+    const isSelectedRider = this.portalType === 'delivery'
+      ? Boolean(this._riderTestingModeState?.enabled && this._riderTestingModeState?.isSelectedRider)
+      : true;
+    return {
+      enabled: true,
+      isSelectedRider,
+      isBlocked: this.portalType === 'delivery' && !isSelectedRider,
+      selectedPin: this.portalType === 'owner' ? this.getOwnerTestingModePin() : null
+    };
+  }
+
+  isRiderBlockedByTestingMode() {
+    if (this.portalType !== 'delivery') return false;
+    const st = this.getRiderTestingModeState();
+    return Boolean(st.enabled && st.isBlocked);
+  }
+
+  isOrderHiddenByRiderTestingMode(order, riderPinOverride = null) {
+    if (!order || this.portalType !== 'delivery') return false;
+    if (!this.isRiderBlockedByTestingMode()) return false;
+    const myPin = String(riderPinOverride || this.getActiveRider()?.pin || '').trim();
+    const assignedPin = String(order.assignedRiderPin || order.assigned_rider_pin || '').trim();
+    if (assignedPin && myPin && assignedPin === myPin) {
+      return false;
+    }
+    if (assignedPin) {
+      return true;
+    }
+    return true;
+  }
+
+  _pruneBlockedTestingModeOrdersLocal() {
+    if (this.portalType !== 'delivery' || !this.isRiderBlockedByTestingMode()) return false;
+    const list = this.getOrders();
+    const filtered = list.filter(o => !this.isOrderHiddenByRiderTestingMode(o));
+    if (filtered.length !== list.length) {
+      this.ordersCache = filtered;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(filtered));
+        }
+      } catch {}
+      this.notifyChange('orders', { action: 'testing_mode_pruned', source: 'testing_mode' });
+      return true;
+    }
+    return false;
+  }
+
   async syncSettingsFromSupabase(force = false) {
     if (!force && this._hasSyncedLiveSettings && Date.now() - this._lastSettingsSyncTime < 120000) {
       return this.getSettings();
@@ -6824,10 +7005,12 @@ class QuickBiteDataService {
         if (typeof window !== 'undefined' && typeof fetch === 'function') {
           try {
             const url = `/api/admin-store?action=get_settings${force === 'fresh' ? '&fresh=1' : ''}`;
+            const staffToken = this._getSettingsSyncAuthHeader();
             const fetchOpts = {
               method: 'GET',
               headers: {
-                'Accept': 'application/json'
+                'Accept': 'application/json',
+                ...(staffToken ? { 'Authorization': `Bearer ${staffToken}` } : {})
               },
               cache: 'no-store'
             };
@@ -6857,6 +7040,9 @@ class QuickBiteDataService {
         }
 
         if (raw && typeof raw === 'object' && Object.keys(raw).length > 0) {
+            const prevBlocked = this.portalType === 'delivery' ? this.isRiderBlockedByTestingMode() : false;
+            this._captureServerTestingModeState(raw);
+            const nextBlocked = this.portalType === 'delivery' ? this.isRiderBlockedByTestingMode() : false;
             const phone = raw.restaurantPhone || raw.helpline || DEFAULT_SETTINGS.restaurantPhone;
             const existingPayoutCfg = this._getStoredLivePayoutConfig();
             const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, raw.payoutConfig);
@@ -6868,6 +7054,9 @@ class QuickBiteDataService {
               restaurantPhone: phone,
               helpline: phone
             };
+            delete merged.riderTestingModePin;
+            delete merged.riderTestingModePinHmac;
+            delete merged.riderTestingModeIsMe;
             if (merged.offerTitle && (merged.offerTitle.includes('SMM') || merged.offerTitle.includes('Cryspy'))) {
               merged.offerTitle = merged.offerTitle.replace(/SMM Taj|SMM/gi, 'Savera');
             }
@@ -6875,6 +7064,11 @@ class QuickBiteDataService {
               this._directDispatchOnPrep = Boolean(raw.directDispatchOnPrep);
             }
             localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(merged));
+            if (this.portalType === 'delivery' && nextBlocked) {
+              this._pruneBlockedTestingModeOrdersLocal();
+            } else if (this.portalType === 'delivery' && prevBlocked && !nextBlocked && typeof this.syncOrdersFromSupabase === 'function') {
+              this.syncOrdersFromSupabase(true).catch(() => {});
+            }
             if (typeof this.refreshDishesEffectiveStock === 'function') {
               this.refreshDishesEffectiveStock(merged);
             }
@@ -6894,8 +7088,11 @@ class QuickBiteDataService {
             }
             this._hasSyncedLiveSettings = true;
             this._lastSettingsSyncTime = Date.now();
-            this.notifyChange('settings', { settings: merged, source: 'supabase' });
-            return merged;
+            const eventSettings = this.portalType === 'owner'
+              ? { ...merged, riderTestingModePin: this.getOwnerTestingModePin() }
+              : merged;
+            this.notifyChange('settings', { settings: eventSettings, source: 'supabase' });
+            return eventSettings;
           }
       } catch (err) {
         // Silently fall back to localStorage
@@ -6945,6 +7142,7 @@ class QuickBiteDataService {
       const res = await this._adminStoreAction('save_settings', actionBody);
       const serverSettings = this._isPlainSettingsObject(res?.settings) ? res.settings : null;
       if (serverSettings) {
+        this._captureServerTestingModeState(serverSettings);
         const phone = serverSettings.restaurantPhone || serverSettings.helpline || DEFAULT_SETTINGS.restaurantPhone;
         const existingPayoutCfg = this._getStoredLivePayoutConfig();
         const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, serverSettings.payoutConfig);
@@ -6956,6 +7154,9 @@ class QuickBiteDataService {
           restaurantPhone: phone,
           helpline: phone
         };
+        delete merged.riderTestingModePin;
+        delete merged.riderTestingModePinHmac;
+        delete merged.riderTestingModeIsMe;
         if (typeof serverSettings.directDispatchOnPrep !== 'undefined') {
           this._directDispatchOnPrep = Boolean(serverSettings.directDispatchOnPrep);
         }
@@ -6976,12 +7177,20 @@ class QuickBiteDataService {
           this.refreshDishesEffectiveStock(merged);
         }
         this._lastSettingsSyncTime = Date.now();
-        this.notifyChange('settings', { settings: merged, source: 'supabase_save' });
+        const eventSettings = this.portalType === 'owner'
+          ? { ...merged, riderTestingModePin: this.getOwnerTestingModePin() }
+          : merged;
+        this.notifyChange('settings', { settings: eventSettings, source: 'supabase_save' });
       }
 
       const committed = serverSettings || this.getSettings();
       this.broadcastSettings(cleanPatch);
-      return { ...committed, _syncedToCloud: true, _localOnly: false };
+      return {
+        ...committed,
+        ...(this.portalType === 'owner' ? { riderTestingModePin: this.getOwnerTestingModePin() } : {}),
+        _syncedToCloud: true,
+        _localOnly: false
+      };
     } catch (err) {
       console.warn('[DataService] syncSettingsPatchToSupabase error:', err?.message || err);
       return { ...this.getSettings(), _syncedToCloud: false, _localOnly: true, _error: err?.message || 'Cloud sync failed' };
@@ -10397,6 +10606,17 @@ class QuickBiteDataService {
   }
 
   _applyLocalSettingsMerge(cleanPatch) {
+    if (this.portalType === 'owner' && cleanPatch &&
+        Object.prototype.hasOwnProperty.call(cleanPatch, 'riderTestingModePin')) {
+      const cleanPin = cleanPatch.riderTestingModePin ? String(cleanPatch.riderTestingModePin).trim() : null;
+      this._ownerTestingModePin = cleanPin;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          if (cleanPin) sessionStorage.setItem('quickbite_owner_testing_pin', cleanPin);
+          else sessionStorage.removeItem('quickbite_owner_testing_pin');
+        }
+      } catch {}
+    }
     const existing = typeof this.getSettings === 'function' ? this.getSettings() : { ...DEFAULT_SETTINGS };
     const existingPayoutCfg = this._getStoredLivePayoutConfig();
     const mergedInput = this._deepMergeSettings(existing, cleanPatch);
@@ -10432,6 +10652,9 @@ class QuickBiteDataService {
       codDistanceLimitEnabled: distRules.codDistanceLimitEnabled,
       codMaxDistanceKm: distRules.codMaxDistanceKm
     };
+    delete toSave.riderTestingModePin;
+    delete toSave.riderTestingModePinHmac;
+    delete toSave.riderTestingModeIsMe;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toSave));
@@ -10440,8 +10663,11 @@ class QuickBiteDataService {
     if (typeof this.refreshDishesEffectiveStock === 'function') {
       this.refreshDishesEffectiveStock(toSave);
     }
-    this.notifyChange('settings', { settings: toSave });
-    return toSave;
+    const eventSettings = this.portalType === 'owner'
+      ? { ...toSave, riderTestingModePin: this.getOwnerTestingModePin() }
+      : toSave;
+    this.notifyChange('settings', { settings: eventSettings });
+    return eventSettings;
   }
 
   async patchSettings(partialFields, options = {}) {
@@ -11880,7 +12106,24 @@ class QuickBiteDataService {
       this.saveRiders(riders);
     }
     const updated = res.rider || riderData;
-    return this.saveOrUpdateRider(updated);
+    const saved = this.saveOrUpdateRider(updated);
+    if (this.portalType === 'owner') {
+      const activeTestPin = this.getOwnerTestingModePin();
+      const updatedStatus = String(updated?.status || riderData?.status || '').toLowerCase();
+      if (activeTestPin && ((cleanOrigPin && cleanOrigPin === activeTestPin && cleanPin !== activeTestPin) || (cleanPin === activeTestPin && updatedStatus === 'inactive'))) {
+        if (updatedStatus === 'inactive') {
+          this._ownerTestingModePin = null;
+          try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('quickbite_owner_testing_pin'); } catch {}
+        } else if (cleanPin) {
+          this._ownerTestingModePin = cleanPin;
+          try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('quickbite_owner_testing_pin', cleanPin); } catch {}
+        }
+        if (typeof this.syncSettingsFromSupabase === 'function') {
+          this.syncSettingsFromSupabase('fresh').catch(() => {});
+        }
+      }
+    }
+    return saved;
   }
 
   async deleteRiderAsync(pin) {
@@ -11891,7 +12134,18 @@ class QuickBiteDataService {
     if (!res || !res.success) {
       throw new Error(res?.error || 'Failed to delete delivery partner from database');
     }
-    return this.deleteRider(cleanPin);
+    const deletedRes = this.deleteRider(cleanPin);
+    if (this.portalType === 'owner') {
+      const activeTestPin = this.getOwnerTestingModePin();
+      if (activeTestPin && cleanPin === activeTestPin) {
+        this._ownerTestingModePin = null;
+        try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('quickbite_owner_testing_pin'); } catch {}
+        if (typeof this.syncSettingsFromSupabase === 'function') {
+          this.syncSettingsFromSupabase('fresh').catch(() => {});
+        }
+      }
+    }
+    return deletedRes;
   }
 
   saveRiders(riders) {
@@ -12054,9 +12308,19 @@ class QuickBiteDataService {
   setActiveRiderPin(pin, explicitRider = null) {
     try {
       const cleanPin = String(pin).trim();
+      const prevActivePin = String(this.getActiveRider()?.pin || '').trim();
       let rider = explicitRider || this.getRiderByPin(cleanPin) || (typeof window !== 'undefined' && window.__lastVerifiedRider ? window.__lastVerifiedRider : null);
       if (!rider) {
         rider = { pin: cleanPin, id: `rider-${cleanPin}`, name: 'Delivery Partner', vehicle: '🏍️ Bike', status: 'online' };
+      }
+      if (this.portalType === 'delivery' && prevActivePin && prevActivePin !== cleanPin) {
+        this._lastSettingsSyncTime = 0;
+        this._hasSyncedLiveSettings = false;
+        this._lastOrdersSyncVersion = 0;
+        const curSettings = this.getSettings();
+        this._riderTestingModeState = curSettings?.riderTestingModeEnabled
+          ? { enabled: true, isSelectedRider: false }
+          : { enabled: false, isSelectedRider: true };
       }
       // Store rider ID before saveOrUpdateRider to prevent notifyChange('riders') race condition
       const riderId = rider.id || ('rider-' + cleanPin);

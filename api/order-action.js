@@ -6,7 +6,7 @@
  * rider claims, customer order cancellations, and authorized order sync.
  * Completely eliminates the need for anonymous direct database mutations on public.orders.
  */
-import { verifyAdminToken, verifySignedPayload, safeEqual } from './_auth.js';
+import { verifyAdminToken, verifySignedPayload, safeEqual, signData } from './_auth.js';
 import crypto from 'crypto';
 import { verifyPgOrderPayment, initiatePgOrderRefund, reconcilePendingCashfreeOrders } from './_cashfree.js';
 import { invalidateRidersListCache, purgeCornerDeliveredOrdersEdgeCache } from './admin-store.js';
@@ -335,14 +335,61 @@ export async function bumpCornerStateVersion(_request = null, _context = null, c
   return cornerStateVersionSeq;
 }
 
-function filterOrdersForRider(orders, riderPin) {
+function computeTestingRiderHmac(pin) {
+  const cleanPin = String(pin || '').trim();
+  if (!cleanPin) return null;
+  return signData(`rider_testing:${cleanPin}`);
+}
+
+async function getActiveRiderTestingConfig(sb, now = Date.now(), simulateSettings = null) {
+  const settings = (simulateSettings && typeof simulateSettings === 'object')
+    ? simulateSettings
+    : (sb ? await getCachedKitchenStoreSettings(sb, now) : null);
+  const pinHmac = typeof settings?.riderTestingModePinHmac === 'string'
+    ? settings.riderTestingModePinHmac.trim()
+    : '';
+  const simPin = typeof settings?.riderTestingModePin === 'string'
+    ? settings.riderTestingModePin.trim()
+    : '';
+  if (!settings?.riderTestingModeEnabled || (!pinHmac && !simPin)) {
+    return { enabled: false, pinHmac: null };
+  }
+  return {
+    enabled: true,
+    pinHmac: pinHmac || computeTestingRiderHmac(simPin)
+  };
+}
+
+function isRiderAllowedForUnassignedByTestingMode(riderPin, testingConfig) {
+  if (!testingConfig || !testingConfig.enabled || !testingConfig.pinHmac) return true;
+  const cleanPin = String(riderPin || '').trim();
+  if (!cleanPin) return false;
+  const myHmac = computeTestingRiderHmac(cleanPin);
+  return Boolean(myHmac && safeEqual(myHmac, testingConfig.pinHmac));
+}
+
+async function isAuthenticatedRiderBlockedByTestingMode(sb, auth, now = Date.now(), simulateSettings = null, existingSettings = null) {
+  if (!auth || !auth.valid || auth.payload?.role !== 'rider') return false;
+  const riderPin = String(auth.payload?.riderPin || '').trim();
+  const testingConfig = existingSettings
+    ? await getActiveRiderTestingConfig(null, now, existingSettings)
+    : await getActiveRiderTestingConfig(sb, now, simulateSettings);
+  if (!testingConfig.enabled) return false;
+  return !isRiderAllowedForUnassignedByTestingMode(riderPin, testingConfig);
+}
+
+function filterOrdersForRider(orders, riderPin, testingConfig = null) {
   const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
+  const allowUnassigned = isRiderAllowedForUnassignedByTestingMode(riderPin, testingConfig);
   return (orders || [])
     .filter(o => {
       if (!o) return false;
       const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
       if (assigned) {
         return Boolean(riderPin && assigned === riderPin);
+      }
+      if (!allowUnassigned) {
+        return false;
       }
       return claimableStatuses.includes(o.status);
     })
@@ -957,7 +1004,7 @@ function computeKitchenPollOrderMetrics(row, storeSettings = null) {
 
 async function getCachedKitchenStoreSettings(sb, now = Date.now()) {
   if (kitchenPollStoreSettingsCache && (now - kitchenPollStoreSettingsCachedAt < STORE_SETTINGS_CACHE_TTL_MS)) {
-    return kitchenPollStoreSettingsCache;
+    return kitchenPollStoreSettingsCache.__empty ? null : kitchenPollStoreSettingsCache;
   }
   try {
     const { data, error } = await sb
@@ -965,13 +1012,14 @@ async function getCachedKitchenStoreSettings(sb, now = Date.now()) {
       .select('settings')
       .eq('id', 'restaurant_config')
       .maybeSingle();
-    if (!error && data?.settings && typeof data.settings === 'object') {
-      kitchenPollStoreSettingsCache = data.settings;
+    if (!error) {
+      const resolved = (data?.settings && typeof data.settings === 'object') ? data.settings : { __empty: true };
+      kitchenPollStoreSettingsCache = resolved;
       kitchenPollStoreSettingsCachedAt = now;
-      return kitchenPollStoreSettingsCache;
+      return resolved.__empty ? null : resolved;
     }
   } catch {}
-  return kitchenPollStoreSettingsCache;
+  return kitchenPollStoreSettingsCache && !kitchenPollStoreSettingsCache.__empty ? kitchenPollStoreSettingsCache : null;
 }
 
 async function getCodStoreSettings(sb, now = Date.now(), isTestMode = false) {
@@ -1913,7 +1961,8 @@ export default async function handler(req, res) {
       const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
       const hasAuth = isStaff || isKeyValid || isTestEnv;
       const simStatus = body?.simulateRiderStatus || req.query?.simulateRiderStatus;
-      if (await isAuthenticatedRiderOffDuty(null, auth, simStatus)) {
+      if (await isAuthenticatedRiderOffDuty(null, auth, simStatus) ||
+          await isAuthenticatedRiderBlockedByTestingMode(null, auth, Date.now(), body?.simulateStoreSettings || null)) {
         res.setHeader('Cache-Control', 'private, no-store');
         return res.status(200).json([]);
       }
@@ -2073,25 +2122,19 @@ export default async function handler(req, res) {
           return res.status(200).json({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null });
         }
         if (auth.payload?.role === 'rider') {
-          const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
-          const filtered = effectiveTestOrders
-            .filter(o => {
-              const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
-              if (assigned) return Boolean(riderPin && assigned === riderPin);
-              return claimableStatuses.includes(o.status);
-            })
-            .map(o => {
-              const copy = { ...o };
-              delete copy.tracking_token;
-              delete copy.trackingToken;
-              return copy;
-            });
+          const testingConfig = await getActiveRiderTestingConfig(null, now, body?.simulateStoreSettings || null);
+          const isSelectedTestRider = isRiderAllowedForUnassignedByTestingMode(riderPin, testingConfig);
+          const filtered = filterOrdersForRider(effectiveTestOrders, riderPin, testingConfig);
           return res.status(200).json({
             success: true,
             orders: filtered,
             version: 1,
             mode: syncMode,
             cutoffMs: syncMode === 'recent' ? recentCutoffMs : null,
+            testingMode: {
+              enabled: Boolean(testingConfig.enabled),
+              isSelectedRider: isSelectedTestRider
+            },
             ...(wantsRiderUnsettled ? { unsettledBackfilled: true, unsettledCount: testUnsettledCount } : {})
           });
         }
@@ -2431,6 +2474,15 @@ export default async function handler(req, res) {
               claimedBy: existing.assigned_rider_name || existing.assignedRiderName || null
             });
           }
+          if (isRider && (!existingPin || existingPin !== effectivePin)) {
+            const testingConfig = await getActiveRiderTestingConfig(null, Date.now(), body?.simulateStoreSettings || null);
+            if (testingConfig.enabled && !isRiderAllowedForUnassignedByTestingMode(effectivePin, testingConfig)) {
+              return res.status(403).json({
+                error: 'Testing mode is active. Upcoming orders are restricted to the selected test rider.',
+                code: 'RIDER_TESTING_MODE_ACTIVE'
+              });
+            }
+          }
           if (existing.status !== 'ready_for_pickup') {
             return res.status(400).json({
               error: `Order is not ready for pickup (current status: ${existing.status})`
@@ -2560,6 +2612,15 @@ export default async function handler(req, res) {
                 error: 'Order is already claimed by another rider',
                 claimedBy: existing.assigned_rider_name || existing.assignedRiderName || null
               });
+            }
+            if (!existingPin || existingPin !== effectivePin) {
+              const testingConfig = await getActiveRiderTestingConfig(null, Date.now(), body?.simulateStoreSettings || null);
+              if (testingConfig.enabled && !isRiderAllowedForUnassignedByTestingMode(effectivePin, testingConfig)) {
+                return res.status(403).json({
+                  error: 'Testing mode is active. Upcoming orders are restricted to the selected test rider.',
+                  code: 'RIDER_TESTING_MODE_ACTIVE'
+                });
+              }
             }
             if (!isAlreadyPickedUpBySameRider && existing.status !== 'ready_for_pickup') {
               return res.status(400).json({
@@ -2920,6 +2981,10 @@ export default async function handler(req, res) {
             res.setHeader('Cache-Control', 'private, no-store');
             return res.status(200).json([]);
           }
+          if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderBlockedByTestingMode(sb, auth, now)) {
+            res.setHeader('Cache-Control', 'private, no-store');
+            return res.status(200).json([]);
+          }
           res.setHeader('Cache-Control', hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER);
           return res.status(200).json(projectPollRows(kitchenPollCache).filter((_, idx) => isRiderCaller || kitchenPollCache[idx]?.order_scope !== 'outside_only'));
         }
@@ -3012,6 +3077,10 @@ export default async function handler(req, res) {
         updateActiveOrderTracker(kitchenPollCache, now);
 
         if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth)) {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.status(200).json([]);
+        }
+        if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderBlockedByTestingMode(sb, auth, now, null, storeSettings)) {
           res.setHeader('Cache-Control', 'private, no-store');
           return res.status(200).json([]);
         }
@@ -3139,6 +3208,16 @@ export default async function handler(req, res) {
           : (hasRecentActiveOrderInMemory(now) ? SYNC_ORDERS_CACHE_TTL_MS : SYNC_ORDERS_IDLE_CACHE_TTL_MS);
 
         const riderPinForSync = auth.payload?.role === 'rider' ? String(auth.payload.riderPin || '').trim() : '';
+        const isRiderSync = auth.payload?.role === 'rider';
+        const riderTestingConfig = isRiderSync
+          ? await getActiveRiderTestingConfig(sb, now, body?.simulateStoreSettings || null)
+          : null;
+        const isSelectedTestRider = isRiderSync
+          ? isRiderAllowedForUnassignedByTestingMode(riderPinForSync, riderTestingConfig)
+          : true;
+        const tmVersionTag = (isRiderSync && riderTestingConfig?.enabled)
+          ? (isSelectedTestRider ? '_tm:1s' : '_tm:1b')
+          : '';
         const wantsRiderUnsettled = auth.payload?.role === 'rider' && syncMode === 'recent' && Boolean(riderPinForSync);
         const wantsOwnerUnsettled = auth.payload?.role === 'owner' && syncMode === 'recent' && body.includeUnsettled === true;
         const wantsTargetedUnsettled = wantsRiderUnsettled || wantsOwnerUnsettled;
@@ -3161,22 +3240,23 @@ export default async function handler(req, res) {
         };
         const tryEarlyUnchanged = (baseVer) => {
           if (!clientVersion || !baseVer) return null;
+          const baseWithTm = `${String(baseVer)}${tmVersionTag}`;
           if (!wantsTargetedUnsettled) {
-            return clientVersion === String(baseVer) ? clientVersion : null;
+            return clientVersion === baseWithTm ? clientVersion : null;
           }
           if (body.bypassUnsettledCache === true) return null;
           const sepIdx = clientVersion.indexOf('_u:');
           if (sepIdx <= 0) return null;
-          if (clientVersion.slice(0, sepIdx) !== String(baseVer)) return null;
+          if (clientVersion.slice(0, sepIdx) !== baseWithTm) return null;
           const uCacheKey = auth.payload?.role === 'rider' ? `rider:${riderPinForSync}` : 'owner:unsettled';
           const cachedU = unsettledOrdersCacheByKey.get(uCacheKey);
           if (cachedU && (now - cachedU.cachedAt) < UNSETTLED_ORDERS_CACHE_TTL_MS && Math.abs(now - cachedU.recentCutoffRefNow) < 60000) {
             const expectedU = String(cachedU.version || computeOrdersVersion(cachedU.orders));
-            return clientVersion === `${baseVer}_u:${expectedU}` ? clientVersion : null;
+            return clientVersion === `${baseWithTm}_u:${expectedU}` ? clientVersion : null;
           }
           return clientVersion;
         };
-        const buildClientVersion = (baseVer) => (wantsTargetedUnsettled ? `${baseVer}_u:${unsettledVersion}` : String(baseVer || '0'));
+        const buildClientVersion = (baseVer) => `${String(baseVer || '0')}${tmVersionTag}${wantsTargetedUnsettled ? `_u:${unsettledVersion}` : ''}`;
 
         let sourceOrders = null;
         let resolvedVersion = '0';
@@ -3185,12 +3265,24 @@ export default async function handler(req, res) {
           resolvedVersion = String(ramHit.version);
           const earlyVersion = tryEarlyUnchanged(resolvedVersion);
           if (earlyVersion) {
-            return res.status(200).json({ success: true, unchanged: true, version: earlyVersion, mode: syncMode });
+            return res.status(200).json({
+              success: true,
+              unchanged: true,
+              version: earlyVersion,
+              mode: syncMode,
+              ...(isRiderSync ? { testingMode: { enabled: Boolean(riderTestingConfig?.enabled), isSelectedRider: isSelectedTestRider } } : {})
+            });
           }
           await ensureTargetedUnsettled();
           const effectiveResolvedVersion = buildClientVersion(resolvedVersion);
           if (clientVersion && clientVersion === effectiveResolvedVersion) {
-            return res.status(200).json({ success: true, unchanged: true, version: effectiveResolvedVersion, mode: syncMode });
+            return res.status(200).json({
+              success: true,
+              unchanged: true,
+              version: effectiveResolvedVersion,
+              mode: syncMode,
+              ...(isRiderSync ? { testingMode: { enabled: Boolean(riderTestingConfig?.enabled), isSelectedRider: isSelectedTestRider } } : {})
+            });
           }
           sourceOrders = (syncMode === 'history' && limit >= cacheBucket && ramHit.orders.length > limit)
             ? ramHit.orders
@@ -3267,7 +3359,13 @@ export default async function handler(req, res) {
           await ensureTargetedUnsettled();
           const effectiveResolvedVersion = buildClientVersion(resolvedVersion);
           if (clientVersion && clientVersion === effectiveResolvedVersion) {
-            return res.status(200).json({ success: true, unchanged: true, version: effectiveResolvedVersion, mode: syncMode });
+            return res.status(200).json({
+              success: true,
+              unchanged: true,
+              version: effectiveResolvedVersion,
+              mode: syncMode,
+              ...(isRiderSync ? { testingMode: { enabled: Boolean(riderTestingConfig?.enabled), isSelectedRider: isSelectedTestRider } } : {})
+            });
           }
           sourceOrders = supplementalHistoryFetched ? rows : rows.slice(0, limit);
         }
@@ -3320,10 +3418,14 @@ export default async function handler(req, res) {
           }
           return res.status(200).json({
             success: true,
-            orders: filterOrdersForRider(riderOrdersSource, riderPin),
+            orders: filterOrdersForRider(riderOrdersSource, riderPin, riderTestingConfig),
             version: buildClientVersion(resolvedVersion),
             mode: syncMode,
             cutoffMs: syncMode === 'recent' ? recentCutoffMs : null,
+            testingMode: {
+              enabled: Boolean(riderTestingConfig?.enabled),
+              isSelectedRider: isSelectedTestRider
+            },
             ...(wantsRiderUnsettled ? { unsettledBackfilled: true, unsettledCount: targetedUnsettledOrders.length } : {})
           });
         }
@@ -4278,6 +4380,27 @@ export default async function handler(req, res) {
         }
 
         return await withRiderLock(effectivePin, async () => {
+          if (isRider) {
+            const testingConfig = await getActiveRiderTestingConfig(sb, Date.now());
+            if (testingConfig.enabled && !isRiderAllowedForUnassignedByTestingMode(effectivePin, testingConfig)) {
+              const { data: tmOrder, error: tmErr } = await sb
+                .from('orders')
+                .select('id, assigned_rider_pin')
+                .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+                .maybeSingle();
+              if (tmErr) throw tmErr;
+              if (!tmOrder) {
+                return res.status(404).json({ error: 'Order not found' });
+              }
+              const tmAssigned = String(tmOrder.assigned_rider_pin || '').trim();
+              if (!tmAssigned || tmAssigned !== effectivePin) {
+                return res.status(403).json({
+                  error: 'Testing mode is active. Upcoming orders are restricted to the selected test rider.',
+                  code: 'RIDER_TESTING_MODE_ACTIVE'
+                });
+              }
+            }
+          }
           const pickupDistKm = (body.riderLat !== undefined && body.riderLat !== null && body.riderLng !== undefined && body.riderLng !== null)
             ? calculateStraightDistanceKm(body.riderLat, body.riderLng, RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng)
             : null;
@@ -4505,6 +4628,15 @@ export default async function handler(req, res) {
                 error: 'Order is already claimed by another rider',
                 claimedBy: existing.assigned_rider_name || null
               });
+            }
+            if (!existingPin || existingPin !== effectivePin) {
+              const testingConfig = await getActiveRiderTestingConfig(sb, Date.now());
+              if (testingConfig.enabled && !isRiderAllowedForUnassignedByTestingMode(effectivePin, testingConfig)) {
+                return res.status(403).json({
+                  error: 'Testing mode is active. Upcoming orders are restricted to the selected test rider.',
+                  code: 'RIDER_TESTING_MODE_ACTIVE'
+                });
+              }
             }
 
             // Strictly require ready_for_pickup or unassigned on_the_way for pickup transition

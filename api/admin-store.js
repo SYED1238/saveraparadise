@@ -7,7 +7,9 @@ import {
   generateCornerPinSalt,
   hashCornerPin,
   verifyCornerPinHash,
-  getPinRole
+  getPinRole,
+  signData,
+  safeEqual
 } from './_auth.js';
 import {
   invalidateKitchenPollCache,
@@ -168,10 +170,121 @@ const STORE_SETTINGS_CACHE_TTL_MS = 120000;
 const STORE_SETTINGS_CACHE_HEADER = 'no-cache, no-store, must-revalidate, max-age=0';
 let storeSettingsCache = null;
 let storeSettingsCachedAt = 0;
+let resolvedTestingPinCache = { hmac: '', pin: null, resolvedAt: 0 };
 
 export function invalidateAdminStoreSettingsCache() {
   storeSettingsCache = null;
   storeSettingsCachedAt = 0;
+  resolvedTestingPinCache = { hmac: '', pin: null, resolvedAt: 0 };
+}
+
+function computeTestingRiderHmac(pin) {
+  const cleanPin = String(pin || '').trim();
+  if (!cleanPin) return null;
+  return signData(`rider_testing:${cleanPin}`);
+}
+
+async function resolveTestingRiderPinFromDb(sb, pinHmac, { bypassCache = false } = {}) {
+  const cleanHmac = String(pinHmac || '').trim();
+  if (!cleanHmac) return null;
+  if (!bypassCache &&
+      resolvedTestingPinCache.hmac === cleanHmac &&
+      resolvedTestingPinCache.pin &&
+      (Date.now() - resolvedTestingPinCache.resolvedAt) < STORE_SETTINGS_CACHE_TTL_MS) {
+    return resolvedTestingPinCache.pin;
+  }
+  if (!sb) return null;
+  const { data: riders, error } = await sb.from('riders').select('pin, status');
+  if (error || !Array.isArray(riders)) return null;
+  for (const r of riders) {
+    if (!r || r.status === 'inactive') continue;
+    const candidatePin = String(r.pin || '').trim();
+    if (!candidatePin) continue;
+    const candidateHmac = computeTestingRiderHmac(candidatePin);
+    if (candidateHmac && safeEqual(candidateHmac, cleanHmac)) {
+      if (!bypassCache) {
+        resolvedTestingPinCache = { hmac: cleanHmac, pin: candidatePin, resolvedAt: Date.now() };
+      }
+      return candidatePin;
+    }
+  }
+  return null;
+}
+
+async function projectSettingsForCallerRole(rawSettings, callerAuth, sb, { ownerPinOverride = undefined, bypassCache = false } = {}) {
+  const out = isPlainSettingsObject(rawSettings) ? { ...rawSettings } : {};
+  const rawHmac = typeof rawSettings?.riderTestingModePinHmac === 'string'
+    ? rawSettings.riderTestingModePinHmac.trim()
+    : '';
+  const isActiveConfig = Boolean(rawSettings?.riderTestingModeEnabled && rawHmac);
+
+  delete out.riderTestingModePinHmac;
+  delete out.riderTestingModePin;
+  delete out.riderTestingModeIsMe;
+
+  const role = callerAuth?.valid ? callerAuth.payload?.role : null;
+  if (role === 'owner') {
+    let resolvedPin = ownerPinOverride !== undefined ? (ownerPinOverride || null) : null;
+    if (resolvedPin === null && ownerPinOverride === undefined && rawHmac && sb) {
+      resolvedPin = await resolveTestingRiderPinFromDb(sb, rawHmac, { bypassCache });
+    }
+    out.riderTestingModePin = resolvedPin;
+    out.riderTestingModeEnabled = Boolean(rawSettings?.riderTestingModeEnabled && resolvedPin);
+    return out;
+  }
+  if (role === 'rider') {
+    out.riderTestingModeEnabled = isActiveConfig;
+    const callerPin = String(callerAuth?.payload?.riderPin || '').trim();
+    const callerHmac = callerPin ? computeTestingRiderHmac(callerPin) : null;
+    out.riderTestingModeIsMe = Boolean(isActiveConfig && callerHmac && safeEqual(callerHmac, rawHmac));
+    return out;
+  }
+  if (role === 'admin') {
+    out.riderTestingModeEnabled = isActiveConfig;
+    return out;
+  }
+  delete out.riderTestingModeEnabled;
+  return out;
+}
+
+async function syncTestingModeOnRiderMutation(sb, { oldPin = null, newPin = null, newStatus = null, deleted = false } = {}) {
+  const cleanOld = String(oldPin || '').trim();
+  const cleanNew = newPin ? String(newPin).trim() : null;
+  if (!sb || !cleanOld) return;
+  const oldHmac = computeTestingRiderHmac(cleanOld);
+  if (!oldHmac) return;
+
+  const liveRead = await fetchLiveStoreSettingsForSave(sb);
+  if (liveRead.error || !isPlainSettingsObject(liveRead.settings)) return;
+  const existing = liveRead.settings;
+  const existingHmac = typeof existing.riderTestingModePinHmac === 'string'
+    ? existing.riderTestingModePinHmac.trim()
+    : '';
+  if (!existingHmac || !safeEqual(existingHmac, oldHmac)) return;
+
+  const updated = { ...existing };
+  if (deleted || newStatus === 'inactive') {
+    updated.riderTestingModeEnabled = false;
+    delete updated.riderTestingModePinHmac;
+    delete updated.riderTestingModePin;
+    resolvedTestingPinCache = { hmac: '', pin: null, resolvedAt: 0 };
+  } else if (cleanNew && cleanNew !== cleanOld) {
+    const newHmac = computeTestingRiderHmac(cleanNew);
+    updated.riderTestingModePinHmac = newHmac;
+    delete updated.riderTestingModePin;
+    resolvedTestingPinCache = { hmac: newHmac, pin: cleanNew, resolvedAt: Date.now() };
+  } else {
+    return;
+  }
+
+  const now = new Date().toISOString();
+  await sb.from('store_settings').upsert([
+    { id: 'restaurant_config', settings: updated, updated_at: now },
+    { id: 'main_settings', settings: updated, updated_at: now }
+  ], { onConflict: 'id' });
+  invalidateOrderActionMemoryCache({ invalidateSettings: true, preserveSyncOrders: true });
+  invalidateKitchenStoreSettingsCache();
+  invalidateAdminStoreSettingsCache();
 }
 
 const ALLOWED_ORIGINS = [
@@ -834,6 +947,7 @@ export default async function handler(req, res) {
 
     if (queryAction === 'get_settings') {
       const bypassCache = (req.query?.fresh === '1') || (req.url && req.url.includes('fresh=1'));
+      const callerAuth = verifyAdminToken(req, ['owner', 'admin', 'rider', 'corner']);
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
@@ -842,7 +956,13 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, settings: {} });
       }
       if (!bypassCache && !isAdminStoreTestEnv() && storeSettingsCache && (Date.now() - storeSettingsCachedAt) < STORE_SETTINGS_CACHE_TTL_MS) {
-        return res.status(200).json({ success: true, settings: storeSettingsCache, cached: true });
+        let sbForRole = null;
+        if (callerAuth?.valid && callerAuth.payload?.role === 'owner' && storeSettingsCache.riderTestingModePinHmac) {
+          const { createClient } = await import('@supabase/supabase-js');
+          sbForRole = createClient(supabaseUrl, serviceKey);
+        }
+        const projected = await projectSettingsForCallerRole(storeSettingsCache, callerAuth, sbForRole, { bypassCache: false });
+        return res.status(200).json({ success: true, settings: projected, cached: true });
       }
       try {
         const { createClient } = await import('@supabase/supabase-js');
@@ -874,7 +994,8 @@ export default async function handler(req, res) {
           storeSettingsCache = settings;
           storeSettingsCachedAt = Date.now();
         }
-        return res.status(200).json({ success: !hadDbError || Object.keys(settings).length > 0, settings });
+        const projected = await projectSettingsForCallerRole(settings, callerAuth, sb, { bypassCache: bypassCache || isAdminStoreTestEnv() });
+        return res.status(200).json({ success: !hadDbError || Object.keys(settings).length > 0, settings: projected });
       } catch (err) {
         return res.status(200).json({ success: true, settings: {} });
       }
@@ -2065,18 +2186,17 @@ export default async function handler(req, res) {
         }
 
         const isNonOwnerCaller = userRole !== 'owner';
-        // Protect owner-managed payoutConfig & kmPayoutRate from non-owner callers
+        // Protect owner-managed payoutConfig, kmPayoutRate & Rider Testing Mode from non-owner callers
         if (isNonOwnerCaller) {
-          if (existingSettings.payoutConfig !== undefined) {
-            settings.payoutConfig = existingSettings.payoutConfig;
-          } else {
-            delete settings.payoutConfig;
+          for (const protectedKey of ['payoutConfig', 'kmPayoutRate', 'riderTestingModeEnabled', 'riderTestingModePinHmac']) {
+            if (existingSettings[protectedKey] !== undefined) {
+              settings[protectedKey] = existingSettings[protectedKey];
+            } else {
+              delete settings[protectedKey];
+            }
           }
-          if (existingSettings.kmPayoutRate !== undefined) {
-            settings.kmPayoutRate = existingSettings.kmPayoutRate;
-          } else {
-            delete settings.kmPayoutRate;
-          }
+          delete settings.riderTestingModePin;
+          delete settings.riderTestingModeIsMe;
         }
 
         // Always preserve server-owned corner maps and existing mainCornerImage unless explicitly updated
@@ -2126,6 +2246,84 @@ export default async function handler(req, res) {
           }
         }
 
+        let ownerTestingPinForResponse = undefined;
+        if (!isNonOwnerCaller) {
+          const ownerSentTestingEnabled = Object.prototype.hasOwnProperty.call(cleanIncoming, 'riderTestingModeEnabled');
+          const ownerSentTestingPin = Object.prototype.hasOwnProperty.call(cleanIncoming, 'riderTestingModePin');
+          let nextTestingHmac = (typeof existingSettings.riderTestingModePinHmac === 'string' && existingSettings.riderTestingModePinHmac.trim())
+            ? existingSettings.riderTestingModePinHmac.trim()
+            : null;
+          let nextTestingEnabled = Boolean(existingSettings.riderTestingModeEnabled && nextTestingHmac);
+
+          if (ownerSentTestingPin) {
+            const rawPin = cleanIncoming.riderTestingModePin;
+            const trimmedPin = (rawPin === null || rawPin === undefined) ? '' : String(rawPin).trim();
+            if (!trimmedPin) {
+              nextTestingHmac = null;
+              nextTestingEnabled = false;
+              ownerTestingPinForResponse = null;
+            } else {
+              if (!/^\d{4,6}$/.test(trimmedPin)) {
+                return res.status(400).json({ error: 'Invalid test rider PIN format' });
+              }
+              const { data: riderRow, error: riderErr } = await sb
+                .from('riders')
+                .select('pin, status')
+                .eq('pin', trimmedPin)
+                .maybeSingle();
+              if (riderErr) throw riderErr;
+              if (!riderRow) {
+                return res.status(400).json({ error: 'Selected test rider was not found' });
+              }
+              if (riderRow.status === 'inactive') {
+                return res.status(400).json({ error: 'Deactivated riders cannot be selected for Testing Mode' });
+              }
+              nextTestingHmac = computeTestingRiderHmac(trimmedPin);
+              ownerTestingPinForResponse = trimmedPin;
+            }
+          }
+
+          if (ownerSentTestingEnabled) {
+            const isStaleDefaultReset = Boolean(
+              !isPatchMode &&
+              !allowOverwriteDefaults &&
+              !ownerSentTestingPin &&
+              cleanIncoming.riderTestingModeEnabled === false &&
+              existingSettings.riderTestingModeEnabled === true &&
+              looksLikeFullDefaultSettingsBlob(cleanIncoming)
+            );
+            if (!isStaleDefaultReset) {
+              nextTestingEnabled = Boolean(cleanIncoming.riderTestingModeEnabled);
+            }
+          }
+
+          if (nextTestingEnabled) {
+            if (!nextTestingHmac) {
+              return res.status(400).json({ error: 'Select a delivery rider before enabling Testing Mode' });
+            }
+            if ((ownerSentTestingEnabled || ownerSentTestingPin) && ownerTestingPinForResponse === undefined) {
+              const resolvedExistingPin = await resolveTestingRiderPinFromDb(sb, nextTestingHmac, { bypassCache: isTestEnv });
+              if (!resolvedExistingPin) {
+                return res.status(400).json({ error: 'Selected test rider was not found or is deactivated' });
+              }
+              ownerTestingPinForResponse = resolvedExistingPin;
+            }
+          }
+
+          delete settings.riderTestingModePin;
+          delete settings.riderTestingModeIsMe;
+          if (nextTestingEnabled) {
+            settings.riderTestingModeEnabled = true;
+          } else {
+            settings.riderTestingModeEnabled = false;
+          }
+          if (nextTestingHmac) {
+            settings.riderTestingModePinHmac = nextTestingHmac;
+          } else {
+            delete settings.riderTestingModePinHmac;
+          }
+        }
+
         if (settings.codEnabled !== undefined) {
           settings.codEnabled = settings.codEnabled !== false;
         }
@@ -2141,7 +2339,18 @@ export default async function handler(req, res) {
         invalidateKitchenStoreSettingsCache();
         invalidateAdminStoreSettingsCache();
         invalidateCheckoutSettingsCache();
-        return res.status(200).json({ success: true, settings, data });
+        if (ownerTestingPinForResponse && settings.riderTestingModePinHmac && !isTestEnv) {
+          resolvedTestingPinCache = {
+            hmac: settings.riderTestingModePinHmac,
+            pin: ownerTestingPinForResponse,
+            resolvedAt: Date.now()
+          };
+        }
+        const projectedSettings = await projectSettingsForCallerRole(settings, auth, sb, {
+          ownerPinOverride: ownerTestingPinForResponse,
+          bypassCache: isTestEnv
+        });
+        return res.status(200).json({ success: true, settings: projectedSettings, data });
       }
 
       case 'save_category_images': {
@@ -2315,6 +2524,13 @@ export default async function handler(req, res) {
           userRole !== 'rider' &&
           ((originalPin && originalPin !== pin) || (existingRow && existingRow.name !== name))
         );
+        if (userRole !== 'rider' && ((originalPin && originalPin !== pin) || sanitizedRider.status === 'inactive')) {
+          await syncTestingModeOnRiderMutation(sb, {
+            oldPin: originalPin || pin,
+            newPin: pin,
+            newStatus: sanitizedRider.status
+          });
+        }
         invalidateOrderActionMemoryCache(ordersChangedOnRider ? {} : { preserveSyncOrders: true });
         invalidateRidersListCache();
         if (originalPin && originalPin !== pin) {
@@ -2331,6 +2547,7 @@ export default async function handler(req, res) {
         }
         const { error } = await sb.from('riders').delete().eq('pin', pin);
         if (error) throw error;
+        await syncTestingModeOnRiderMutation(sb, { oldPin: pin, deleted: true });
         invalidateOrderActionMemoryCache({ preserveSyncOrders: true });
         invalidateRidersListCache();
         invalidateRiderDutyCache(pin);
@@ -2345,6 +2562,9 @@ export default async function handler(req, res) {
         }
         const { data, error } = await sb.from('riders').update({ status }).eq('pin', pin).select();
         if (error) throw error;
+        if (status === 'inactive') {
+          await syncTestingModeOnRiderMutation(sb, { oldPin: pin, newStatus: 'inactive' });
+        }
         invalidateOrderActionMemoryCache({ preserveSyncOrders: true });
         invalidateRidersListCache();
         invalidateRiderDutyCache(pin);

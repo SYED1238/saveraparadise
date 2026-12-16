@@ -12,7 +12,9 @@ import {
   generateCornerPinSalt,
   hashCornerPin,
   verifyCornerPinHash,
-  getPinRole
+  getPinRole,
+  signData,
+  safeEqual
 } from './_auth.js';
 import {
   invalidateOrderActionMemoryCache,
@@ -628,10 +630,121 @@ const STORE_SETTINGS_CACHE_HEADER = 'no-cache, no-store, must-revalidate, max-ag
 const STORE_SETTINGS_EDGE_CACHE_HEADER = 'public, s-maxage=120, max-age=120';
 let storeSettingsCache = null;
 let storeSettingsCachedAt = 0;
+let resolvedTestingPinCache = { hmac: '', pin: null, resolvedAt: 0 };
 
 export function invalidateAdminStoreSettingsCache() {
   storeSettingsCache = null;
   storeSettingsCachedAt = 0;
+  resolvedTestingPinCache = { hmac: '', pin: null, resolvedAt: 0 };
+}
+
+function computeTestingRiderHmac(pin, env = null) {
+  const cleanPin = String(pin || '').trim();
+  if (!cleanPin) return null;
+  return signData(`rider_testing:${cleanPin}`, env);
+}
+
+async function resolveTestingRiderPinFromDb(sb, pinHmac, env, { bypassCache = false } = {}) {
+  const cleanHmac = String(pinHmac || '').trim();
+  if (!cleanHmac) return null;
+  if (!bypassCache &&
+      resolvedTestingPinCache.hmac === cleanHmac &&
+      resolvedTestingPinCache.pin &&
+      (Date.now() - resolvedTestingPinCache.resolvedAt) < STORE_SETTINGS_CACHE_TTL_MS) {
+    return resolvedTestingPinCache.pin;
+  }
+  if (!sb) return null;
+  const { data: riders, error } = await sb.from('riders').select('pin, status');
+  if (error || !Array.isArray(riders)) return null;
+  for (const r of riders) {
+    if (!r || r.status === 'inactive') continue;
+    const candidatePin = String(r.pin || '').trim();
+    if (!candidatePin) continue;
+    const candidateHmac = computeTestingRiderHmac(candidatePin, env);
+    if (candidateHmac && safeEqual(candidateHmac, cleanHmac)) {
+      if (!bypassCache) {
+        resolvedTestingPinCache = { hmac: cleanHmac, pin: candidatePin, resolvedAt: Date.now() };
+      }
+      return candidatePin;
+    }
+  }
+  return null;
+}
+
+async function projectSettingsForCallerRole(rawSettings, callerAuth, sb, env, { ownerPinOverride = undefined, bypassCache = false } = {}) {
+  const out = isPlainSettingsObject(rawSettings) ? { ...rawSettings } : {};
+  const rawHmac = typeof rawSettings?.riderTestingModePinHmac === 'string'
+    ? rawSettings.riderTestingModePinHmac.trim()
+    : '';
+  const isActiveConfig = Boolean(rawSettings?.riderTestingModeEnabled && rawHmac);
+
+  delete out.riderTestingModePinHmac;
+  delete out.riderTestingModePin;
+  delete out.riderTestingModeIsMe;
+
+  const role = callerAuth?.valid ? callerAuth.payload?.role : null;
+  if (role === 'owner') {
+    let resolvedPin = ownerPinOverride !== undefined ? (ownerPinOverride || null) : null;
+    if (resolvedPin === null && ownerPinOverride === undefined && rawHmac && sb) {
+      resolvedPin = await resolveTestingRiderPinFromDb(sb, rawHmac, env, { bypassCache });
+    }
+    out.riderTestingModePin = resolvedPin;
+    out.riderTestingModeEnabled = Boolean(rawSettings?.riderTestingModeEnabled && resolvedPin);
+    return out;
+  }
+  if (role === 'rider') {
+    out.riderTestingModeEnabled = isActiveConfig;
+    const callerPin = String(callerAuth?.payload?.riderPin || '').trim();
+    const callerHmac = callerPin ? computeTestingRiderHmac(callerPin, env) : null;
+    out.riderTestingModeIsMe = Boolean(isActiveConfig && callerHmac && safeEqual(callerHmac, rawHmac));
+    return out;
+  }
+  if (role === 'admin') {
+    out.riderTestingModeEnabled = isActiveConfig;
+    return out;
+  }
+  delete out.riderTestingModeEnabled;
+  return out;
+}
+
+async function syncTestingModeOnRiderMutation(sb, { oldPin = null, newPin = null, newStatus = null, deleted = false } = {}, env, request, context) {
+  const cleanOld = String(oldPin || '').trim();
+  const cleanNew = newPin ? String(newPin).trim() : null;
+  if (!sb || !cleanOld) return;
+  const oldHmac = computeTestingRiderHmac(cleanOld, env);
+  if (!oldHmac) return;
+
+  const liveRead = await fetchLiveStoreSettingsForSave(sb);
+  if (liveRead.error || !isPlainSettingsObject(liveRead.settings)) return;
+  const existing = liveRead.settings;
+  const existingHmac = typeof existing.riderTestingModePinHmac === 'string'
+    ? existing.riderTestingModePinHmac.trim()
+    : '';
+  if (!existingHmac || !safeEqual(existingHmac, oldHmac)) return;
+
+  const updated = { ...existing };
+  if (deleted || newStatus === 'inactive') {
+    updated.riderTestingModeEnabled = false;
+    delete updated.riderTestingModePinHmac;
+    delete updated.riderTestingModePin;
+    resolvedTestingPinCache = { hmac: '', pin: null, resolvedAt: 0 };
+  } else if (cleanNew && cleanNew !== cleanOld) {
+    const newHmac = computeTestingRiderHmac(cleanNew, env);
+    updated.riderTestingModePinHmac = newHmac;
+    delete updated.riderTestingModePin;
+    resolvedTestingPinCache = { hmac: newHmac, pin: cleanNew, resolvedAt: Date.now() };
+  } else {
+    return;
+  }
+
+  const now = new Date().toISOString();
+  await sb.from('store_settings').upsert([
+    { id: 'restaurant_config', settings: updated, updated_at: now },
+    { id: 'main_settings', settings: updated, updated_at: now }
+  ], { onConflict: 'id' });
+  await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
+  await purgeKitchenStoreSettingsEdgeCache(request, context);
+  await purgeAdminStoreSettingsEdgeCache(request, context);
 }
 
 function getAdminStoreSettingsCacheRequest(request) {
@@ -1089,6 +1202,7 @@ export async function onRequest(context) {
     }
 
     if (queryAction === 'get_settings') {
+      const callerAuth = verifyAdminToken(request, env, ['owner', 'admin', 'rider', 'corner']);
       const headers = Object.fromEntries(corsHeaders.entries());
       headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0';
       headers['Pragma'] = 'no-cache';
@@ -1100,6 +1214,15 @@ export async function onRequest(context) {
         return jsonResponse({ success: true, settings: {} }, 200, headers);
       }
 
+      const projectCached = async (cachedSettings) => {
+        let sbForRole = null;
+        if (callerAuth?.valid && callerAuth.payload?.role === 'owner' && cachedSettings?.riderTestingModePinHmac) {
+          const { createClient } = await import('@supabase/supabase-js');
+          sbForRole = createClient(supabaseUrl, serviceKey);
+        }
+        return projectSettingsForCallerRole(cachedSettings, callerAuth, sbForRole, env, { bypassCache: false });
+      };
+
       const hasEdgeCache = Boolean(typeof caches !== 'undefined' && caches.default);
       if (!bypassCache && hasEdgeCache) {
         try {
@@ -1109,12 +1232,14 @@ export async function onRequest(context) {
             if (edgeBody && edgeBody.settings && typeof edgeBody.settings === 'object') {
               storeSettingsCache = edgeBody.settings;
               storeSettingsCachedAt = Date.now();
-              return jsonResponse({ success: true, settings: edgeBody.settings, cached: true }, 200, headers);
+              const projected = await projectCached(edgeBody.settings);
+              return jsonResponse({ success: true, settings: projected, cached: true }, 200, headers);
             }
           }
         } catch {}
       } else if (!bypassCache && !isAdminStoreTestEnv() && storeSettingsCache && (Date.now() - storeSettingsCachedAt) < STORE_SETTINGS_CACHE_TTL_MS) {
-        return jsonResponse({ success: true, settings: storeSettingsCache, cached: true }, 200, headers);
+        const projected = await projectCached(storeSettingsCache);
+        return jsonResponse({ success: true, settings: projected, cached: true }, 200, headers);
       }
 
       try {
@@ -1148,7 +1273,8 @@ export async function onRequest(context) {
           storeSettingsCachedAt = Date.now();
           await putAdminStoreSettingsEdgeCache(request, context, { success: true, settings });
         }
-        return jsonResponse({ success: !hadDbError || Object.keys(settings).length > 0, settings }, 200, headers);
+        const projected = await projectSettingsForCallerRole(settings, callerAuth, sb, env, { bypassCache: bypassCache || isAdminStoreTestEnv() });
+        return jsonResponse({ success: !hadDbError || Object.keys(settings).length > 0, settings: projected }, 200, headers);
       } catch (err) {
         return jsonResponse({ success: true, settings: {} }, 200, headers);
       }
@@ -2366,18 +2492,17 @@ export async function onRequest(context) {
         }
 
         const isNonOwnerCaller = userRole !== 'owner';
-        // Protect owner-managed payoutConfig & kmPayoutRate from non-owner callers
+        // Protect owner-managed payoutConfig, kmPayoutRate & Rider Testing Mode from non-owner callers
         if (isNonOwnerCaller) {
-          if (existingSettings.payoutConfig !== undefined) {
-            settings.payoutConfig = existingSettings.payoutConfig;
-          } else {
-            delete settings.payoutConfig;
+          for (const protectedKey of ['payoutConfig', 'kmPayoutRate', 'riderTestingModeEnabled', 'riderTestingModePinHmac']) {
+            if (existingSettings[protectedKey] !== undefined) {
+              settings[protectedKey] = existingSettings[protectedKey];
+            } else {
+              delete settings[protectedKey];
+            }
           }
-          if (existingSettings.kmPayoutRate !== undefined) {
-            settings.kmPayoutRate = existingSettings.kmPayoutRate;
-          } else {
-            delete settings.kmPayoutRate;
-          }
+          delete settings.riderTestingModePin;
+          delete settings.riderTestingModeIsMe;
         }
 
         // Always preserve server-owned corner maps and existing mainCornerImage unless explicitly updated
@@ -2427,6 +2552,84 @@ export async function onRequest(context) {
           }
         }
 
+        let ownerTestingPinForResponse = undefined;
+        if (!isNonOwnerCaller) {
+          const ownerSentTestingEnabled = Object.prototype.hasOwnProperty.call(cleanIncoming, 'riderTestingModeEnabled');
+          const ownerSentTestingPin = Object.prototype.hasOwnProperty.call(cleanIncoming, 'riderTestingModePin');
+          let nextTestingHmac = (typeof existingSettings.riderTestingModePinHmac === 'string' && existingSettings.riderTestingModePinHmac.trim())
+            ? existingSettings.riderTestingModePinHmac.trim()
+            : null;
+          let nextTestingEnabled = Boolean(existingSettings.riderTestingModeEnabled && nextTestingHmac);
+
+          if (ownerSentTestingPin) {
+            const rawPin = cleanIncoming.riderTestingModePin;
+            const trimmedPin = (rawPin === null || rawPin === undefined) ? '' : String(rawPin).trim();
+            if (!trimmedPin) {
+              nextTestingHmac = null;
+              nextTestingEnabled = false;
+              ownerTestingPinForResponse = null;
+            } else {
+              if (!/^\d{4,6}$/.test(trimmedPin)) {
+                return jsonResponse({ error: 'Invalid test rider PIN format' }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              const { data: riderRow, error: riderErr } = await sb
+                .from('riders')
+                .select('pin, status')
+                .eq('pin', trimmedPin)
+                .maybeSingle();
+              if (riderErr) throw riderErr;
+              if (!riderRow) {
+                return jsonResponse({ error: 'Selected test rider was not found' }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              if (riderRow.status === 'inactive') {
+                return jsonResponse({ error: 'Deactivated riders cannot be selected for Testing Mode' }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              nextTestingHmac = computeTestingRiderHmac(trimmedPin, env);
+              ownerTestingPinForResponse = trimmedPin;
+            }
+          }
+
+          if (ownerSentTestingEnabled) {
+            const isStaleDefaultReset = Boolean(
+              !isPatchMode &&
+              !allowOverwriteDefaults &&
+              !ownerSentTestingPin &&
+              cleanIncoming.riderTestingModeEnabled === false &&
+              existingSettings.riderTestingModeEnabled === true &&
+              looksLikeFullDefaultSettingsBlob(cleanIncoming)
+            );
+            if (!isStaleDefaultReset) {
+              nextTestingEnabled = Boolean(cleanIncoming.riderTestingModeEnabled);
+            }
+          }
+
+          if (nextTestingEnabled) {
+            if (!nextTestingHmac) {
+              return jsonResponse({ error: 'Select a delivery rider before enabling Testing Mode' }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            if ((ownerSentTestingEnabled || ownerSentTestingPin) && ownerTestingPinForResponse === undefined) {
+              const resolvedExistingPin = await resolveTestingRiderPinFromDb(sb, nextTestingHmac, env, { bypassCache: isTestEnv });
+              if (!resolvedExistingPin) {
+                return jsonResponse({ error: 'Selected test rider was not found or is deactivated' }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              ownerTestingPinForResponse = resolvedExistingPin;
+            }
+          }
+
+          delete settings.riderTestingModePin;
+          delete settings.riderTestingModeIsMe;
+          if (nextTestingEnabled) {
+            settings.riderTestingModeEnabled = true;
+          } else {
+            settings.riderTestingModeEnabled = false;
+          }
+          if (nextTestingHmac) {
+            settings.riderTestingModePinHmac = nextTestingHmac;
+          } else {
+            delete settings.riderTestingModePinHmac;
+          }
+        }
+
         if (settings.codEnabled !== undefined) {
           settings.codEnabled = settings.codEnabled !== false;
         }
@@ -2442,7 +2645,18 @@ export async function onRequest(context) {
         await purgeKitchenStoreSettingsEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
         invalidateCheckoutSettingsCache();
-        return jsonResponse({ success: true, settings, data }, 200, Object.fromEntries(corsHeaders.entries()));
+        if (ownerTestingPinForResponse && settings.riderTestingModePinHmac && !isTestEnv) {
+          resolvedTestingPinCache = {
+            hmac: settings.riderTestingModePinHmac,
+            pin: ownerTestingPinForResponse,
+            resolvedAt: Date.now()
+          };
+        }
+        const projectedSettings = await projectSettingsForCallerRole(settings, auth, sb, env, {
+          ownerPinOverride: ownerTestingPinForResponse,
+          bypassCache: isTestEnv
+        });
+        return jsonResponse({ success: true, settings: projectedSettings, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'save_category_images': {
@@ -2630,6 +2844,13 @@ export async function onRequest(context) {
           userRole !== 'rider' &&
           ((originalPin && originalPin !== pin) || (existingRow && existingRow.name !== name))
         );
+        if (userRole !== 'rider' && ((originalPin && originalPin !== pin) || sanitizedRider.status === 'inactive')) {
+          await syncTestingModeOnRiderMutation(sb, {
+            oldPin: originalPin || pin,
+            newPin: pin,
+            newStatus: sanitizedRider.status
+          }, env, request, context);
+        }
         await purgeKitchenPollEdgeCache(request, context, ordersChangedOnRider ? {} : { preserveSyncOrders: true });
         await purgeRidersListEdgeCache(request, context, pin);
         if (originalPin && originalPin !== pin) {
@@ -2647,6 +2868,7 @@ export async function onRequest(context) {
         }
         const { error } = await sb.from('riders').delete().eq('pin', pin);
         if (error) throw error;
+        await syncTestingModeOnRiderMutation(sb, { oldPin: pin, deleted: true }, env, request, context);
         await purgeKitchenPollEdgeCache(request, context, { preserveSyncOrders: true });
         await purgeRidersListEdgeCache(request, context, pin);
         await purgeRiderDutyEdgeCache(request, context, pin);
@@ -2661,6 +2883,9 @@ export async function onRequest(context) {
         }
         const { data, error } = await sb.from('riders').update({ status }).eq('pin', pin).select();
         if (error) throw error;
+        if (status === 'inactive') {
+          await syncTestingModeOnRiderMutation(sb, { oldPin: pin, newStatus: 'inactive' }, env, request, context);
+        }
         await purgeKitchenPollEdgeCache(request, context, { preserveSyncOrders: true });
         await purgeRidersListEdgeCache(request, context, pin);
         await purgeRiderDutyEdgeCache(request, context, pin);
