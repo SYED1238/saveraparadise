@@ -74,16 +74,16 @@ test('KITCHEN PORTAL AUDIT ROUND 4 VERIFICATION SUITE (Findings #1-#11)', async 
     assert.ok(urlDeclIdx !== -1 && getBranchIdx !== -1 && urlDeclIdx < getBranchIdx, 'supabaseUrl must be declared before GET branch');
   });
 
-  // #2: api/order-action.js isStage1Expired parity in assign_order fallback
-  await t.test('2. [#2] Dual-API order-action.js declares isStage1Expired in assign_order fallback', () => {
+  // #2: Dual-API order-action.js strictly forbids automatic 15m takeover (kitchen release only)
+  await t.test('2. [#2] Dual-API order-action.js strictly blocks automatic takeover without kitchen release', () => {
     for (const [name, content] of [['api/order-action.js', apiOrderActionJs], ['functions/api/order-action.js', functionsApiOrderActionJs]]) {
       const assignStart = content.indexOf("case 'assign_order':");
       const claimStart = content.indexOf("case 'claim_order':");
       assert.ok(assignStart !== -1 && claimStart > assignStart, `${name} must contain assign_order case`);
       const assignBlock = content.slice(assignStart, claimStart);
-      assert.match(assignBlock, /const\s+STAGE1_TIMEOUT_MS\s*=\s*15\s*\*\s*60\s*\*\s*1000;/, `${name} assign_order must declare STAGE1_TIMEOUT_MS`);
-      assert.match(assignBlock, /const\s+isStage1Expired\s*=\s*assignedAtMs\s*>\s*0\s*&&\s*\(Date\.now\(\)\s*-\s*assignedAtMs\)\s*>\s*STAGE1_TIMEOUT_MS;/, `${name} assign_order must declare isStage1Expired`);
-      assert.match(assignBlock, /isStage1Expired\s*&&\s*existingPin/, `${name} assign_order query must reference isStage1Expired cleanly`);
+      assert.doesNotMatch(assignBlock, /STAGE1_TIMEOUT_MS|isStage1Expired/, `${name} assign_order must NOT auto-expire Stage 1 assignments`);
+      assert.match(assignBlock, /existingPin\s*&&\s*existingPin\s*!==\s*effectivePin/, `${name} assign_order must reject assignment to another rider until kitchen releases`);
+      assert.match(assignBlock, /Order is already accepted by another rider/, `${name} assign_order must return conflict message when already assigned`);
     }
   });
 

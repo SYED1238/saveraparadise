@@ -388,17 +388,17 @@ describe('FoodBliz Rider Live Notification, Instant Accept GPS & Progress Bar Su
     }
   });
 
-  test('3. Gradle bumps ONLY rider flavor to 20 / 1.2.8 and rider AndroidManifest stays Play-Store safe with POST_PROMOTED_NOTIFICATIONS', () => {
+  test('3. Gradle bumps rider flavor to 21 / 1.2.9 and kitchenPlay to 5 / 1.0.4 while rider AndroidManifest stays Play-Store safe with POST_PROMOTED_NOTIFICATIONS', () => {
     const buildGradle = fs.readFileSync(path.join(ROOT, 'android/app/build.gradle'), 'utf8');
     const riderManifest = fs.readFileSync(path.join(ROOT, 'android/app/src/rider/AndroidManifest.xml'), 'utf8');
 
-    // Rider bumped to 20 / 1.2.8
+    // Rider bumped to 21 / 1.2.9
     assert.match(
       buildGradle,
-      /rider\s*\{[\s\S]*?applicationId\s+"com\.foodbliz\.rider"[\s\S]*?versionCode\s+20[\s\S]*?versionName\s+"1\.2\.8"/
+      /rider\s*\{[\s\S]*?applicationId\s+"com\.foodbliz\.rider"[\s\S]*?versionCode\s+21[\s\S]*?versionName\s+"1\.2\.9"/
     );
-    // Other flavors untouched
-    assert.match(buildGradle, /kitchenPlay\s*\{[\s\S]*?versionCode\s+4[\s\S]*?versionName\s+"1\.0\.3"/);
+    // kitchenPlay bumped to 5 / 1.0.4; other flavors untouched
+    assert.match(buildGradle, /kitchenPlay\s*\{[\s\S]*?versionCode\s+5[\s\S]*?versionName\s+"1\.0\.4"/);
     assert.match(buildGradle, /cornerPlay\s*\{[\s\S]*?versionCode\s+1[\s\S]*?versionName\s+"1\.0\.0"/);
     assert.doesNotMatch(buildGradle, /admin\s*\{[^}]*versionCode/);
     assert.doesNotMatch(buildGradle, /owner\s*\{[^}]*versionCode/);

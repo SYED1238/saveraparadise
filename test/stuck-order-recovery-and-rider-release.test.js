@@ -223,17 +223,20 @@ test('STUCK ORDER RECOVERY, RIDER RELEASE FLOW & TRAP PREVENTION SUITE', async (
     assert.equal(cancelledOrder.cancellation_reason, 'Rider No-Show: food cold on shelf');
   });
 
-  await t.test('4. Address Details Multi-Row Overwrite Guard (Trap 3 Invariant)', () => {
-    // Inspect api/order-action.js and functions/api/order-action.js to ensure kitchen_poll does NOT pass single address_details to .in()
+  await t.test('4. No Auto-Release Invariant (kitchen_poll & Migration 34)', () => {
+    // Inspect api/order-action.js, functions/api/order-action.js, and migration 34 to ensure assigned riders are never auto-released
     const apiCode = fs.readFileSync(path.join(process.cwd(), 'api', 'order-action.js'), 'utf8');
     const fnCode = fs.readFileSync(path.join(process.cwd(), 'functions', 'api', 'order-action.js'), 'utf8');
+    const mig34Sql = fs.readFileSync(path.join(process.cwd(), 'supabase_migration_34_no_auto_release_rider.sql'), 'utf8');
+    const rollback34Sql = fs.readFileSync(path.join(process.cwd(), 'supabase_rollback_34_no_auto_release_rider.sql'), 'utf8');
 
     for (const code of [apiCode, fnCode]) {
-      // Must not do .in('id', expiredOrderIds) with an address_details update object
       assert.doesNotMatch(code, /\.in\('id',\s*expiredOrderIds\)/, 'Must never batch update address_details across multiple rows using .in(expiredOrderIds)');
-      // Must loop or update per expired order
-      assert.match(code, /expiredOrders\.map\(async\s*\(expOrd\)/, 'Must update each expired order individually using its own address_details');
+      assert.doesNotMatch(code, /RIDER_PICKUP_TIMEOUT_MS|expiredOrders\s*=/, 'kitchen_poll must never auto-release assigned riders on a timeout');
     }
+    assert.doesNotMatch(mig34Sql, /900000/, 'Migration 34 RPC must not include 900000ms auto-takeover timeout');
+    assert.match(mig34Sql, /rider_assign_or_claim_order/, 'Migration 34 must update rider_assign_or_claim_order');
+    assert.match(rollback34Sql, /900000/, 'Rollback 34 must restore previous RPC cleanly');
   });
 
   await t.test('5. dataService Explicit-Null Merge Bug (Trap 4 & Ghost Rider Resurrection)', async () => {

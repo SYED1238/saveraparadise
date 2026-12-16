@@ -284,7 +284,7 @@ test('Rider Off-Duty / On-Break Complete Silence & Battery/Log Preservation', as
 
     const buildGradle = fs.readFileSync(path.join(ROOT, 'android/app/build.gradle'), 'utf8');
     const riderColorsXml = fs.readFileSync(path.join(ROOT, 'android/app/src/rider/res/values/colors.xml'), 'utf8');
-    assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 20[\s\S]*theme_color", "#E66B50"/);
+    assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 21[\s\S]*theme_color", "#E66B50"/);
     assert.match(riderColorsXml, /#191817/);
     assert.match(riderColorsXml, /#E66B50/);
   });
@@ -465,8 +465,8 @@ test('Rider Off-Duty / On-Break Complete Silence & Battery/Log Preservation', as
 
     // 1. Play App Update SDK 2.1.0 & bumped Play flavors
     assert.match(buildGradle, /com\.google\.android\.play:app-update:2\.1\.0/);
-    assert.match(buildGradle, /applicationId "com\.foodbliz\.kitchen"[\s\S]*versionCode 4[\s\S]*versionName "1\.0\.3"/);
-    assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 20/);
+    assert.match(buildGradle, /applicationId "com\.foodbliz\.kitchen"[\s\S]*versionCode 5[\s\S]*versionName "1\.0\.4"/);
+    assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 21/);
 
     // 2. MainActivity restricts Play In-App Updates to Play Store flavors ("foodbliz") and uses IMMEDIATE flow
     assert.match(mainJava, /boolean\s+isPlayStoreDistributedApp\(\)[\s\S]*contains\("foodbliz"\)/);

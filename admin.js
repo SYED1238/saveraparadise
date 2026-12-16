@@ -387,6 +387,8 @@ const initAdminApp = () => {
         stopKitchenAlarm(false);
       }
       if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+      if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+      stopKitchenNoRiderAlarm(false);
       stopActiveOrderSpeech();
       releaseWakeLock();
       if (adminLockOverlay) {
@@ -410,6 +412,8 @@ const initAdminApp = () => {
       stopKitchenAlarm(false);
     }
     if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+    if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+    stopKitchenNoRiderAlarm(false);
     stopActiveOrderSpeech();
     releaseWakeLock();
     if (adminLockOverlay) {
@@ -447,6 +451,8 @@ const initAdminApp = () => {
             stopKitchenAlarm(false);
           }
           if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+          if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+          stopKitchenNoRiderAlarm(false);
           stopActiveOrderSpeech();
           releaseWakeLock();
           if (adminLockOverlay) {
@@ -1585,6 +1591,11 @@ const initAdminApp = () => {
   const overdueBannerSub = document.getElementById('overdue-banner-sub');
   const btnOverdueQuickAccept = document.getElementById('btn-overdue-quick-accept');
   const btnOverdueQuickView = document.getElementById('btn-overdue-quick-view');
+  const noRiderAlertBanner = document.getElementById('no-rider-alert-banner');
+  const noRiderBannerTitle = document.getElementById('no-rider-banner-title');
+  const noRiderBannerSub = document.getElementById('no-rider-banner-sub');
+  const btnNoRiderStopAlarm = document.getElementById('btn-no-rider-stop-alarm');
+  const btnNoRiderView = document.getElementById('btn-no-rider-view');
 
   // KPI Elements
   const kpiTotalOrders = document.getElementById('kpi-total-orders');
@@ -5310,9 +5321,284 @@ const initAdminApp = () => {
   const alertedOverdueOrderIds = new Set();
   let lastRelativeTimestampRenderAt = Date.now();
 
+  // ========================================================
+  // READY ORDERS WITH NO RIDER > 5 MINUTES (10s ALARM x 5 WAVES)
+  // ========================================================
+  const KITCHEN_NO_RIDER_WAVES_KEY = 'quickbite_kitchen_no_rider_waves';
+  const NO_RIDER_REMINDER_INTERVAL_MS = 5 * 60 * 1000;
+  const NO_RIDER_MAX_WAVES = 5;
+  const KITCHEN_NO_RIDER_ALARM_DURATION_MS = 10 * 1000;
+  let kitchenNoRiderTimeout = null;
+  let kitchenNoRiderChimeInterval = null;
+  let isKitchenNoRiderAlarmActive = false;
+
+  function parseTimestampFlexibleAdmin(val) {
+    if (!val) return 0;
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 1000000000) return num;
+    const parsed = new Date(val).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function loadKitchenNoRiderWavesMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(KITCHEN_NO_RIDER_WAVES_KEY) || '{}');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const now = Date.now();
+      const cleaned = {};
+      Object.keys(raw).forEach((k) => {
+        if (now - Number(raw[k] || 0) < 24 * 60 * 60 * 1000) {
+          cleaned[k] = Number(raw[k]);
+        }
+      });
+      return cleaned;
+    } catch {
+      return {};
+    }
+  }
+
+  function isKitchenNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return false;
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isNoRiderWaveAlerted === 'function') {
+        if (window.AndroidNative.isNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave))) {
+          return true;
+        }
+      }
+    } catch {}
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    const map = loadKitchenNoRiderWavesMap();
+    return Boolean(map[key]);
+  }
+
+  function markKitchenNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return;
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    try {
+      const map = loadKitchenNoRiderWavesMap();
+      map[key] = Date.now();
+      localStorage.setItem(KITCHEN_NO_RIDER_WAVES_KEY, JSON.stringify(map));
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.markNoRiderWaveAlerted === 'function') {
+        window.AndroidNative.markNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave));
+      }
+    } catch {}
+  }
+
+  function clearNoRiderReminderTimersOnly() {
+    if (kitchenNoRiderTimeout) {
+      clearTimeout(kitchenNoRiderTimeout);
+      kitchenNoRiderTimeout = null;
+    }
+    if (kitchenNoRiderChimeInterval) {
+      clearInterval(kitchenNoRiderChimeInterval);
+      kitchenNoRiderChimeInterval = null;
+    }
+    isKitchenNoRiderAlarmActive = false;
+    if (btnNoRiderStopAlarm) {
+      btnNoRiderStopAlarm.style.display = 'none';
+    }
+  }
+
+  function stopKitchenNoRiderAlarm(fromUserClick = false) {
+    const wasActive = isKitchenNoRiderAlarmActive;
+    clearNoRiderReminderTimersOnly();
+    // Never silence a continuous new-order alarm if one is actively ringing
+    if (isKitchenAlarmRinging) return;
+    if (wasActive || fromUserClick) {
+      stopKitchenAlarmAudio();
+      if (fromUserClick) {
+        try {
+          if (typeof window !== 'undefined' && window.AndroidNative) {
+            if (typeof window.AndroidNative.silenceAlarmWithoutAck === 'function') {
+              window.AndroidNative.silenceAlarmWithoutAck();
+            } else if (typeof window.AndroidNative.stopAlarm === 'function') {
+              window.AndroidNative.stopAlarm();
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  function startKitchenNoRiderTenSecondAlarm() {
+    // Do not interrupt or shorten a continuous incoming-order siren
+    if (isKitchenAlarmRinging) return;
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isAlarmRinging === 'function') {
+        if (window.AndroidNative.isAlarmRinging() && ringingOrdersQueue.length > 0) return;
+      }
+    } catch {}
+
+    clearNoRiderReminderTimersOnly();
+    isKitchenNoRiderAlarmActive = true;
+    if (btnNoRiderStopAlarm) {
+      btnNoRiderStopAlarm.style.display = 'inline-flex';
+    }
+
+    const hasAndroidNative = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+    let nativeStarted = false;
+    if (hasAndroidNative && typeof window.AndroidNative.startTimedAlarm === 'function') {
+      try {
+        window.AndroidNative.startTimedAlarm(KITCHEN_NO_RIDER_ALARM_DURATION_MS);
+        nativeStarted = true;
+      } catch (e) {
+        console.warn('[Admin] Native startTimedAlarm failed:', e);
+      }
+    }
+
+    if (!nativeStarted) {
+      const soundMode = getKitchenAlarmSoundMode();
+      if (soundMode === KITCHEN_ALARM_MODES.CLASSIC_CHIME) {
+        stopKitchenAlarmAudio();
+        playKitchenChime();
+        kitchenNoRiderChimeInterval = setInterval(() => {
+          if (isKitchenNoRiderAlarmActive && !isKitchenAlarmRinging) {
+            playKitchenChime();
+          } else {
+            clearInterval(kitchenNoRiderChimeInterval);
+            kitchenNoRiderChimeInterval = null;
+          }
+        }, 1600);
+      } else {
+        startKitchenAlarmAudio({
+          onFallback: () => {
+            if (!isKitchenNoRiderAlarmActive || isKitchenAlarmRinging) return;
+            playKitchenChime();
+            if (kitchenNoRiderChimeInterval) clearInterval(kitchenNoRiderChimeInterval);
+            kitchenNoRiderChimeInterval = setInterval(() => {
+              if (isKitchenNoRiderAlarmActive && !isKitchenAlarmRinging) {
+                playKitchenChime();
+              } else {
+                clearInterval(kitchenNoRiderChimeInterval);
+                kitchenNoRiderChimeInterval = null;
+              }
+            }, 1600);
+          }
+        });
+      }
+    }
+
+    kitchenNoRiderTimeout = setTimeout(() => {
+      stopKitchenNoRiderAlarm(false);
+    }, KITCHEN_NO_RIDER_ALARM_DURATION_MS);
+  }
+
+  function updateNoRiderBanner(noRiderEntries) {
+    if (!noRiderAlertBanner) return;
+    if (!Array.isArray(noRiderEntries) || noRiderEntries.length === 0) {
+      noRiderAlertBanner.style.display = 'none';
+      return;
+    }
+
+    const sorted = [...noRiderEntries].sort((a, b) => b.elapsedMs - a.elapsedMs);
+    const firstEntry = sorted[0];
+    const first = firstEntry.order;
+    const firstDisplayId = formatDisplayOrderId(first.id, first.pickupCode);
+    const waitMins = Math.max(5, Math.floor(firstEntry.elapsedMs / 60000));
+
+    noRiderAlertBanner.style.display = 'flex';
+    if (noRiderBannerTitle) {
+      noRiderBannerTitle.textContent = sorted.length === 1
+        ? `⏳ No Rider Assigned • Order ${firstDisplayId} (${waitMins}m wait • alert ${firstEntry.wave}/${NO_RIDER_MAX_WAVES})`
+        : `⏳ ${sorted.length} Ready Orders Waiting With No Rider (${waitMins}m oldest)`;
+    }
+    if (noRiderBannerSub) {
+      noRiderBannerSub.textContent = `Re-ringing all on-duty riders every 5 mins (max 5 alerts). If a rider claims & delays pickup, press Release Rider on the card.`;
+    }
+    if (btnNoRiderStopAlarm) {
+      btnNoRiderStopAlarm.style.display = isKitchenNoRiderAlarmActive ? 'inline-flex' : 'none';
+      btnNoRiderStopAlarm.onclick = (e) => {
+        e.stopPropagation();
+        stopKitchenNoRiderAlarm(true);
+      };
+    }
+    if (btnNoRiderView) {
+      btnNoRiderView.onclick = (e) => {
+        e.stopPropagation();
+        switchView('view-orders');
+        openOrderManageModal(first.id);
+      };
+    }
+  }
+
+  function checkReadyNoRiderOrders() {
+    if (!isStaffSessionActive('admin') && !isStaffSessionActive('owner')) {
+      if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+      stopKitchenNoRiderAlarm(false);
+      return false;
+    }
+
+    const orders = dataService.getOrders();
+    const now = Date.now();
+    const noRiderEntries = [];
+
+    orders.forEach((o) => {
+      if (!o || !isMainKitchenOrderVisible(o)) return;
+      if (o.status !== 'ready_for_pickup') return;
+      const assignedPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      if (assignedPin) return;
+
+      const readyAtMs = parseTimestampFlexibleAdmin(o.readyAt || o.ready_at || o.addressDetails?.readyAt || o.address_details?.readyAt);
+      const relAtMs = parseTimestampFlexibleAdmin(o.lastReleasedAt || o.last_released_at || o.addressDetails?.lastReleasedAt || o.address_details?.lastReleasedAt);
+      const anchorMs = Math.max(readyAtMs, relAtMs);
+      if (!anchorMs || now < anchorMs) return;
+
+      const elapsedMs = now - anchorMs;
+      if (elapsedMs < NO_RIDER_REMINDER_INTERVAL_MS || elapsedMs > 2 * 60 * 60 * 1000) return;
+
+      const wave = Math.min(NO_RIDER_MAX_WAVES, Math.floor(elapsedMs / NO_RIDER_REMINDER_INTERVAL_MS));
+      if (wave < 1) return;
+
+      noRiderEntries.push({
+        order: o,
+        cleanId: String(o.id || '').replace(/^#/, ''),
+        anchorMs,
+        elapsedMs,
+        wave
+      });
+    });
+
+    if (noRiderEntries.length === 0 && isKitchenNoRiderAlarmActive) {
+      stopKitchenNoRiderAlarm(false);
+    }
+
+    let newlyTriggeredWave = false;
+    noRiderEntries.forEach((entry) => {
+      if (!isKitchenNoRiderWaveAlerted(entry.cleanId, entry.anchorMs, entry.wave)) {
+        markKitchenNoRiderWaveAlerted(entry.cleanId, entry.anchorMs, entry.wave);
+        newlyTriggeredWave = true;
+
+        const dispId = formatDisplayOrderId(entry.order.id, entry.order.pickupCode);
+        const waitMins = Math.max(5, Math.floor(entry.elapsedMs / 60000));
+        sendSystemNotification({
+          title: `⏰ No Rider Assigned (${entry.wave}/${NO_RIDER_MAX_WAVES}) • Order ${dispId}`,
+          body: `Ready parcel waiting ${waitMins}m for a rider (${entry.order.customerName || 'Guest'}) — re-ringing on-duty riders.`,
+          tag: `kitchen-no-rider-${entry.cleanId}-w${entry.wave}`,
+          soundType: 'kitchen_no_rider_reminder',
+          onClick: () => {
+            switchView('view-orders');
+            openOrderManageModal(entry.order.id);
+          }
+        });
+        showToast(`⏰ No rider for ${dispId} (${waitMins}m • ${entry.wave}/${NO_RIDER_MAX_WAVES}). 10s Kitchen reminder + re-ringing riders.`, 'warning');
+      }
+    });
+
+    if (newlyTriggeredWave) {
+      startKitchenNoRiderTenSecondAlarm();
+    }
+
+    updateNoRiderBanner(noRiderEntries);
+    return newlyTriggeredWave;
+  }
+
   function checkOverduePendingOrders() {
     if (!isStaffSessionActive('admin') && !isStaffSessionActive('owner')) {
       if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+      if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+      stopKitchenNoRiderAlarm(false);
       return;
     }
 
@@ -5368,10 +5654,11 @@ const initAdminApp = () => {
 
     // Update banner UI
     updateOverdueBanner(overdueOrders);
+    const noRiderNewlyTriggered = checkReadyNoRiderOrders();
 
     // If active view is orders and newly triggered (or periodic 60s ticker), re-render
     const shouldPeriodicRender = (now - lastRelativeTimestampRenderAt >= 60000) && orders.some(o => ['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(o.status));
-    if ((newlyTriggered || shouldPeriodicRender) && activeView === 'view-orders') {
+    if ((newlyTriggered || noRiderNewlyTriggered || shouldPeriodicRender) && activeView === 'view-orders') {
       lastRelativeTimestampRenderAt = now;
       renderOrders();
     }
@@ -8595,6 +8882,7 @@ const initAdminApp = () => {
       clearTimeout(soundTestTimeout);
       soundTestTimeout = null;
     }
+    clearNoRiderReminderTimersOnly();
     if (!order || !order.id) return;
     const cleanId = String(order.id).trim();
 

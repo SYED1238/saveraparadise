@@ -72,6 +72,7 @@ public class OrderMonitorService extends Service {
     public static final String CHANNEL_ID_ALERTS = "sas_orders_channel_v5";
     public static final String ACTION_STOP_ALARM = "com.sascrispy.portal.ACTION_STOP_ALARM";
     public static final String ACTION_ACCEPT_ORDER = "com.sascrispy.portal.ACTION_ACCEPT_ORDER";
+    public static final String ACTION_DISMISS_REMINDER = "com.sascrispy.portal.ACTION_DISMISS_REMINDER";
     private static final int SERVICE_NOTIFICATION_ID = 1001;
     private static final long ALARM_AUTO_STOP_MS = 3 * 60 * 1000L;
     private static final String PREF_RIDER_TRIP_JSON = "rider_trip_state_json";
@@ -103,10 +104,17 @@ public class OrderMonitorService extends Service {
         return getPackageName().toLowerCase().startsWith("com.foodbliz.");
     }
 
+    private static final long NO_RIDER_REMINDER_INTERVAL_MS = 5 * 60 * 1000L;
+    private static final int NO_RIDER_MAX_WAVES = 5;
+    private static final long KITCHEN_NO_RIDER_ALARM_DURATION_MS = 10 * 1000L;
+
     private static final Set<String> knownOrderIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private static final Set<String> notifiedReadyIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private static final Set<String> acknowledgedAlarmIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private static final Set<String> activeRingingOrderIds = Collections.synchronizedSet(new LinkedHashSet<>());
+    private static final Set<String> alertedNoRiderWaves = Collections.synchronizedSet(new LinkedHashSet<>());
+    private static final Set<String> activeNoRiderNotifOrders = Collections.synchronizedSet(new LinkedHashSet<>());
+    private static volatile boolean noRiderWavesLoaded = false;
     private static final Set<Integer> activeAlertNotifIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private static volatile String lastAlertOrderId = "";
     private static volatile boolean pendingWebAlarmStopSync = false;
@@ -271,10 +279,89 @@ public class OrderMonitorService extends Service {
         activeRingingOrderIds.clear();
         knownOrderIds.clear();
         notifiedReadyIds.clear();
+        alertedNoRiderWaves.clear();
         lastAlertOrderId = "";
         pendingWebAlarmStopSync = false;
         if (activeInstance != null) {
             activeInstance.saveKnownOrdersToStorage();
+        }
+    }
+
+    public static void clearOrderAlarmAcknowledged(@Nullable Context ctx, @Nullable String orderId) {
+        if (orderId == null || orderId.trim().isEmpty()) return;
+        removeNormalizedOrderIdVariants(acknowledgedAlarmIds, orderId);
+        removeNormalizedOrderIdVariants(notifiedReadyIds, orderId);
+        if (activeInstance != null) {
+            activeInstance.saveKnownOrdersToStorage();
+        } else if (ctx != null) {
+            try {
+                SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences("sas_monitor_prefs", Context.MODE_PRIVATE);
+                Set<String> boundedReady = new LinkedHashSet<>();
+                synchronized (notifiedReadyIds) { boundedReady.addAll(notifiedReadyIds); }
+                Set<String> boundedAck = new LinkedHashSet<>();
+                synchronized (acknowledgedAlarmIds) { boundedAck.addAll(acknowledgedAlarmIds); }
+                prefs.edit()
+                    .putStringSet("ready_ids", boundedReady)
+                    .putStringSet("acknowledged_alarm_ids", boundedAck)
+                    .apply();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static void ensureNoRiderWavesLoaded(@Nullable Context ctx) {
+        if (noRiderWavesLoaded) return;
+        Context effectiveCtx = ctx != null ? ctx.getApplicationContext() : appContextRef;
+        if (effectiveCtx == null) return;
+        try {
+            SharedPreferences prefs = effectiveCtx.getSharedPreferences("sas_monitor_prefs", Context.MODE_PRIVATE);
+            Set<String> savedWaves = prefs.getStringSet("no_rider_waves", null);
+            if (savedWaves != null && !savedWaves.isEmpty()) {
+                alertedNoRiderWaves.addAll(savedWaves);
+            }
+            noRiderWavesLoaded = true;
+        } catch (Exception ignored) {}
+    }
+
+    private static String buildNoRiderWaveKey(@Nullable String orderId, long anchorMs, int wave) {
+        if (orderId == null || orderId.trim().isEmpty() || anchorMs <= 0L || wave <= 0) return "";
+        String normalized = stripNotificationPrefix(orderId);
+        if (normalized.isEmpty()) return "";
+        String bareId = normalized.startsWith("#") ? normalized.substring(1).trim() : normalized;
+        if (bareId.isEmpty()) return "";
+        return bareId + ":" + anchorMs + ":" + wave;
+    }
+
+    public static boolean isNoRiderWaveAlerted(@Nullable Context ctx, @Nullable String orderId, long anchorMs, int wave) {
+        ensureNoRiderWavesLoaded(ctx);
+        String key = buildNoRiderWaveKey(orderId, anchorMs, wave);
+        return !key.isEmpty() && alertedNoRiderWaves.contains(key);
+    }
+
+    public static void markNoRiderWaveAlerted(@Nullable Context ctx, @Nullable String orderId, long anchorMs, int wave) {
+        ensureNoRiderWavesLoaded(ctx);
+        String key = buildNoRiderWaveKey(orderId, anchorMs, wave);
+        if (key.isEmpty()) return;
+        synchronized (alertedNoRiderWaves) {
+            alertedNoRiderWaves.add(key);
+            while (alertedNoRiderWaves.size() > 200) {
+                String first = alertedNoRiderWaves.iterator().next();
+                alertedNoRiderWaves.remove(first);
+            }
+        }
+        if (activeInstance != null) {
+            activeInstance.saveKnownOrdersToStorage();
+        } else {
+            Context effectiveCtx = ctx != null ? ctx.getApplicationContext() : appContextRef;
+            if (effectiveCtx != null) {
+                try {
+                    SharedPreferences prefs = effectiveCtx.getSharedPreferences("sas_monitor_prefs", Context.MODE_PRIVATE);
+                    Set<String> boundedWaves = new LinkedHashSet<>();
+                    synchronized (alertedNoRiderWaves) {
+                        boundedWaves.addAll(alertedNoRiderWaves);
+                    }
+                    prefs.edit().putStringSet("no_rider_waves", boundedWaves).apply();
+                } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -431,6 +518,20 @@ public class OrderMonitorService extends Service {
             boolean owner = pkg.contains("owner");
             startNativeAlarmLoopForContext(fallbackCtx, rider, owner);
         }
+    }
+
+    public static void startTimedNativeAlarm(long durationMs) {
+        // Never interrupt or shorten an active continuous new-order or rider alarm
+        if (!activeRingingOrderIds.isEmpty() && isAlarmAudioActive()) {
+            return;
+        }
+        long safeDurationMs = Math.max(1000L, Math.min(60000L, durationMs));
+        OrderMonitorService instance = activeInstance;
+        Context targetCtx = instance != null ? instance.getApplicationContext() : appContextRef;
+        if (targetCtx == null) return;
+        boolean rider = instance != null ? instance.isRiderApp : (targetCtx.getPackageName() != null && targetCtx.getPackageName().toLowerCase().contains("rider"));
+        boolean owner = instance != null ? instance.isOwnerApp : (targetCtx.getPackageName() != null && targetCtx.getPackageName().toLowerCase().contains("owner"));
+        startNativeAlarmLoopForContext(targetCtx, rider, owner, safeDurationMs);
     }
 
     private volatile boolean isRunning = false;
@@ -1175,6 +1276,11 @@ public class OrderMonitorService extends Service {
             if (savedAck != null && !savedAck.isEmpty()) {
                 acknowledgedAlarmIds.addAll(savedAck);
             }
+            Set<String> savedWaves = prefs.getStringSet("no_rider_waves", null);
+            if (savedWaves != null && !savedWaves.isEmpty()) {
+                alertedNoRiderWaves.addAll(savedWaves);
+            }
+            noRiderWavesLoaded = true;
         } catch (Exception e) {
             Log.w(TAG, "Error loading known orders: " + e.getMessage());
         }
@@ -1208,10 +1314,19 @@ public class OrderMonitorService extends Service {
                 }
                 boundedAck.addAll(acknowledgedAlarmIds);
             }
+            Set<String> boundedWaves = new LinkedHashSet<>();
+            synchronized (alertedNoRiderWaves) {
+                while (alertedNoRiderWaves.size() > 200) {
+                    String first = alertedNoRiderWaves.iterator().next();
+                    alertedNoRiderWaves.remove(first);
+                }
+                boundedWaves.addAll(alertedNoRiderWaves);
+            }
             prefs.edit()
                 .putStringSet("known_ids", boundedKnown)
                 .putStringSet("ready_ids", boundedReady)
                 .putStringSet("acknowledged_alarm_ids", boundedAck)
+                .putStringSet("no_rider_waves", boundedWaves)
                 .apply();
         } catch (Exception e) {
             Log.w(TAG, "Error saving known orders: " + e.getMessage());
@@ -1641,6 +1756,40 @@ public class OrderMonitorService extends Service {
                             saveKnownOrdersToStorage();
                         }
                     }
+                    // Kitchen 5-min x 5-wave 10-second reminder when ready parcel has no rider assigned
+                    boolean isKitchenUnclaimedReady = !isOwnerApp && !isCornerApp
+                        && "ready_for_pickup".equalsIgnoreCase(rawStatus)
+                        && order.optString("assigned_rider_pin", "").trim().isEmpty();
+                    if (isKitchenUnclaimedReady) {
+                        long readyAtMs = parseTimestampFieldMillis(order, "ready_at");
+                        long lastReleasedAtMs = parseTimestampFieldMillis(order, "last_released_at");
+                        long noRiderAnchorMs = Math.max(readyAtMs, lastReleasedAtMs);
+                        if (noRiderAnchorMs > 0L && now >= noRiderAnchorMs) {
+                            long elapsedSinceReadyMs = now - noRiderAnchorMs;
+                            if (elapsedSinceReadyMs >= NO_RIDER_REMINDER_INTERVAL_MS && elapsedSinceReadyMs <= 2 * 60 * 60 * 1000L) {
+                                int wave = Math.min(NO_RIDER_MAX_WAVES, (int) (elapsedSinceReadyMs / NO_RIDER_REMINDER_INTERVAL_MS));
+                                if (wave >= 1 && !isNoRiderWaveAlerted(getApplicationContext(), id, noRiderAnchorMs, wave)) {
+                                    markNoRiderWaveAlerted(getApplicationContext(), id, noRiderAnchorMs, wave);
+                                    long waitMins = Math.max(5L, elapsedSinceReadyMs / 60000L);
+                                    fireKitchenNoRiderReminder(id, wave, waitMins, custName, total, pickupCode);
+                                }
+                            }
+                        }
+                    } else if (!isOwnerApp && !isCornerApp && id != null && !id.isEmpty()) {
+                        String normReminderOrd = stripNotificationPrefix(id);
+                        String bareReminderId = normReminderOrd.startsWith("#") ? normReminderOrd.substring(1).trim() : normReminderOrd;
+                        if (!bareReminderId.isEmpty() && activeNoRiderNotifOrders.remove(bareReminderId)) {
+                            try {
+                                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                                if (nm != null) {
+                                    for (int w = 1; w <= NO_RIDER_MAX_WAVES; w++) {
+                                        int remId = ("no-rider-" + bareReminderId + "-w" + w).hashCode() & 0x7fffffff;
+                                        nm.cancel(remId);
+                                    }
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    }
                 } else {
                     // Rider App: Alert when food is marked ready for pickup (blinded notification - bag number remains inside physical bag)
                     boolean onDuty = isRiderOnDuty(getApplicationContext());
@@ -1651,7 +1800,36 @@ public class OrderMonitorService extends Service {
                     } else if (id != null && !id.isEmpty()) {
                         claimedOrNonReadyIds.add(id);
                     }
-                    if (isReady && !notifiedReadyIds.contains(id)) {
+                    boolean firedWaveReminder = false;
+                    if (isReady) {
+                        long readyAtMs = parseTimestampFieldMillis(order, "ready_at");
+                        long lastReleasedAtMs = parseTimestampFieldMillis(order, "last_released_at");
+                        long noRiderAnchorMs = Math.max(readyAtMs, lastReleasedAtMs);
+                        if (noRiderAnchorMs > 0L && now >= noRiderAnchorMs) {
+                            long elapsedSinceReadyMs = now - noRiderAnchorMs;
+                            if (elapsedSinceReadyMs >= NO_RIDER_REMINDER_INTERVAL_MS && elapsedSinceReadyMs <= 2 * 60 * 60 * 1000L) {
+                                int wave = Math.min(NO_RIDER_MAX_WAVES, (int) (elapsedSinceReadyMs / NO_RIDER_REMINDER_INTERVAL_MS));
+                                if (wave >= 1 && !isNoRiderWaveAlerted(getApplicationContext(), id, noRiderAnchorMs, wave)) {
+                                    markNoRiderWaveAlerted(getApplicationContext(), id, noRiderAnchorMs, wave);
+                                    firedWaveReminder = true;
+                                    if (onDuty) {
+                                        removeNormalizedOrderIdVariants(acknowledgedAlarmIds, id);
+                                        addNormalizedOrderIdVariants(notifiedReadyIds, id);
+                                        addNormalizedOrderIdVariants(knownOrderIds, id);
+                                        long waitMins = Math.max(5L, elapsedSinceReadyMs / 60000L);
+                                        String[] riderCopy = buildRiderReadyAlertCopy(order);
+                                        fireHeadsUpNotification(
+                                            "🔔 Reminder (" + wave + "/" + NO_RIDER_MAX_WAVES + ") • " + riderCopy[0],
+                                            "Waiting " + waitMins + "m • " + riderCopy[1],
+                                            id
+                                        );
+                                    }
+                                    saveKnownOrdersToStorage();
+                                }
+                            }
+                        }
+                    }
+                    if (!firedWaveReminder && isReady && !notifiedReadyIds.contains(id)) {
                         addNormalizedOrderIdVariants(notifiedReadyIds, id);
                         addNormalizedOrderIdVariants(knownOrderIds, id);
                         if (onDuty && !isOrderAlarmAcknowledged(id)) {
@@ -2203,6 +2381,10 @@ public class OrderMonitorService extends Service {
     }
 
     private static void startNativeAlarmLoopForContext(Context rawCtx, boolean riderFlag, boolean ownerFlag) {
+        startNativeAlarmLoopForContext(rawCtx, riderFlag, ownerFlag, ALARM_AUTO_STOP_MS);
+    }
+
+    private static void startNativeAlarmLoopForContext(Context rawCtx, boolean riderFlag, boolean ownerFlag, long customTimeoutMs) {
         if (rawCtx == null) return;
         Context appCtx = rawCtx.getApplicationContext();
         final boolean isRiderApp = riderFlag;
@@ -2413,16 +2595,78 @@ public class OrderMonitorService extends Service {
                 Log.w(TAG, "Repeating vibrator start failed: " + e.getMessage());
             }
 
-            // Auto-stop safety timeout (3 minutes)
+            // Auto-stop safety timeout (default 3 minutes, or bounded timed reminder e.g. 10 seconds)
             try {
                 if (alarmTimeoutHandler == null) {
                     alarmTimeoutHandler = new Handler(Looper.getMainLooper());
                 }
-                alarmTimeoutRunnable = OrderMonitorService::stopNativeAlarm;
-                alarmTimeoutHandler.postDelayed(alarmTimeoutRunnable, ALARM_AUTO_STOP_MS);
+                final long effectiveTimeoutMs = customTimeoutMs > 0L ? customTimeoutMs : ALARM_AUTO_STOP_MS;
+                final boolean isTimedReminder = effectiveTimeoutMs < ALARM_AUTO_STOP_MS;
+                if (isTimedReminder) {
+                    alarmTimeoutRunnable = () -> stopNativeAlarm(false);
+                } else {
+                    alarmTimeoutRunnable = OrderMonitorService::stopNativeAlarm;
+                }
+                alarmTimeoutHandler.postDelayed(alarmTimeoutRunnable, effectiveTimeoutMs);
             } catch (Exception e) {
                 Log.w(TAG, "Alarm safety timeout scheduling failed: " + e.getMessage());
             }
+        }
+    }
+
+    private void fireKitchenNoRiderReminder(String orderId, int wave, long waitMins, String custName, String total, String pickupCode) {
+        try {
+            if (isRiderApp || isOwnerApp || isCornerApp) return;
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+
+            String normalized = stripNotificationPrefix(orderId);
+            String bareId = normalized.startsWith("#") ? normalized.substring(1).trim() : normalized;
+            String reminderTag = "no-rider-" + bareId + "-w" + wave;
+            int notifId = reminderTag.hashCode() & 0x7fffffff;
+            int reqSlot = notifId & 0x0FFFFFFF;
+
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pendingIntent = PendingIntent.getActivity(this, 0x10000000 | reqSlot, intent, pendingFlags);
+
+            Intent stopIntent = new Intent(this, OrderMonitorService.class);
+            stopIntent.setAction(ACTION_DISMISS_REMINDER);
+            stopIntent.putExtra("notif_id", notifId);
+            PendingIntent stopPendingIntent = PendingIntent.getService(this, 0x20000000 | reqSlot, stopIntent, pendingFlags);
+
+            String title = "⏰ No Rider Assigned (" + wave + "/" + NO_RIDER_MAX_WAVES + ") • Order " + orderId;
+            String msg = "Ready " + waitMins + "m ago • " + custName + (total.isEmpty() ? "" : " • " + total) +
+                (pickupCode.isEmpty() ? "" : " • Code: " + pickupCode);
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID_ALERTS)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(msg)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(msg))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
+                .setVibrate(new long[]{0, 400, 200, 400})
+                .setAutoCancel(true)
+                .setDeleteIntent(stopPendingIntent)
+                .setContentIntent(pendingIntent)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "🛑 Stop Alarm", stopPendingIntent);
+
+            if (!bareId.isEmpty()) {
+                activeNoRiderNotifOrders.add(bareId);
+            }
+            manager.notify(notifId, builder.build());
+            startTimedNativeAlarm(KITCHEN_NO_RIDER_ALARM_DURATION_MS);
+        } catch (Exception e) {
+            Log.w(TAG, "Kitchen no-rider reminder error: " + e.getMessage());
         }
     }
 
@@ -2523,6 +2767,21 @@ public class OrderMonitorService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_DISMISS_REMINDER.equals(intent.getAction())) {
+            int notifId = intent.getIntExtra("notif_id", -1);
+            if (notifId != -1) {
+                try {
+                    NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (manager != null) {
+                        manager.cancel(notifId);
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (activeRingingOrderIds.isEmpty()) {
+                stopNativeAlarm(false);
+            }
+            return START_STICKY;
+        }
         if (intent != null && ACTION_STOP_ALARM.equals(intent.getAction())) {
             int notifId = intent.getIntExtra("notif_id", -1);
             String stoppedOrderId = intent.getStringExtra("order_id");
@@ -2687,10 +2946,14 @@ public class OrderMonitorService extends Service {
     }
 
     private long parseCreatedAtMillis(JSONObject order) {
-        if (order == null) return 0L;
-        long numeric = order.optLong("created_at", 0L);
+        return parseTimestampFieldMillis(order, "created_at");
+    }
+
+    private long parseTimestampFieldMillis(JSONObject order, String fieldName) {
+        if (order == null || fieldName == null || fieldName.isEmpty() || order.isNull(fieldName)) return 0L;
+        long numeric = order.optLong(fieldName, 0L);
         if (numeric > 0L) return numeric;
-        String raw = order.optString("created_at", "").trim();
+        String raw = order.optString(fieldName, "").trim();
         if (raw.isEmpty()) return 0L;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

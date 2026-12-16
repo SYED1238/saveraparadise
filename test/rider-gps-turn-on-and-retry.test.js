@@ -194,7 +194,7 @@ test('RIDER LIVE GPS TURN-ON PROMPT, ERROR CLASSIFICATION & AUTO-RETRY SUITE', a
     assert.match(deliveryJs, /accuracy\s*<=\s*1000\s*&&\s*\(isNativeOsLocationReady\(\)/);
     assert.match(deliveryJs, /window\.AndroidNative\.checkPlayStoreUpdate\(\)/);
 
-    // 4. build.gradle bumps rider versionCode to 20 (1.2.8) so existing Play Store v1.2.7 auto-updates cleanly
-    assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 20[\s\S]*versionName "1\.2\.8"/);
+    // 4. build.gradle bumps rider versionCode to 21 (1.2.9) so existing Play Store installs auto-update cleanly
+    assert.match(buildGradle, /applicationId "com\.foodbliz\.rider"[\s\S]*versionCode 21[\s\S]*versionName "1\.2\.9"/);
   });
 });

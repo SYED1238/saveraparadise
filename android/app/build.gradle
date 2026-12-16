@@ -53,8 +53,8 @@ android {
         kitchenPlay {
             dimension "portal"
             applicationId "com.foodbliz.kitchen"
-            versionCode 4
-            versionName "1.0.3"
+            versionCode 5
+            versionName "1.0.4"
             resValue "string", "app_name", "FoodBliz Kitchen"
             resValue "string", "portal_url", "https://kitchen.foodbliz.in"
             resValue "color", "theme_color", "#1C1410"
@@ -71,8 +71,8 @@ android {
         rider {
             dimension "portal"
             applicationId "com.foodbliz.rider"
-            versionCode 20
-            versionName "1.2.8"
+            versionCode 21
+            versionName "1.2.9"
             resValue "string", "app_name", "Foodbliz Rider"
             resValue "string", "portal_url", "https://rider.foodbliz.in"
             resValue "color", "theme_color", "#E66B50"

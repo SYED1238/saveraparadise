@@ -4053,6 +4053,8 @@ class QuickBiteDataService {
               claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : (local?.claimedAt || null),
               deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : (local?.deliveredAt || null),
               pickedUpAt: remote.address_details?.pickedUpAt || (remote.picked_up_at ? parseTimestampMs(remote.picked_up_at) : (['on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? (local?.pickedUpAt || null) : null)),
+              readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || (['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? ((local?.readyAt ? parseTimestampMs(local.readyAt) : null) || (local?.addressDetails?.readyAt ? parseTimestampMs(local.addressDetails.readyAt) : null)) : null),
+              lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || (local?.lastReleasedAt ? parseTimestampMs(local.lastReleasedAt) : null) || (local?.addressDetails?.lastReleasedAt ? parseTimestampMs(local.addressDetails.lastReleasedAt) : null),
               cashCollected: remote.cash_collected !== undefined && remote.cash_collected !== null ? Number(remote.cash_collected) : local?.cashCollected,
               isPaidOnline: Boolean(remote.is_paid_online || local?.isPaidOnline),
               is_paid_online: Boolean(remote.is_paid_online || local?.is_paid_online || local?.isPaidOnline),
@@ -4151,6 +4153,8 @@ class QuickBiteDataService {
                                     local.refundStatus !== mergedOrder.refundStatus ||
                                     local.riderWaitingAtDoorstep !== mergedOrder.riderWaitingAtDoorstep ||
                                     local.cancellationReason !== mergedOrder.cancellationReason ||
+                                    (local.readyAt || null) !== (mergedOrder.readyAt || null) ||
+                                    (local.lastReleasedAt || null) !== (mergedOrder.lastReleasedAt || null) ||
                                     JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
                                     JSON.stringify(local.settledCorners || {}) !== JSON.stringify(mergedOrder.settledCorners || {}) ||
                                     local.orderScope !== mergedOrder.orderScope;
@@ -4609,21 +4613,24 @@ class QuickBiteDataService {
               orders[idx].eta = payload.eta || orders[idx].eta;
               // Security Hardening: Never allow unauthenticated broadcast to mutate financial, total, or payment invariants
               if (payload.order && typeof payload.order === 'object') {
-                const safeAllowedProps = ['status', 'statusLabel', 'stepIndex', 'eta', 'cancellationReason', 'deliveredAt', 'assignedRiderPin', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderVehicle', 'riderPickupStage', 'pickedUpAt', 'riderAssignedAt', 'waitingStartedAt', 'riderWaitingAtDoorstep'];
+                const safeAllowedProps = ['status', 'statusLabel', 'stepIndex', 'eta', 'cancellationReason', 'deliveredAt', 'assignedRiderPin', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderVehicle', 'riderPickupStage', 'pickedUpAt', 'riderAssignedAt', 'readyAt', 'lastReleasedAt', 'waitingStartedAt', 'riderWaitingAtDoorstep'];
                 for (const key of safeAllowedProps) {
                   if (payload.order[key] !== undefined) orders[idx][key] = payload.order[key];
                 }
                 const incomingDetails = payload.order.addressDetails || payload.order.address_details;
-                if (payload.order.riderPickupStage !== undefined || (incomingDetails && (incomingDetails.riderLat !== undefined || incomingDetails.riderLng !== undefined))) {
+                if (payload.order.riderPickupStage !== undefined || (incomingDetails && (incomingDetails.riderLat !== undefined || incomingDetails.riderLng !== undefined || incomingDetails.readyAt !== undefined || incomingDetails.lastReleasedAt !== undefined))) {
                   orders[idx].addressDetails = {
                     ...(orders[idx].addressDetails || {}),
                     ...(payload.order.riderPickupStage !== undefined ? { riderPickupStage: payload.order.riderPickupStage } : {}),
                     ...(incomingDetails?.riderLat !== undefined ? { riderLat: Number(incomingDetails.riderLat) } : {}),
-                    ...(incomingDetails?.riderLng !== undefined ? { riderLng: Number(incomingDetails.riderLng) } : {})
+                    ...(incomingDetails?.riderLng !== undefined ? { riderLng: Number(incomingDetails.riderLng) } : {}),
+                    ...(incomingDetails?.readyAt !== undefined ? { readyAt: Number(incomingDetails.readyAt) } : {}),
+                    ...(incomingDetails?.lastReleasedAt !== undefined ? { lastReleasedAt: Number(incomingDetails.lastReleasedAt) } : {})
                   };
                 }
               }
               if (payload.action === 'rider_dropped' || payload.action === 'rider_released') {
+                const broadcastReleaseTs = Number(payload.lastReleasedAt || payload.order?.lastReleasedAt || payload.order?.addressDetails?.lastReleasedAt || payload.timestamp || Date.now());
                 delete orders[idx]._optimisticTimestamp;
                 delete orders[idx].pendingStatusSync;
                 orders[idx].assignedRiderPin = null;
@@ -4635,12 +4642,22 @@ class QuickBiteDataService {
                 orders[idx].pickedUpAt = null;
                 orders[idx].waitingStartedAt = null;
                 orders[idx].riderWaitingAtDoorstep = false;
+                orders[idx].lastReleasedAt = broadcastReleaseTs;
                 if (orders[idx].addressDetails && typeof orders[idx].addressDetails === 'object') {
                   delete orders[idx].addressDetails.riderPickupStage;
                   delete orders[idx].addressDetails.riderAssignedAt;
                   delete orders[idx].addressDetails.pickedUpAt;
                   delete orders[idx].addressDetails.waitingStartedAt;
                   orders[idx].addressDetails.riderWaitingAtDoorstep = false;
+                  orders[idx].addressDetails.lastReleasedAt = broadcastReleaseTs;
+                }
+                if (orders[idx].address_details && typeof orders[idx].address_details === 'object') {
+                  delete orders[idx].address_details.riderPickupStage;
+                  delete orders[idx].address_details.riderAssignedAt;
+                  delete orders[idx].address_details.pickedUpAt;
+                  delete orders[idx].address_details.waitingStartedAt;
+                  orders[idx].address_details.riderWaitingAtDoorstep = false;
+                  orders[idx].address_details.lastReleasedAt = broadcastReleaseTs;
                 }
               }
               this.saveOrders(orders, { action: 'status_updated', orderId: payload.orderId, order: orders[idx], prevStatus, source: 'supabase_broadcast', timestamp: payload.timestamp || Date.now() });
@@ -5053,6 +5070,8 @@ class QuickBiteDataService {
         distanceKm: remote.distance_km ?? remote.address_details?.distanceKm ?? remote.address_details?.distance_km ?? local?.distanceKm ?? null,
         claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : (local?.claimedAt || null),
         pickedUpAt: remote.address_details?.pickedUpAt ? parseTimestampMs(remote.address_details.pickedUpAt) : (['on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? (local?.pickedUpAt || null) : null),
+        readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || (['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? ((local?.readyAt ? parseTimestampMs(local.readyAt) : null) || (local?.addressDetails?.readyAt ? parseTimestampMs(local.addressDetails.readyAt) : null)) : null),
+        lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || (local?.lastReleasedAt ? parseTimestampMs(local.lastReleasedAt) : null) || (local?.addressDetails?.lastReleasedAt ? parseTimestampMs(local.addressDetails.lastReleasedAt) : null),
         deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : (local?.deliveredAt || null),
         waitingStartedAt: isWaitingAtDoorstep
           ? (remote.address_details?.waitingStartedAt ? parseTimestampMs(remote.address_details.waitingStartedAt) : (local?.waitingStartedAt || Date.now()))
@@ -5138,6 +5157,8 @@ class QuickBiteDataService {
                         Boolean(local.addressDetails?.paidMidDelivery) !== Boolean(mergedOrder.addressDetails?.paidMidDelivery) ||
                         local.cfPaymentStatus !== mergedOrder.cfPaymentStatus ||
                         (local.addressDetails?.refund_status || null) !== (mergedOrder.addressDetails?.refund_status || null) ||
+                        (local.readyAt || null) !== (mergedOrder.readyAt || null) ||
+                        (local.lastReleasedAt || null) !== (mergedOrder.lastReleasedAt || null) ||
                         JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
                         JSON.stringify(local.settledCorners || {}) !== JSON.stringify(mergedOrder.settledCorners || {}) ||
                         local.orderScope !== mergedOrder.orderScope;
@@ -6027,6 +6048,8 @@ class QuickBiteDataService {
               riderPickupStage: loRemoteStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null),
               claimedAt: remote.claimed_at ? (parseTimestampMs(remote.claimed_at) || lo.claimedAt) : lo.claimedAt,
               deliveredAt: remote.delivered_at ? (parseTimestampMs(remote.delivered_at) || lo.deliveredAt) : lo.deliveredAt,
+              readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || (lo.readyAt ? parseTimestampMs(lo.readyAt) : null) || null,
+              lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || (lo.lastReleasedAt ? parseTimestampMs(lo.lastReleasedAt) : null) || null,
               undeliveredAt: remote.undelivered_at
                 ? (parseTimestampMs(remote.undelivered_at) || lo.undeliveredAt)
                 : (remote.address_details?.undeliveredAt ? (parseTimestampMs(remote.address_details.undeliveredAt) || lo.undeliveredAt) : (lo.undeliveredAt || null)),
@@ -6130,6 +6153,8 @@ class QuickBiteDataService {
               assignedRiderVehicle: remote.assigned_rider_vehicle || null,
               claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : null,
               deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : null,
+              readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || null,
+              lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || null,
               lat: remote.lat ? Number(remote.lat) : null,
               lng: remote.lng ? Number(remote.lng) : null,
               addressDetails: remote.address_details || null,
@@ -9715,6 +9740,12 @@ class QuickBiteDataService {
       order.stepIndex = 2;
       order.statusLabel = 'Ready to Dispatch';
       order.eta = '10 - 15 Minutes';
+      const readyTs = parseTimestampMs(order.readyAt || order.addressDetails?.readyAt || order.address_details?.readyAt) || Date.now();
+      order.readyAt = readyTs;
+      order.addressDetails = { ...(order.addressDetails || {}), readyAt: readyTs };
+      if (order.address_details && typeof order.address_details === 'object') {
+        order.address_details = { ...order.address_details, readyAt: readyTs };
+      }
     } else if (newStatus === 'on_the_way') {
       order.stepIndex = 3;
       order.statusLabel = 'Dispatched for Delivery';
@@ -9867,6 +9898,12 @@ class QuickBiteDataService {
             if (serverOrder.address_details && typeof serverOrder.address_details === 'object') {
               order.addressDetails = serverOrder.address_details;
               order.address_details = serverOrder.address_details;
+              if (serverOrder.address_details.readyAt || serverOrder.ready_at) {
+                order.readyAt = parseTimestampMs(serverOrder.address_details.readyAt || serverOrder.ready_at) || order.readyAt || null;
+              }
+              if (serverOrder.address_details.lastReleasedAt || serverOrder.last_released_at) {
+                order.lastReleasedAt = parseTimestampMs(serverOrder.address_details.lastReleasedAt || serverOrder.last_released_at) || order.lastReleasedAt || null;
+              }
             }
             if (typeof serverOrder.is_paid_online === 'boolean') {
               order.isPaidOnline = serverOrder.is_paid_online;
@@ -9892,6 +9929,9 @@ class QuickBiteDataService {
               // Mixed-corner lobby reconciliation: server keeps overall status (e.g. 'cooking') while main kitchen is ready
               delete order._optimisticTimestamp;
               order.status = serverStatus;
+              if (!['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered'].includes(serverStatus) && !(serverOrder.address_details?.readyAt || serverOrder.ready_at)) {
+                order.readyAt = null;
+              }
               order.stepIndex = typeof serverOrder.step_index === 'number'
                 ? serverOrder.step_index
                 : (STATUS_TO_STEP_INDEX[serverStatus] !== undefined ? STATUS_TO_STEP_INDEX[serverStatus] : order.stepIndex);
@@ -14231,6 +14271,7 @@ class QuickBiteDataService {
     try {
       const res = await this._orderAction('release_rider', { orderId: cleanId, reason });
       if (res && res.success) {
+        const releaseTs = parseTimestampMs(res.order?.address_details?.lastReleasedAt || res.order?.last_released_at) || Date.now();
         if (order) {
           order.assignedRiderPin = null;
           order.assignedRiderName = null;
@@ -14238,9 +14279,18 @@ class QuickBiteDataService {
           order.assignedRiderVehicle = null;
           order.riderAssignedAt = null;
           order.riderPickupStage = null;
+          order.lastReleasedAt = releaseTs;
           if (order.addressDetails) {
             delete order.addressDetails.riderPickupStage;
             delete order.addressDetails.riderAssignedAt;
+            order.addressDetails.lastReleasedAt = releaseTs;
+          } else {
+            order.addressDetails = { lastReleasedAt: releaseTs };
+          }
+          if (order.address_details && typeof order.address_details === 'object') {
+            delete order.address_details.riderPickupStage;
+            delete order.address_details.riderAssignedAt;
+            order.address_details.lastReleasedAt = releaseTs;
           }
           this.saveOrders(list, { action: 'rider_released', orderId: order.id });
         }
@@ -14249,6 +14299,7 @@ class QuickBiteDataService {
             orderId: order?.id || orderId,
             action: 'rider_released',
             status: 'ready_for_pickup',
+            lastReleasedAt: releaseTs,
             timestamp: Date.now()
           }));
         } catch {}
@@ -14259,6 +14310,8 @@ class QuickBiteDataService {
               orderId: order?.id || orderId,
               status: 'ready_for_pickup',
               action: 'rider_released',
+              lastReleasedAt: releaseTs,
+              ...(order ? { order } : {}),
               timestamp: Date.now()
             });
           } catch {}
@@ -14268,7 +14321,7 @@ class QuickBiteDataService {
             this.sharedBroadcastChannel.send({
               type: 'broadcast',
               event: 'order_status_updated',
-              payload: { orderId: order?.id || orderId, status: 'ready_for_pickup', action: 'rider_released' }
+              payload: { orderId: order?.id || orderId, status: 'ready_for_pickup', action: 'rider_released', lastReleasedAt: releaseTs }
             }).catch(() => {});
           } catch {}
         }
@@ -14306,6 +14359,7 @@ class QuickBiteDataService {
           order.pickedUpAt = null;
           order.waitingStartedAt = null;
           order.riderWaitingAtDoorstep = false;
+          order.lastReleasedAt = releaseTs;
           if (String(order.cancellationReason || '').includes('[DOORSTEP_WAIT]')) {
             order.cancellationReason = null;
           }

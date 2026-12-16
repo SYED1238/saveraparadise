@@ -6922,6 +6922,102 @@ body.admin-body .kitchen-alarm-banner button:focus-visible {
   border-color: #EF4444;
 }
 
+/* Ready Orders Waiting > 5 Minutes With No Rider Banner */
+.no-rider-alert-banner {
+  background: linear-gradient(135deg, #FFFBEB 0%, #FEF3C7 100%);
+  border: 2px solid #F59E0B;
+  border-radius: 20px;
+  padding: 16px 22px;
+  margin-bottom: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  box-shadow: 0 8px 24px rgba(245, 158, 11, 0.18);
+}
+
+.no-rider-banner-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #D97706;
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(217, 119, 6, 0.35);
+}
+
+.no-rider-banner-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.no-rider-banner-content strong {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #92400E;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.no-rider-banner-content span {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #B45309;
+}
+
+.no-rider-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.btn-no-rider-stop-alarm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: linear-gradient(135deg, #DC2626 0%, #B91C1C 100%);
+  color: #FFFFFF;
+  border: none;
+  border-radius: var(--radius-full);
+  padding: 9px 16px;
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.32);
+  transition: all 0.2s ease;
+}
+
+.btn-no-rider-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #FFFFFF;
+  color: #92400E;
+  border: 1.5px solid #FCD34D;
+  border-radius: var(--radius-full);
+  padding: 9px 16px;
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-no-rider-view:hover {
+  background: #FEF3C7;
+  border-color: #D97706;
+}
+
 /* Overdue Order Card Highlights */
 .order-card-admin.order-card-overdue {
   border: 2px solid #EF4444 !important;
@@ -6982,19 +7078,22 @@ body.admin-body .kitchen-alarm-banner button:focus-visible {
 }
 
 @media (max-width: 768px) {
-  .pending-overdue-alert-banner {
+  .pending-overdue-alert-banner,
+  .no-rider-alert-banner {
     flex-direction: column;
     align-items: stretch;
     padding: 14px 16px;
     gap: 12px;
   }
-  .overdue-banner-actions {
+  .overdue-banner-actions,
+  .no-rider-banner-actions {
     display: grid;
     grid-template-columns: 1.5fr 1fr;
     width: 100%;
     gap: 8px;
   }
-  .btn-overdue-action-accept, .btn-overdue-action-view {
+  .btn-overdue-action-accept, .btn-overdue-action-view,
+  .btn-no-rider-stop-alarm, .btn-no-rider-view {
     justify-content: center;
     width: 100%;
     padding: 10px 12px;
@@ -7659,6 +7758,7 @@ body.admin-body .kitchen-alarm-banner button:focus-visible {
   #admin-connection-banner,
   .admin-connection-banner,
   #pending-overdue-alert-banner,
+  #no-rider-alert-banner,
   #admin-cod-disabled-banner {
     display: none !important;
   }

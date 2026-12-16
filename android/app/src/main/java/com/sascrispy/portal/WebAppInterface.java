@@ -103,7 +103,7 @@ public class WebAppInterface {
             if (manager == null) return;
 
             // Urgent alarm alerts for Kitchen (new order) and Rider (parcel ready on counter)
-            boolean isCustomAudio = "custom_r2".equals(soundType) || "silent_alarm".equals(soundType);
+            boolean isCustomAudio = "custom_r2".equals(soundType) || "silent_alarm".equals(soundType) || "kitchen_no_rider_reminder".equals(soundType);
             boolean isKitchenAlert = "kitchen_alarm".equals(soundType) ||
                                      "new_order".equals(soundType) ||
                                      "custom_r2".equals(soundType) ||
@@ -269,6 +269,21 @@ public class WebAppInterface {
     }
 
     @JavascriptInterface
+    public void startTimedAlarm(int durationMs) {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            OrderMonitorService.registerAppContext(context);
+            if (context.getPackageName() != null &&
+                context.getPackageName().toLowerCase().contains("rider") &&
+                !OrderMonitorService.isRiderOnDuty(context)) {
+                return;
+            }
+            long safeDurationMs = Math.max(1000L, Math.min(60000L, (long) durationMs));
+            OrderMonitorService.startTimedNativeAlarm(safeDurationMs);
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
     public boolean areNotificationsEnabled() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -422,6 +437,32 @@ public class WebAppInterface {
         try {
             if (!isCurrentOriginTrusted()) return;
             OrderMonitorService.clearAcknowledgedAlarms();
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public void clearOrderAlarmAck(String orderId) {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            OrderMonitorService.clearOrderAlarmAcknowledged(context, orderId);
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public boolean isNoRiderWaveAlerted(String orderId, long anchorMs, int wave) {
+        try {
+            if (!isCurrentOriginTrusted()) return false;
+            return OrderMonitorService.isNoRiderWaveAlerted(context, orderId, anchorMs, wave);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void markNoRiderWaveAlerted(String orderId, long anchorMs, int wave) {
+        try {
+            if (!isCurrentOriginTrusted()) return;
+            OrderMonitorService.markNoRiderWaveAlerted(context, orderId, anchorMs, wave);
         } catch (Exception ignored) {}
     }
 

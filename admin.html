@@ -956,6 +956,25 @@
         </div>
       </div>
 
+      <!-- No Rider Assigned Reminder Banner (Triggers every 5m up to 5 times while ready parcel waits with no rider) -->
+      <div class="no-rider-alert-banner" id="no-rider-alert-banner" style="display: none;">
+        <div class="no-rider-banner-icon">
+          <i class="fa-solid fa-motorcycle fa-beat"></i>
+        </div>
+        <div class="no-rider-banner-content">
+          <strong id="no-rider-banner-title">⏳ No Rider Assigned Yet!</strong>
+          <span id="no-rider-banner-sub">Ready parcel is waiting at the counter for an on-duty rider.</span>
+        </div>
+        <div class="no-rider-banner-actions">
+          <button type="button" class="btn-no-rider-stop-alarm" id="btn-no-rider-stop-alarm" style="display: none;">
+            <i class="fa-solid fa-volume-xmark"></i> Stop Alarm
+          </button>
+          <button type="button" class="btn-no-rider-view" id="btn-no-rider-view">
+            <i class="fa-solid fa-receipt"></i> View Order
+          </button>
+        </div>
+      </div>
+
       <!-- Stale Previous-Shift Unresolved Orders Banner -->
       <div class="stale-shift-orders-banner" id="stale-shift-orders-banner" style="display: none;">
         <div class="stale-banner-content">

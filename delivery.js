@@ -236,6 +236,7 @@ const initDeliveryApp = () => {
   const miniMapInstances = new Map();
   let isRiderAlarmRinging = false;
   let riderAlarmInterval = null;
+  let riderNoRiderReRingInterval = null;
   const ringingParcelsQueue = [];
   const knownDeliveryIds = new Set();
   let currentAlertHealthMode = null;
@@ -701,6 +702,10 @@ const initDeliveryApp = () => {
 
   function lockRiderPortalState({ clearCachedOrders = false, toastMessage = '', toastType = 'info' } = {}) {
     stopRiderAlarm({ acknowledge: false });
+    if (riderNoRiderReRingInterval) {
+      clearInterval(riderNoRiderReRingInterval);
+      riderNoRiderReRingInterval = null;
+    }
     clearNativeRiderTripNotification();
     if (typeof window !== 'undefined') {
       window.__lastVerifiedRider = null;
@@ -1930,8 +1935,30 @@ const initDeliveryApp = () => {
     }
   }
 
+  function stopRiderNoRiderReRingLoop() {
+    if (riderNoRiderReRingInterval) {
+      clearInterval(riderNoRiderReRingInterval);
+      riderNoRiderReRingInterval = null;
+    }
+  }
+
+  function startRiderNoRiderReRingLoop() {
+    if (isRiderBreakSilenceActive() || !isStaffSessionActive('rider') || !isDutyOn) return;
+    if (!riderNoRiderReRingInterval && typeof setInterval === 'function') {
+      riderNoRiderReRingInterval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (isRiderBreakSilenceActive() || !isStaffSessionActive('rider') || !isDutyOn) {
+          stopRiderNoRiderReRingLoop();
+          return;
+        }
+        checkRiderNoRiderReRingWaves();
+      }, 10000);
+    }
+  }
+
   function pauseRiderBreakActivity() {
     stopRiderAlarm({ acknowledge: false });
+    stopRiderNoRiderReRingLoop();
     clearNativeRiderTripNotification();
     stopGpsAutoRetryLoop();
     stopNativeOsLocationMonitor();
@@ -1985,6 +2012,8 @@ const initDeliveryApp = () => {
     if (typeof dataService.resumeRiderDutySync === 'function') {
       dataService.resumeRiderDutySync();
     }
+    startRiderNoRiderReRingLoop();
+    checkRiderNoRiderReRingWaves();
   }
 
   function applyRiderDutyUI(onDuty) {
@@ -1996,8 +2025,12 @@ const initDeliveryApp = () => {
     if (isDutyOn) {
       if (riderStatusPill) riderStatusPill.className = 'rider-badge-status online';
       if (riderStatusText) riderStatusText.textContent = 'Online • Active';
+      if (isStaffSessionActive('rider')) {
+        startRiderNoRiderReRingLoop();
+      }
     } else {
       stopRiderAlarm({ acknowledge: false });
+      stopRiderNoRiderReRingLoop();
       if (riderStatusPill) riderStatusPill.className = 'rider-badge-status offline';
       if (riderStatusText) riderStatusText.textContent = 'Offline • On Break';
       if (isRiderBreakSilenceActive()) {
@@ -5862,8 +5895,8 @@ const initDeliveryApp = () => {
     // Do not ring alarm if rider has already reached their active order concurrency limit
     if (getRiderCurrentActiveOrder(order.id)) return;
 
-    // Suppress audio alerts for stale/historical orders (>2 hours old from ready/update or creation)
-    const refTimestamp = Number(order.updatedAt || order.createdAt || 0);
+    // Suppress audio alerts for stale/historical orders (>2 hours old from ready/release/update or creation)
+    const refTimestamp = Number(order.lastReleasedAt || order.readyAt || order.updatedAt || order.createdAt || 0);
     const orderAge = refTimestamp > 0 ? (Date.now() - refTimestamp) : 0;
     if (orderAge > 2 * 60 * 60 * 1000) return;
 
@@ -6248,9 +6281,18 @@ const initDeliveryApp = () => {
     const assignedPin = String(order?.assignedRiderPin || order?.assigned_rider_pin || payload.assignedRiderPin || '').trim();
     const pickupStage = String(order?.riderPickupStage || order?.addressDetails?.riderPickupStage || payload.riderPickupStage || '').trim();
 
+    if (payload.action === 'rider_released' || payload.action === 'rider_dropped') {
+      clearRiderStatusAlerted(cleanId, 'ready_for_pickup');
+      try {
+        if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.clearOrderAlarmAck === 'function') {
+          window.AndroidNative.clearOrderAlarmAck(`#${cleanId}`);
+        }
+      } catch {}
+    }
+
     const isPaidSyncFlag = Boolean(order?.isPaidOnline || order?.is_paid_online || String(order?.paymentStatus || order?.payment_status || '').toLowerCase() === 'paid');
     const syncKey = `${cleanId}:${status}:${assignedPin}:${pickupStage}`;
-    const paymentSyncKey = `${syncKey}:${isPaidSyncFlag ? 1 : 0}`;
+    const paymentSyncKey = `${syncKey}:${isPaidSyncFlag ? 1 : 0}:${payload.action || ''}`;
     const now = Date.now();
     if (now - (recentRiderStatusSyncs.get(paymentSyncKey) || 0) < 3000) return;
     recentRiderStatusSyncs.set(paymentSyncKey, now);
@@ -6454,6 +6496,163 @@ const initDeliveryApp = () => {
       if (unalertedReady) {
         handleRiderIncomingOrder(unalertedReady);
       }
+    }
+    if (isDutyOn) {
+      checkRiderNoRiderReRingWaves();
+    }
+  }
+
+  const RIDER_NO_RIDER_WAVES_KEY = 'quickbite_rider_rering_waves';
+  const RIDER_NO_RIDER_INTERVAL_MS = 5 * 60 * 1000;
+  const RIDER_NO_RIDER_MAX_WAVES = 5;
+
+  function parseTimestampFlexibleRider(val) {
+    if (!val) return 0;
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 1000000000) return num;
+    const parsed = new Date(val).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function loadRiderNoRiderWavesMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RIDER_NO_RIDER_WAVES_KEY) || '{}');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const now = Date.now();
+      const cleaned = {};
+      Object.keys(raw).forEach((k) => {
+        if (now - Number(raw[k] || 0) < 24 * 60 * 60 * 1000) {
+          cleaned[k] = Number(raw[k]);
+        }
+      });
+      return cleaned;
+    } catch {
+      return {};
+    }
+  }
+
+  function isRiderNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return false;
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isNoRiderWaveAlerted === 'function') {
+        if (window.AndroidNative.isNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave))) {
+          return true;
+        }
+      }
+    } catch {}
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    const map = loadRiderNoRiderWavesMap();
+    return Boolean(map[key]);
+  }
+
+  function markRiderNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return;
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    try {
+      const map = loadRiderNoRiderWavesMap();
+      map[key] = Date.now();
+      localStorage.setItem(RIDER_NO_RIDER_WAVES_KEY, JSON.stringify(map));
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.markNoRiderWaveAlerted === 'function') {
+        window.AndroidNative.markNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave));
+      }
+    } catch {}
+  }
+
+  function isRiderInDropCooldown(order, riderPin, nowMs) {
+    if (!order || !riderPin) return false;
+    const drops = Array.isArray(order.droppedRiderPins)
+      ? order.droppedRiderPins
+      : (Array.isArray(order.dropped_rider_pins)
+        ? order.dropped_rider_pins
+        : (Array.isArray(order.addressDetails?.droppedPins) ? order.addressDetails.droppedPins : []));
+    return drops.some((d) => {
+      const dPin = String(d?.pin || d || '').trim();
+      const dTs = parseTimestampFlexibleRider(d?.droppedAt || d?.dropped_at);
+      return dPin === riderPin && dTs > 0 && (nowMs - dTs) < 3 * 60 * 1000;
+    });
+  }
+
+  function checkRiderNoRiderReRingWaves() {
+    if (!isStaffSessionActive('rider') || !isDutyOn || isRiderBreakSilenceActive()) return;
+    syncNativeAcknowledgedRiderAlarms();
+
+    const normalizeId = (id) => String(id || '').trim().replace(/^#/, '');
+    const latestList = dataService.getOrders();
+    const currentRider = dataService.getActiveRider();
+    const myPin = String(currentRider?.pin || '').trim();
+    const now = Date.now();
+
+    let triggeredWaveAlert = false;
+    for (const o of latestList) {
+      if (!o || !o.id || o.status !== 'ready_for_pickup') continue;
+      const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      if (oPin) continue;
+      if (getRiderCurrentActiveOrder(o.id)) continue;
+      if (isRiderInDropCooldown(o, myPin, now)) continue;
+
+      const cleanId = normalizeId(o.id);
+      const readyAtMs = parseTimestampFlexibleRider(o.readyAt || o.ready_at || o.addressDetails?.readyAt || o.address_details?.readyAt);
+      const relAtMs = parseTimestampFlexibleRider(o.lastReleasedAt || o.last_released_at || o.addressDetails?.lastReleasedAt || o.address_details?.lastReleasedAt);
+      const anchorMs = Math.max(readyAtMs, relAtMs);
+      if (!anchorMs || now < anchorMs) continue;
+
+      const elapsedMs = now - anchorMs;
+      if (elapsedMs < RIDER_NO_RIDER_INTERVAL_MS || elapsedMs > 2 * 60 * 60 * 1000) continue;
+
+      const wave = Math.min(RIDER_NO_RIDER_MAX_WAVES, Math.floor(elapsedMs / RIDER_NO_RIDER_INTERVAL_MS));
+      if (wave < 1) continue;
+      if (isRiderNoRiderWaveAlerted(cleanId, anchorMs, wave)) continue;
+
+      markRiderNoRiderWaveAlerted(cleanId, anchorMs, wave);
+
+      if (ringingParcelsQueue.some(p => normalizeId(p.id) === cleanId)) {
+        continue;
+      }
+
+      clearRiderStatusAlerted(o.id, 'ready_for_pickup');
+      try {
+        if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.clearOrderAlarmAck === 'function') {
+          window.AndroidNative.clearOrderAlarmAck(`#${cleanId}`);
+        }
+      } catch {}
+
+      if (!triggeredWaveAlert) {
+        startRiderAlarm(o);
+      } else {
+        ringingParcelsQueue.push(o);
+        const titleEl = document.getElementById('rider-alarm-title');
+        if (titleEl && ringingParcelsQueue.length > 1) {
+          titleEl.textContent = `🚨 ${ringingParcelsQueue.length} PARCELS READY FOR PICKUP!`;
+        }
+      }
+
+      const waitMins = Math.max(5, Math.floor(elapsedMs / 60000));
+      const alertCopy = formatRiderIncomingAlertCopy(o);
+      if (!triggeredWaveAlert) {
+        showToast(`🔔 Reminder (${wave}/${RIDER_NO_RIDER_MAX_WAVES}): Parcel waiting ${waitMins}m — tap Accept!`, 'warning');
+        flashTabTitle(`🔔 PARCEL WAITING (${wave}/${RIDER_NO_RIDER_MAX_WAVES})!`);
+      }
+      sendSystemNotification({
+        title: `🔔 Reminder (${wave}/${RIDER_NO_RIDER_MAX_WAVES}) • ${alertCopy.title}`,
+        body: `Waiting ${waitMins}m • ${alertCopy.body}`,
+        tag: `rider-ready-${cleanId}`,
+        soundType: 'kitchen_alarm',
+        data: { orderId: o.id, url: '/delivery.html' },
+        onClick: () => {
+          stopRiderAlarm();
+          const curOrders = dataService.getOrders();
+          const cur = curOrders.find(x => normalizeId(x.id) === cleanId);
+          if (cur && cur.status === 'ready_for_pickup') {
+            activeTab = 'ready';
+            persistRiderTab('ready');
+            updateActiveTabUI();
+            renderPortal();
+          }
+        }
+      });
+      triggeredWaveAlert = true;
     }
   }
 
@@ -7622,6 +7821,7 @@ const initDeliveryApp = () => {
   initRiderAutoUpdateMonitor();
   initialSessionBootPromise = checkRiderSession();
   attachBagInputListeners();
+  startRiderNoRiderReRingLoop();
   markPortalAppBooted();
   if (typeof window !== 'undefined' && window.__pendingNativeAccept && window.__pendingNativeAccept.orderId) {
     const queuedAccept = window.__pendingNativeAccept;
