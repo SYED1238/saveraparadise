@@ -99,8 +99,20 @@ describe('PHASE 2 WAVE 1 CRITICAL BUG FIXES (BUG-001, 002, 003, 004, 009, 010, 0
       const cfOwnerToken = createCfAdminToken(3600000, 'owner', { SESSION_SECRET: process.env.SESSION_SECRET });
 
       const now = Date.now();
-      const t1PrevPaid = now - 3 * 3600 * 1000; // ₹400 settled earlier today
-      const t2Cutoff = now - 10 * 60 * 1000;    // ₹550 batch cutoff before confirm dialog
+      const istOffsetMs = 5.5 * 60 * 60 * 1000;
+      const istDate = new Date(now + istOffsetMs);
+      if (istDate.getUTCHours() < 1) {
+        istDate.setUTCDate(istDate.getUTCDate() - 1);
+      }
+      istDate.setUTCHours(1, 0, 0, 0);
+      const istShiftStartMs = istDate.getTime() - istOffsetMs;
+      const elapsedInShiftMs = Math.max(0, now - istShiftStartMs);
+      const t1PrevPaid = elapsedInShiftMs > 3 * 3600 * 1000 + 60_000
+        ? now - 3 * 3600 * 1000
+        : istShiftStartMs + Math.floor(elapsedInShiftMs * 0.25); // ₹400 settled earlier in current IST shift
+      const t2Cutoff = elapsedInShiftMs > 20 * 60 * 1000
+        ? now - 10 * 60 * 1000
+        : istShiftStartMs + Math.floor(elapsedInShiftMs * 0.75);  // ₹550 batch cutoff before confirm dialog
 
       // Build a stateful mock Supabase supporting riders + riders_roster snapshots
       const makeStatefulSb = (initialRider) => {

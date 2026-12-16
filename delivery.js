@@ -481,6 +481,43 @@ const initDeliveryApp = () => {
   let pendingClaimOrder = null;
   let pendingClaimCode = null;
 
+  // Cached Customer-Live-Tracker-Style Order Route Preview Modal Elements
+  const modalRiderRouteBackdrop = document.getElementById('modal-rider-route-backdrop');
+  const btnCloseRiderRoute = document.getElementById('btn-close-rider-route');
+  const riderRouteOrderBadge = document.getElementById('rider-route-order-badge');
+  const riderRouteModalTitle = document.getElementById('rider-route-modal-title');
+  const riderRoutePickupSub = document.getElementById('rider-route-pickup-sub');
+  const riderRouteStatusPill = document.getElementById('rider-route-status-pill');
+  const riderRouteStatusText = document.getElementById('rider-route-status-text');
+  const btnRiderLayerStreet = document.getElementById('btn-rider-layer-street');
+  const btnRiderLayerSat = document.getElementById('btn-rider-layer-sat');
+  const btnRiderMapZoomIn = document.getElementById('btn-rider-map-zoom-in');
+  const btnRiderMapZoomOut = document.getElementById('btn-rider-map-zoom-out');
+  const btnRiderMapRecenter = document.getElementById('btn-rider-map-recenter');
+  const riderRouteMapLoading = document.getElementById('rider-route-map-loading');
+  const riderRouteLegendYou = document.getElementById('rider-route-legend-you');
+  const riderRouteLegendPickup = document.getElementById('rider-route-legend-pickup');
+  const riderRouteLegendDrop = document.getElementById('rider-route-legend-drop');
+  const riderRouteDistanceBadge = document.getElementById('rider-route-distance-badge');
+  const riderRouteAddressText = document.getElementById('rider-route-address-text');
+  const riderRoutePayoutChip = document.getElementById('rider-route-payout-chip');
+  const btnRiderRouteAction = document.getElementById('btn-rider-route-action');
+  const RIDER_ROUTE_CACHE_KEY = 'quickbite_rider_route_cache_v1';
+  const RIDER_ROUTE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const RIDER_ROUTE_CACHE_MAX_ENTRIES = 60;
+  const riderRouteGeometryCache = new Map();
+  const riderPrecachedPointKeys = new Set();
+  let routePreviewMap = null;
+  let routePreviewLayerGroup = null;
+  let routePreviewStreetLayer = null;
+  let routePreviewSatelliteLayer = null;
+  let routePreviewLayerMode = 'street';
+  let routePreviewRiderMarker = null;
+  let routePreviewFitPoints = [];
+  let activeRouteOrderId = null;
+  let routePreviewRenderSeq = 0;
+  let routePreviewHadGpsOnOpen = false;
+
   // ========================================================
   // RIDER SECURITY GATE: iOS PASSCODE KEYPAD CONTROLLER
   // ========================================================
@@ -745,6 +782,9 @@ const initDeliveryApp = () => {
     if (typeof updateRiderAlertHealthBanner === 'function') updateRiderAlertHealthBanner();
     if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setDutyStatus === 'function') {
       try { window.AndroidNative.setDutyStatus(false); } catch {}
+    }
+    if (typeof closeRiderRouteModal === 'function') {
+      closeRiderRouteModal();
     }
     if (typeof dataService.teardownRealtime === 'function') {
       dataService.teardownRealtime();
@@ -1907,6 +1947,9 @@ const initDeliveryApp = () => {
         console.warn('Error updating live GPS navigation URLs:', err);
       }
     });
+    if (typeof updateRiderRouteModalLivePosition === 'function') {
+      updateRiderRouteModalLivePosition();
+    }
   }
 
   // ========================================================
@@ -1996,6 +2039,9 @@ const initDeliveryApp = () => {
     }
     if (fullProfileGps) {
       fullProfileGps.textContent = 'GPS paused while On Break';
+    }
+    if (typeof closeRiderRouteModal === 'function') {
+      closeRiderRouteModal();
     }
     if (typeof dataService.teardownRealtime === 'function') {
       dataService.teardownRealtime();
@@ -2350,6 +2396,9 @@ const initDeliveryApp = () => {
       btnSync.classList.toggle('needs-gps', !gpsReady);
     }
     syncReadyPickupButtonsWithGpsState(gpsReady);
+    if (typeof syncRiderRouteModalState === 'function') {
+      syncRiderRouteModalState();
+    }
 
     if (!gpsReady) {
       gateBar.className = 'pickup-gps-gate-bar gps-required';
@@ -2941,6 +2990,9 @@ const initDeliveryApp = () => {
         }
       }
     }
+    if (typeof syncRiderRouteModalState === 'function') {
+      syncRiderRouteModalState();
+    }
     const payoutCfg = dataService.getPayoutConfig();
 
     // Update Rider shift earnings and payout summary
@@ -3166,11 +3218,18 @@ const initDeliveryApp = () => {
           prepBadgeHtml = '<span class="row-prep-badge status-cooking">🍳 Cooking in Kitchen</span>';
         }
 
+        const seeRouteBtnHtml = `
+          <button type="button" class="btn-row-see-route" data-action="see-route" data-id="${safeId}" title="See pickup &amp; delivery route map">
+            <i class="fa-solid fa-map-location-dot"></i>
+            <span>See Route</span>
+          </button>
+        `;
         const maxRiderOrders = dataService.getRiderMaxActiveOrders(currentRider?.pin);
         let actionHtml = '';
         if (!isReady) {
           actionHtml = `
             <div class="row-kitchen-action">
+              ${seeRouteBtnHtml}
               <button type="button" class="btn-row-pickup btn-row-pickup-waiting" disabled title="Wait until kitchen marks order Ready for Pickup">
                 <i class="fa-solid fa-fire-burner"></i>
                 <span>Preparing in Kitchen</span>
@@ -3180,6 +3239,7 @@ const initDeliveryApp = () => {
         } else if (existingActiveOrder) {
           actionHtml = `
             <div class="row-kitchen-action">
+              ${seeRouteBtnHtml}
               <button type="button" class="btn-row-pickup btn-row-pickup-locked" data-action="start-delivery" data-id="${safeId}" title="Complete or deliver your active order(s) before accepting another">
                 <i class="fa-solid fa-lock"></i>
                 <span>Limit ${maxRiderOrders} Order${maxRiderOrders > 1 ? 's' : ''} (Active: ${escapeHtml(existingActiveOrder.id)})</span>
@@ -3197,6 +3257,7 @@ const initDeliveryApp = () => {
             : 'Tap to Sync Live GPS & Take Order';
           actionHtml = `
             <div class="row-kitchen-action">
+              ${seeRouteBtnHtml}
               <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" data-ready-title="${takeOrderTitle}" title="${readyBtnTitle}">
                 <i class="fa-solid ${gpsReady ? 'fa-bolt' : 'fa-location-crosshairs'}"></i>
                 <span>${gpsReady ? 'Take Order' : 'Sync GPS & Take Order'}</span>
@@ -3249,6 +3310,9 @@ const initDeliveryApp = () => {
       }).join('');
 
       attachBagInputListeners();
+      if (typeof precacheRiderPendingMapTiles === 'function') {
+        precacheRiderPendingMapTiles(sortedReadyOrders);
+      }
       return;
     }
 
@@ -3279,6 +3343,9 @@ const initDeliveryApp = () => {
         </div>
       `;
       attachBagInputListeners();
+      if (typeof precacheRiderPendingMapTiles === 'function') {
+        precacheRiderPendingMapTiles(sortedReadyOrders);
+      }
       return;
     }
 
@@ -4581,6 +4648,13 @@ const initDeliveryApp = () => {
         e.preventDefault();
         const id = startBtn.getAttribute('data-id');
         handleStartDelivery(id, startBtn);
+        return;
+      }
+      const routeBtn = e.target.closest('[data-action="see-route"]');
+      if (routeBtn) {
+        e.preventDefault();
+        const id = routeBtn.getAttribute('data-id');
+        openRiderRouteModal(id);
         return;
       }
     });
@@ -7100,6 +7174,773 @@ const initDeliveryApp = () => {
     });
   }
 
+  // ========================================================
+  // CACHED CUSTOMER-TRACKER-STYLE RIDER ROUTE PREVIEW MODAL
+  // ========================================================
+  function generateRiderRoadAlignedPath(startLat, startLng, endLat, endLng) {
+    const dLat = endLat - startLat;
+    const dLng = endLng - startLng;
+    const midLat = startLat + dLat * 0.45;
+    const midLng = startLng + dLng * 0.55;
+    return [
+      [startLat, startLng],
+      [midLat, startLng],
+      [midLat, midLng],
+      [endLat, midLng],
+      [endLat, endLng]
+    ];
+  }
+
+  function lon2RiderTile(lon, zoom) {
+    return Math.floor(((lon + 180) / 360) * Math.pow(2, zoom));
+  }
+
+  function lat2RiderTile(lat, zoom) {
+    const rad = (lat * Math.PI) / 180;
+    return Math.floor(((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * Math.pow(2, zoom));
+  }
+
+  async function precacheRiderMapPoints(points = []) {
+    if (typeof window === 'undefined' || !('caches' in window) || typeof fetch !== 'function') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const validPoints = [];
+    (Array.isArray(points) ? points : []).forEach((pt) => {
+      const lat = Number(pt?.lat);
+      const lng = Number(pt?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+      const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+      if (!riderPrecachedPointKeys.has(key)) {
+        riderPrecachedPointKeys.add(key);
+        if (riderPrecachedPointKeys.size > 80) {
+          const oldestKey = riderPrecachedPointKeys.values().next().value;
+          if (oldestKey) riderPrecachedPointKeys.delete(oldestKey);
+        }
+        validPoints.push({ lat, lng });
+      }
+    });
+    if (validPoints.length === 0) return;
+
+    try {
+      const cache = await caches.open('savera-map-tiles-v1');
+      const zoomLevels = [14, 15, 16];
+      const subdomains = ['mt0', 'mt1', 'mt2', 'mt3'];
+      const urlsToPrecache = new Set();
+
+      validPoints.forEach((pt) => {
+        zoomLevels.forEach((z) => {
+          const centerX = lon2RiderTile(pt.lng, z);
+          const centerY = lat2RiderTile(pt.lat, z);
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              const x = centerX + dx;
+              const y = centerY + dy;
+              if (x < 0 || y < 0) continue;
+              const s = subdomains[(x + y) % subdomains.length];
+              urlsToPrecache.add(`https://${s}.google.com/vt/lyrs=m&x=${x}&y=${y}&z=${z}&hl=en&gl=IN`);
+            }
+          }
+        });
+      });
+
+      const urls = Array.from(urlsToPrecache).slice(0, 36);
+      for (const url of urls) {
+        const existing = await cache.match(url);
+        if (!existing) {
+          fetch(url)
+            .then((res) => {
+              if (res && (res.ok || res.type === 'opaque')) {
+                cache.put(url, res).catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    } catch {}
+  }
+
+  function precacheRiderPendingMapTiles(ordersList = []) {
+    if (!isDutyOn || isRiderBreakSilenceActive()) return;
+    const pts = [{ lat: RESTAURANT_COORDINATES.lat, lng: RESTAURANT_COORDINATES.lng }];
+    (Array.isArray(ordersList) ? ordersList.slice(0, 4) : []).forEach((order) => {
+      if (typeof getOrderPickupTargets === 'function') {
+        getOrderPickupTargets(order).forEach((stop) => {
+          if (stop && Number.isFinite(Number(stop.lat)) && Number.isFinite(Number(stop.lng))) {
+            pts.push({ lat: stop.lat, lng: stop.lng });
+          }
+        });
+      }
+      const dropCoords = getOrderDropCoordinates(order);
+      if (dropCoords.hasCustomerCoords) {
+        pts.push({ lat: dropCoords.lat, lng: dropCoords.lng });
+      }
+    });
+    precacheRiderMapPoints(pts);
+  }
+
+  function loadRiderRouteCacheStore() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RIDER_ROUTE_CACHE_KEY) || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function getCachedRiderRoadRoute(key) {
+    const now = Date.now();
+    const mem = riderRouteGeometryCache.get(key);
+    if (mem && (now - Number(mem.cachedAt || 0) < RIDER_ROUTE_CACHE_TTL_MS)) {
+      return mem;
+    }
+    try {
+      const store = loadRiderRouteCacheStore();
+      const entry = store[key];
+      if (entry && Array.isArray(entry.coords) && entry.coords.length > 0 && (now - Number(entry.cachedAt || 0) < RIDER_ROUTE_CACHE_TTL_MS)) {
+        riderRouteGeometryCache.set(key, entry);
+        return entry;
+      }
+    } catch {}
+    return null;
+  }
+
+  function saveCachedRiderRoadRoute(key, routeObj) {
+    if (!key || !routeObj || !Array.isArray(routeObj.coords) || routeObj.coords.length === 0) return;
+    const entry = {
+      coords: routeObj.coords,
+      distanceMeters: Number(routeObj.distanceMeters || 0),
+      durationSeconds: Number(routeObj.durationSeconds || 0),
+      cachedAt: Date.now()
+    };
+    riderRouteGeometryCache.set(key, entry);
+    try {
+      const store = loadRiderRouteCacheStore();
+      store[key] = entry;
+      const entries = Object.entries(store)
+        .filter(([, v]) => v && Array.isArray(v.coords) && (Date.now() - Number(v.cachedAt || 0) < RIDER_ROUTE_CACHE_TTL_MS))
+        .sort((a, b) => Number(a[1].cachedAt || 0) - Number(b[1].cachedAt || 0));
+      const trimmed = entries.slice(-RIDER_ROUTE_CACHE_MAX_ENTRIES);
+      localStorage.setItem(RIDER_ROUTE_CACHE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+    } catch {}
+  }
+
+  async function fetchCachedRiderRoadRoute(startLat, startLng, endLat, endLng) {
+    const sLat = Number(startLat);
+    const sLng = Number(startLng);
+    const eLat = Number(endLat);
+    const eLng = Number(endLng);
+    if (!Number.isFinite(sLat) || !Number.isFinite(sLng) || !Number.isFinite(eLat) || !Number.isFinite(eLng)) {
+      return null;
+    }
+    const key = `${sLat.toFixed(4)},${sLng.toFixed(4)}->${eLat.toFixed(4)},${eLng.toFixed(4)}`;
+    const cached = getCachedRiderRoadRoute(key);
+    if (cached) {
+      return cached;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        coords: generateRiderRoadAlignedPath(sLat, sLng, eLat, eLng),
+        distanceMeters: calculateDistanceKm(sLat, sLng, eLat, eLng) * 1000,
+        durationSeconds: Math.ceil(calculateDistanceKm(sLat, sLng, eLat, eLng) * 180),
+        isFallback: true
+      };
+    }
+
+    const endpoints = [
+      `https://router.project-osrm.org/route/v1/driving/${sLng},${sLat};${eLng},${eLat}?overview=full&geometries=geojson`,
+      `https://routing.openstreetmap.de/routed-car/route/v1/driving/${sLng},${sLat};${eLng},${eLat}?overview=full&geometries=geojson`
+    ];
+
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(3500) : undefined
+        });
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data?.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0) {
+            const route = data.routes[0];
+            const coords = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+            const result = {
+              coords,
+              distanceMeters: Number(route.distance || 0),
+              durationSeconds: Number(route.duration || 0),
+              isFallback: false
+            };
+            saveCachedRiderRoadRoute(key, result);
+            return result;
+          }
+        }
+      } catch {}
+    }
+
+    const fallbackKm = calculateDistanceKm(sLat, sLng, eLat, eLng);
+    return {
+      coords: generateRiderRoadAlignedPath(sLat, sLng, eLat, eLng),
+      distanceMeters: fallbackKm * 1000,
+      durationSeconds: Math.ceil(fallbackKm * 180),
+      isFallback: true
+    };
+  }
+
+  function applyRiderRouteMapLayer(mode) {
+    routePreviewLayerMode = mode === 'satellite' ? 'satellite' : 'street';
+    if (btnRiderLayerStreet) btnRiderLayerStreet.classList.toggle('active', routePreviewLayerMode === 'street');
+    if (btnRiderLayerSat) btnRiderLayerSat.classList.toggle('active', routePreviewLayerMode === 'satellite');
+    if (!routePreviewMap || !routePreviewStreetLayer || !routePreviewSatelliteLayer) return;
+    if (routePreviewLayerMode === 'satellite') {
+      if (routePreviewMap.hasLayer(routePreviewStreetLayer)) {
+        routePreviewMap.removeLayer(routePreviewStreetLayer);
+      }
+      if (!routePreviewMap.hasLayer(routePreviewSatelliteLayer)) {
+        routePreviewSatelliteLayer.addTo(routePreviewMap);
+      }
+    } else {
+      if (routePreviewMap.hasLayer(routePreviewSatelliteLayer)) {
+        routePreviewMap.removeLayer(routePreviewSatelliteLayer);
+      }
+      if (!routePreviewMap.hasLayer(routePreviewStreetLayer)) {
+        routePreviewStreetLayer.addTo(routePreviewMap);
+      }
+    }
+  }
+
+  function ensureRiderRouteLeafletMap(centerLat, centerLng) {
+    if (typeof L === 'undefined') return null;
+    const mapEl = document.getElementById('rider-route-leaflet-map');
+    if (!mapEl) return null;
+
+    if (!routePreviewMap) {
+      routePreviewMap = L.map('rider-route-leaflet-map', {
+        zoomControl: false,
+        attributionControl: false,
+        dragging: true,
+        touchZoom: true,
+        scrollWheelZoom: true,
+        doubleClickZoom: true,
+        boxZoom: true
+      }).setView([centerLat, centerLng], 15);
+
+      const attachGoogleTileFallback = (layer, lyrsCode, useOlaFallback) => {
+        layer.on('tileerror', (err) => {
+          const tile = err?.tile;
+          const coords = err?.coords;
+          if (!tile || !coords) return;
+          if (!tile.dataset.retried) {
+            tile.dataset.retried = 'true';
+            const sub = ['mt0', 'mt1', 'mt2', 'mt3'][(coords.x + coords.y) % 4];
+            tile.src = `https://${sub}.google.com/vt/lyrs=${lyrsCode}&x=${coords.x}&y=${coords.y}&z=${coords.z}&hl=en&gl=IN`;
+            return;
+          }
+          if (useOlaFallback && tile.dataset.olaFallback !== 'true') {
+            tile.dataset.olaFallback = 'true';
+            tile.src = `/api/ola-maps?action=tile&z=${coords.z}&x=${coords.x}&y=${coords.y}`;
+          }
+        });
+      };
+
+      // Exact Google Street layer from customer delivery address picker (with Ola Maps proxy fallback)
+      routePreviewStreetLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+        maxZoom: 20,
+        maxNativeZoom: 19,
+        keepBuffer: 6,
+        attribution: '&copy; Google Maps'
+      });
+      attachGoogleTileFallback(routePreviewStreetLayer, 'm', true);
+
+      // Exact Google Satellite Hybrid layer from customer delivery address picker
+      routePreviewSatelliteLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+        maxZoom: 20,
+        maxNativeZoom: 19,
+        keepBuffer: 4,
+        attribution: '&copy; Google Maps'
+      });
+      attachGoogleTileFallback(routePreviewSatelliteLayer, 'y', false);
+
+      routePreviewStreetLayer.addTo(routePreviewMap);
+      routePreviewLayerGroup = L.layerGroup().addTo(routePreviewMap);
+    }
+
+    applyRiderRouteMapLayer(routePreviewLayerMode);
+    return routePreviewMap;
+  }
+
+  function fitRiderRouteBoundsNow(animate = true) {
+    if (!routePreviewMap || !Array.isArray(routePreviewFitPoints) || routePreviewFitPoints.length === 0) return;
+    if (routePreviewFitPoints.length === 1) {
+      routePreviewMap.setView(routePreviewFitPoints[0], 15, { animate });
+      return;
+    }
+    const bounds = L.latLngBounds(routePreviewFitPoints);
+    routePreviewMap.fitBounds(bounds, { padding: [38, 38], maxZoom: 17, animate });
+  }
+
+  function updateRiderRouteModalLivePosition() {
+    if (!activeRouteOrderId || !modalRiderRouteBackdrop || !modalRiderRouteBackdrop.classList.contains('open')) return;
+    if (!routePreviewMap || !routePreviewLayerGroup) return;
+    const hasRiderGps = isRiderGpsSyncedAndFresh() &&
+      Number.isFinite(Number(riderLiveLocation?.lat)) &&
+      Number.isFinite(Number(riderLiveLocation?.lng)) &&
+      !(riderLiveLocation.lat === 0 && riderLiveLocation.lng === 0);
+    if (!hasRiderGps) return;
+    const lat = Number(riderLiveLocation.lat);
+    const lng = Number(riderLiveLocation.lng);
+    if (riderRouteLegendYou) riderRouteLegendYou.style.display = 'inline-flex';
+    if (routePreviewRiderMarker) {
+      routePreviewRiderMarker.setLatLng([lat, lng]);
+    } else if (typeof L !== 'undefined') {
+      const youIcon = L.divIcon({
+        className: 'tracker-custom-marker-wrap',
+        html: `<div class="tracker-pin-marker rider"><div class="rider-pulse-ring"></div><span>🛵</span><span class="marker-tooltip">You</span></div>`,
+        iconSize: [40, 40],
+        iconAnchor: [20, 20]
+      });
+      routePreviewRiderMarker = L.marker([lat, lng], { icon: youIcon, zIndexOffset: 1000 }).addTo(routePreviewLayerGroup);
+    }
+  }
+
+  function syncRiderRouteModalState() {
+    if (!activeRouteOrderId || !modalRiderRouteBackdrop || !modalRiderRouteBackdrop.classList.contains('open')) return;
+    const norm = (val) => String(val || '').trim().replace(/^#/, '');
+    const targetClean = norm(activeRouteOrderId);
+    const allOrders = dataService.getOrders();
+    const order = dataService.getOrderById(activeRouteOrderId) ||
+      allOrders.find(o => o && norm(o.id) === targetClean);
+
+    if (!order) {
+      closeRiderRouteModal();
+      return;
+    }
+
+    const currentRider = dataService.getActiveRider() || { pin: '0000' };
+    const myPin = String(currentRider.pin || '').trim();
+    const assignedPin = String(order.assignedRiderPin || order.assigned_rider_pin || '').trim();
+
+    // Auto-close once this rider successfully accepts/claims the order
+    if (assignedPin && myPin && assignedPin === myPin) {
+      closeRiderRouteModal();
+      return;
+    }
+
+    const status = String(order.status || 'accepted');
+    const bagCode = order.pickupCode || String(order.id || '').replace(/\D/g, '').slice(-4) || '0000';
+    const gpsReady = isRiderGpsSyncedAndFresh();
+    const existingActiveOrder = getRiderCurrentActiveOrder(order.id);
+    const maxRiderOrders = dataService.getRiderMaxActiveOrders(currentRider?.pin);
+
+    if (riderRouteStatusPill && riderRouteStatusText) {
+      riderRouteStatusPill.classList.remove('is-prep', 'is-done');
+      if (status === 'ready_for_pickup' && !assignedPin) {
+        riderRouteStatusText.textContent = 'Ready for Pickup';
+      } else if (status === 'cooking') {
+        riderRouteStatusPill.classList.add('is-prep');
+        riderRouteStatusText.textContent = 'Preparing in Kitchen';
+      } else if (status === 'accepted' || status === 'pending') {
+        riderRouteStatusPill.classList.add('is-prep');
+        riderRouteStatusText.textContent = 'Accepted in Kitchen';
+      } else if (status === 'ready_for_pickup' && assignedPin) {
+        riderRouteStatusPill.classList.add('is-done');
+        riderRouteStatusText.textContent = `Claimed by ${order.assignedRiderName || 'Rider'}`;
+      } else {
+        riderRouteStatusPill.classList.add('is-done');
+        riderRouteStatusText.textContent = order.statusLabel || status.replace(/_/g, ' ');
+      }
+    }
+
+    const hasLiveRiderGps = gpsReady &&
+      Number.isFinite(Number(riderLiveLocation?.lat)) &&
+      Number.isFinite(Number(riderLiveLocation?.lng)) &&
+      !(riderLiveLocation.lat === 0 && riderLiveLocation.lng === 0);
+    if (hasLiveRiderGps && !routePreviewHadGpsOnOpen) {
+      openRiderRouteModal(activeRouteOrderId, { skipHistoryPush: true });
+      return;
+    }
+
+    if (!btnRiderRouteAction) return;
+    if (isAcceptingOrder && btnRiderRouteAction.disabled && btnRiderRouteAction.textContent.includes('Accepting')) {
+      return;
+    }
+    btnRiderRouteAction.className = 'btn-rider-route-action';
+
+    if (assignedPin && myPin && assignedPin !== myPin) {
+      btnRiderRouteAction.disabled = true;
+      btnRiderRouteAction.classList.add('is-claimed');
+      btnRiderRouteAction.innerHTML = `<i class="fa-solid fa-user-check"></i><span>Accepted by ${escapeHtml(order.assignedRiderName || 'Another Rider')}</span>`;
+      return;
+    }
+
+    if (status === 'ready_for_pickup') {
+      if (existingActiveOrder) {
+        btnRiderRouteAction.disabled = true;
+        btnRiderRouteAction.classList.add('is-locked');
+        btnRiderRouteAction.innerHTML = `<i class="fa-solid fa-lock"></i><span>Limit ${maxRiderOrders} Order${maxRiderOrders > 1 ? 's' : ''} (Active: ${escapeHtml(existingActiveOrder.id)})</span>`;
+        return;
+      }
+      btnRiderRouteAction.disabled = false;
+      if (!gpsReady) {
+        btnRiderRouteAction.classList.add('needs-gps-sync');
+        btnRiderRouteAction.innerHTML = `<i class="fa-solid fa-location-crosshairs"></i><span>Sync GPS &amp; Take Order</span>`;
+      } else {
+        btnRiderRouteAction.innerHTML = `<i class="fa-solid fa-bolt"></i><span>Take Order (Bag #${escapeHtml(bagCode)})</span>`;
+      }
+      return;
+    }
+
+    if (status === 'cooking') {
+      btnRiderRouteAction.disabled = true;
+      btnRiderRouteAction.classList.add('is-preparing');
+      btnRiderRouteAction.innerHTML = `<i class="fa-solid fa-fire-burner"></i><span>Preparing in Kitchen — Accept When Ready</span>`;
+      return;
+    }
+
+    if (status === 'accepted' || status === 'pending') {
+      btnRiderRouteAction.disabled = true;
+      btnRiderRouteAction.classList.add('is-preparing');
+      btnRiderRouteAction.innerHTML = `<i class="fa-solid fa-clock"></i><span>Accepted in Kitchen — Waiting to Prepare</span>`;
+      return;
+    }
+
+    btnRiderRouteAction.disabled = true;
+    btnRiderRouteAction.classList.add('is-claimed');
+    btnRiderRouteAction.innerHTML = `<i class="fa-solid fa-circle-info"></i><span>Status: ${escapeHtml(order.statusLabel || status)}</span>`;
+  }
+
+  function closeRiderRouteModal() {
+    routePreviewRenderSeq += 1;
+    activeRouteOrderId = null;
+    routePreviewHadGpsOnOpen = false;
+    if (modalRiderRouteBackdrop) {
+      modalRiderRouteBackdrop.classList.remove('open');
+    }
+    if (riderRouteMapLoading) {
+      riderRouteMapLoading.style.display = 'none';
+    }
+    if (typeof backNav.removeStep === 'function') {
+      backNav.removeStep('modal-rider-route');
+    }
+  }
+
+  async function openRiderRouteModal(orderId, options = {}) {
+    if (!orderId || !modalRiderRouteBackdrop) return;
+    const cleanId = String(orderId).trim().replace(/^#/, '');
+    const allOrders = dataService.getOrders();
+    const order = dataService.getOrderById(orderId) ||
+      allOrders.find(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanId);
+
+    if (!order) {
+      showToast('❌ Order details not found.', 'error');
+      return;
+    }
+
+    activeRouteOrderId = order.id;
+    const seq = ++routePreviewRenderSeq;
+
+    const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
+    const myRiderPin = String(currentRider.pin || '').trim();
+    const payoutCfg = dataService.getPayoutConfig();
+    const shiftStart = typeof getShiftStartTimeMs === 'function' ? getShiftStartTimeMs() : Date.now();
+    const deliveredCount = allOrders.filter(o => {
+      if (!o) return false;
+      const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      if (o.status !== 'delivered' || oPin !== myRiderPin) return false;
+      const ts = Number(o.deliveredAt || o.undeliveredAt || o.updatedAt || o.claimedAt || o.createdAt || 0);
+      return !ts || ts >= shiftStart;
+    }).length;
+
+    const dropCoords = getOrderDropCoordinates(order);
+    const savedDist = parseFloat(order?.distanceKm || order?.distance_km || order?.addressDetails?.distanceKm || 0);
+    const computedDropDistKm = dropCoords.hasCustomerCoords
+      ? ((typeof dataService.calculateRoadDistanceSync === 'function' ? dataService.calculateRoadDistanceSync(dropCoords.lat, dropCoords.lng) : 0) || calculateDistanceKm(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, dropCoords.lat, dropCoords.lng))
+      : 1.8;
+    const dropDistKm = (savedDist > 0 && !isNaN(savedDist)) ? savedDist : (computedDropDistKm || 1.8);
+    const payoutOrder = {
+      ...order,
+      addressDetails: { ...(order.addressDetails || {}), distanceKm: dropDistKm }
+    };
+    const payout = dataService.calculateOrderPayout(payoutOrder, deliveredCount + 1, payoutCfg);
+
+    const bagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000');
+    const isCod = isCashOnDelivery(order);
+    const cashAmount = extractCashAmount(order.total);
+    const pickupTargets = getOrderPickupTargets(order);
+    const pickupSummaryLabel = pickupTargets.map(t => t.isOutsideCorner ? t.name : 'Savera Main').join(' → ');
+    const rawDropAddress = order.deliveryAddress || `${order.addressDetails?.flatNo || 'House'}, ${order.addressDetails?.area || 'Ramanagara'}`;
+    const safeDropAddr = cleanDeliveryAddress(rawDropAddress);
+
+    if (riderRouteOrderBadge) riderRouteOrderBadge.textContent = formatDisplayOrderId(order.id, bagCode);
+    if (riderRouteModalTitle) riderRouteModalTitle.textContent = `Order Route (${order.customerName || 'Customer'})`;
+    if (riderRoutePickupSub) {
+      riderRoutePickupSub.textContent = `Pickup: ${pickupSummaryLabel} • ${isCod ? `Collect ₹${cashAmount}` : 'Paid Online'}`;
+    }
+    if (riderRouteAddressText) {
+      riderRouteAddressText.textContent = dropCoords.hasCustomerCoords
+        ? safeDropAddr
+        : `${safeDropAddr} (Customer map pin unavailable — address only)`;
+    }
+    if (riderRoutePayoutChip) riderRoutePayoutChip.textContent = `+₹${payout.amount.toFixed(2)}`;
+
+    const estMins = Math.max(4, Math.round(dropDistKm * 3.5));
+    if (riderRouteDistanceBadge) {
+      riderRouteDistanceBadge.innerHTML = `<i class="fa-solid fa-route"></i> <span>${dropCoords.hasCustomerCoords ? `${dropDistKm} km • ~${estMins} mins` : 'Pickup Hub Preview'}</span>`;
+    }
+
+    // Render cached Leaflet map & street route (works WITHOUT turning on Rider GPS)
+    const primaryPickup = pickupTargets[0] || { lat: RESTAURANT_COORDINATES.lat, lng: RESTAURANT_COORDINATES.lng, name: 'Savera Kitchen', isOutsideCorner: false };
+    const hasRiderGps = isRiderGpsSyncedAndFresh() &&
+      Number.isFinite(Number(riderLiveLocation?.lat)) &&
+      Number.isFinite(Number(riderLiveLocation?.lng)) &&
+      !(riderLiveLocation.lat === 0 && riderLiveLocation.lng === 0);
+    routePreviewHadGpsOnOpen = hasRiderGps;
+
+    modalRiderRouteBackdrop.classList.add('open');
+    syncRiderRouteModalState();
+    if (!options?.skipHistoryPush && modalRiderRouteBackdrop.classList.contains('open')) {
+      backNav.pushStep('modal-rider-route', () => closeRiderRouteModal());
+    }
+    if (!modalRiderRouteBackdrop.classList.contains('open')) return;
+
+    if (riderRouteLegendYou) riderRouteLegendYou.style.display = hasRiderGps ? 'inline-flex' : 'none';
+    if (riderRouteLegendPickup) riderRouteLegendPickup.style.display = 'inline-flex';
+    if (riderRouteLegendDrop) riderRouteLegendDrop.style.display = dropCoords.hasCustomerCoords ? 'inline-flex' : 'none';
+
+    const map = ensureRiderRouteLeafletMap(primaryPickup.lat, primaryPickup.lng);
+    if (!map || !routePreviewLayerGroup) return;
+
+    routePreviewLayerGroup.clearLayers();
+    routePreviewRiderMarker = null;
+    const fitPts = [];
+
+    // 1. Add Pickup Stop Pin(s)
+    pickupTargets.forEach((stop, stopIdx) => {
+      const stopTitle = stop.isOutsideCorner ? stop.name : 'Savera Kitchen';
+      const stopBadgeText = pickupTargets.length > 1 ? `Stop ${stopIdx + 1}: ${stopTitle}` : stopTitle;
+      const stopIcon = L.divIcon({
+        className: 'tracker-custom-marker-wrap',
+        html: `<div class="tracker-pin-marker rest"><span>🏪</span><span class="marker-tooltip">${escapeHtml(stopBadgeText)}</span></div>`,
+        iconSize: [36, 36],
+        iconAnchor: [18, 18]
+      });
+      L.marker([stop.lat, stop.lng], { icon: stopIcon, zIndexOffset: 700 }).addTo(routePreviewLayerGroup);
+      fitPts.push([stop.lat, stop.lng]);
+    });
+
+    // 2. Add Customer Delivery Pin (if present)
+    if (dropCoords.hasCustomerCoords) {
+      const homeIcon = L.divIcon({
+        className: 'tracker-custom-marker-wrap',
+        html: `<div class="tracker-pin-marker home"><span>📍</span><span class="marker-tooltip">Drop: ${escapeHtml(order.customerName || 'Customer')}</span></div>`,
+        iconSize: [36, 36],
+        iconAnchor: [18, 18]
+      });
+      L.marker([dropCoords.lat, dropCoords.lng], { icon: homeIcon, zIndexOffset: 800 }).addTo(routePreviewLayerGroup);
+      fitPts.push([dropCoords.lat, dropCoords.lng]);
+    }
+
+    // 3. Add Rider GPS Pin ONLY when GPS is already synced (never force/prompt GPS to view route)
+    const riderLat = Number(riderLiveLocation?.lat);
+    const riderLng = Number(riderLiveLocation?.lng);
+    if (hasRiderGps) {
+      const youIcon = L.divIcon({
+        className: 'tracker-custom-marker-wrap',
+        html: `<div class="tracker-pin-marker rider"><div class="rider-pulse-ring"></div><span>🛵</span><span class="marker-tooltip">You</span></div>`,
+        iconSize: [40, 40],
+        iconAnchor: [20, 20]
+      });
+      routePreviewRiderMarker = L.marker([riderLat, riderLng], { icon: youIcon, zIndexOffset: 1000 }).addTo(routePreviewLayerGroup);
+      fitPts.push([riderLat, riderLng]);
+    }
+
+    routePreviewFitPoints = fitPts;
+    requestAnimationFrame(() => {
+      if (routePreviewMap) {
+        routePreviewMap.invalidateSize(false);
+        fitRiderRouteBoundsNow(false);
+      }
+    });
+
+    // Build ordered route legs: [You ->] Stop 1 [-> Stop N] -> Customer Drop
+    const legs = [];
+    const orderedStops = hasRiderGps
+      ? (() => {
+          const remaining = [...pickupTargets];
+          const sorted = [];
+          let cur = { lat: riderLat, lng: riderLng };
+          while (remaining.length > 0) {
+            remaining.sort((a, b) => calculateDistanceKm(cur.lat, cur.lng, a.lat, a.lng) - calculateDistanceKm(cur.lat, cur.lng, b.lat, b.lng));
+            const nextStop = remaining.shift();
+            sorted.push(nextStop);
+            cur = nextStop;
+          }
+          return sorted;
+        })()
+      : pickupTargets;
+
+    if (hasRiderGps && orderedStops.length > 0) {
+      legs.push({
+        kind: 'pickup_approach',
+        from: [riderLat, riderLng],
+        to: [orderedStops[0].lat, orderedStops[0].lng]
+      });
+    }
+    for (let i = 0; i < orderedStops.length - 1; i++) {
+      legs.push({
+        kind: 'delivery_leg',
+        from: [orderedStops[i].lat, orderedStops[i].lng],
+        to: [orderedStops[i + 1].lat, orderedStops[i + 1].lng]
+      });
+    }
+    if (dropCoords.hasCustomerCoords && orderedStops.length > 0) {
+      const lastStop = orderedStops[orderedStops.length - 1];
+      legs.push({
+        kind: 'delivery_leg',
+        from: [lastStop.lat, lastStop.lng],
+        to: [dropCoords.lat, dropCoords.lng]
+      });
+    }
+
+    // Warm tile cache for this route in background so repeat opens never reload tiles
+    precacheRiderMapPoints([
+      ...orderedStops,
+      ...(dropCoords.hasCustomerCoords ? [{ lat: dropCoords.lat, lng: dropCoords.lng }] : [])
+    ]);
+
+    if (legs.length === 0) {
+      if (riderRouteMapLoading) riderRouteMapLoading.style.display = 'none';
+      return;
+    }
+
+    // Check if all leg routes are already cached to avoid showing loading pill unnecessarily
+    const allLegsCached = legs.every((leg) => {
+      const k = `${leg.from[0].toFixed(4)},${leg.from[1].toFixed(4)}->${leg.to[0].toFixed(4)},${leg.to[1].toFixed(4)}`;
+      return Boolean(getCachedRiderRoadRoute(k));
+    });
+    if (riderRouteMapLoading) {
+      riderRouteMapLoading.style.display = allLegsCached ? 'none' : 'inline-flex';
+    }
+
+    const legResults = await Promise.all(
+      legs.map((leg) => fetchCachedRiderRoadRoute(leg.from[0], leg.from[1], leg.to[0], leg.to[1]))
+    );
+
+    if (seq !== routePreviewRenderSeq || !activeRouteOrderId || !modalRiderRouteBackdrop.classList.contains('open')) {
+      return;
+    }
+
+    if (riderRouteMapLoading) riderRouteMapLoading.style.display = 'none';
+
+    let deliveryMeters = 0;
+    let deliverySecs = 0;
+    let toPickupMeters = 0;
+    const allRouteCoords = [];
+
+    legs.forEach((leg, idx) => {
+      const res = legResults[idx];
+      if (!res || !Array.isArray(res.coords) || res.coords.length === 0) return;
+      const isPickupLeg = leg.kind === 'pickup_approach';
+      L.polyline(res.coords, isPickupLeg
+        ? {
+            color: '#0EA5E9',
+            weight: 4,
+            opacity: 0.9,
+            dashArray: '7, 7',
+            lineCap: 'round',
+            lineJoin: 'round'
+          }
+        : {
+            color: '#FF5A26',
+            weight: 5,
+            opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round',
+            ...(res.isFallback ? { dashArray: '6, 8' } : {})
+          }
+      ).addTo(routePreviewLayerGroup);
+
+      res.coords.forEach(c => allRouteCoords.push(c));
+      if (isPickupLeg) {
+        toPickupMeters += Number(res.distanceMeters || 0);
+      } else {
+        deliveryMeters += Number(res.distanceMeters || 0);
+        deliverySecs += Number(res.durationSeconds || 0);
+      }
+    });
+
+    if (allRouteCoords.length > 1) {
+      routePreviewFitPoints = [...fitPts, ...allRouteCoords];
+      routePreviewMap.invalidateSize(false);
+      fitRiderRouteBoundsNow(true);
+    }
+
+    if (riderRouteDistanceBadge) {
+      if (dropCoords.hasCustomerCoords && deliveryMeters > 0) {
+        const dropRoadKm = Math.round((deliveryMeters / 1000) * 10) / 10;
+        const dropMins = Math.max(3, Math.ceil(deliverySecs / 60));
+        if (hasRiderGps && toPickupMeters > 0) {
+          const toPickKm = Math.round((toPickupMeters / 1000) * 10) / 10;
+          riderRouteDistanceBadge.innerHTML = `<i class="fa-solid fa-route"></i> <span>Pickup ${toPickKm} km + Drop ${dropRoadKm} km (~${dropMins}m)</span>`;
+        } else {
+          riderRouteDistanceBadge.innerHTML = `<i class="fa-solid fa-route"></i> <span>Drop ${dropRoadKm} km • ~${dropMins} mins</span>`;
+        }
+      } else if (hasRiderGps && toPickupMeters > 0) {
+        const toPickKm = Math.round((toPickupMeters / 1000) * 10) / 10;
+        riderRouteDistanceBadge.innerHTML = `<i class="fa-solid fa-store"></i> <span>${toPickKm} km to pickup</span>`;
+      }
+    }
+  }
+
+  if (btnCloseRiderRoute) {
+    btnCloseRiderRoute.addEventListener('click', closeRiderRouteModal);
+  }
+  if (modalRiderRouteBackdrop) {
+    modalRiderRouteBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalRiderRouteBackdrop) closeRiderRouteModal();
+    });
+  }
+  if (btnRiderLayerStreet) {
+    btnRiderLayerStreet.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyRiderRouteMapLayer('street');
+    });
+  }
+  if (btnRiderLayerSat) {
+    btnRiderLayerSat.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyRiderRouteMapLayer('satellite');
+    });
+  }
+  if (btnRiderMapZoomIn) {
+    btnRiderMapZoomIn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (routePreviewMap) routePreviewMap.zoomIn();
+    });
+  }
+  if (btnRiderMapZoomOut) {
+    btnRiderMapZoomOut.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (routePreviewMap) routePreviewMap.zoomOut();
+    });
+  }
+  if (btnRiderMapRecenter) {
+    btnRiderMapRecenter.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (routePreviewMap) {
+        routePreviewMap.invalidateSize(false);
+        fitRiderRouteBoundsNow(true);
+      }
+    });
+  }
+  if (btnRiderRouteAction) {
+    btnRiderRouteAction.addEventListener('click', () => {
+      if (btnRiderRouteAction.disabled || !activeRouteOrderId) return;
+      handleStartDelivery(activeRouteOrderId, btnRiderRouteAction);
+    });
+  }
+
   function renderParcelReadyChips(readyOrders = []) {
     const container = document.getElementById('parcel-ready-chips-container');
     if (!container) return;
@@ -7519,6 +8360,10 @@ const initDeliveryApp = () => {
   backNav.registerFallbackChecker({
     isOpen: () => modalRiderAvatarBackdrop && modalRiderAvatarBackdrop.classList.contains('open'),
     close: () => closeRiderAvatarModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalRiderRouteBackdrop && modalRiderRouteBackdrop.classList.contains('open'),
+    close: () => closeRiderRouteModal()
   });
   backNav.registerFallbackChecker({
     isOpen: () => modalBagPreviewBackdrop && modalBagPreviewBackdrop.classList.contains('open'),

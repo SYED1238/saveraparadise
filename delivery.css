@@ -2301,15 +2301,29 @@ input:checked + .slider:before {
     box-sizing: border-box;
   }
 
-  /* Kitchen Queue Pick Up button on mobile (full width, big tap target) */
+  /* Kitchen Queue Pick Up & See Route buttons on mobile */
   .row-kitchen-action {
     width: 100%;
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
   }
-  .btn-row-pickup {
-    width: 100%;
+  .btn-row-see-route {
+    flex: 0 0 auto;
+    min-height: 48px;
+    padding: 10px 13px;
+    font-size: 0.84rem;
+  }
+  .row-kitchen-action .btn-row-pickup {
+    flex: 1;
+    width: auto;
+    min-width: 0;
     justify-content: center;
-    padding: 12px 16px;
-    font-size: 0.95rem;
+    padding: 10px 12px;
+    font-size: 0.88rem;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
   }
 
   /* Delivered action on mobile */
@@ -6879,7 +6893,9 @@ input:checked + .slider:before {
   }
 
   .btn-row-pickup {
-    width: 100%;
+    flex: 1;
+    width: auto;
+    min-width: 0;
     min-height: 48px;
   }
 }
@@ -7810,6 +7826,478 @@ body.rider-alarm-ringing {
   border: 1.5px solid #F59E0B;
   cursor: pointer;
   transition: transform 0.14s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+/* ==========================================================================
+   PENDING CARD SEE ROUTE BUTTON & LIVE-TRACKER-STYLE ROUTE PREVIEW POPUP
+   ========================================================================== */
+.row-kitchen-action {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+}
+
+.row-kitchen-action .btn-row-pickup {
+  flex: 1;
+  min-width: 0;
+}
+
+.btn-row-see-route {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 48px;
+  padding: 11px 16px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--fb-border, #E6DDD3);
+  background: var(--fb-ivory-elevated, #FFFFFF);
+  color: var(--fb-charcoal, #191817);
+  font-family: var(--font-heading);
+  font-size: 0.88rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 8px 18px -12px rgba(25, 24, 23, 0.25);
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.btn-row-see-route i {
+  color: var(--fb-coral, #E66B50);
+  font-size: 0.95rem;
+}
+
+.btn-row-see-route:hover {
+  border-color: var(--fb-coral, #E66B50);
+  background: #FFF6F3;
+  transform: translateY(-1px);
+}
+
+.btn-row-see-route:active {
+  transform: scale(0.97);
+}
+
+.rider-route-modal-card {
+  max-width: 520px;
+  width: 100%;
+  padding: 18px 18px 16px;
+  border-radius: 24px;
+  background: var(--fb-ivory-elevated, #FFFFFF);
+}
+
+.rider-route-header {
+  padding-right: 34px;
+  margin-bottom: 12px;
+}
+
+.rider-route-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rider-route-order-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #191817;
+  color: #FFFFFF;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+
+.rider-route-header h3 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--fb-charcoal, #191817);
+}
+
+.rider-route-pickup-sub {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--fb-ink-muted, #6B6560);
+}
+
+.tracker-live-map-card {
+  background: #FFFFFF;
+  border: 1.5px solid #F1E5D8;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 4px 18px rgba(14, 11, 9, 0.06);
+  margin-bottom: 12px;
+}
+
+.tracker-map-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  background: #F9FAFB;
+  border-bottom: 1px solid #F3F4F6;
+  gap: 6px;
+}
+
+.tracker-map-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #065F46;
+  background: #ECFDF5;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #A7F3D0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tracker-map-status-pill.is-prep {
+  color: #92400E;
+  background: #FEF3C7;
+  border-color: #FCD34D;
+}
+
+.tracker-map-status-pill.is-prep .live-pulse-dot {
+  background: #F59E0B;
+  box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65);
+}
+
+.tracker-map-status-pill.is-done {
+  color: #4B5563;
+  background: #F3F4F6;
+  border-color: #D1D5DB;
+}
+
+.tracker-map-status-pill.is-done .live-pulse-dot {
+  background: #6B7280;
+  animation: none;
+}
+
+.live-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10B981;
+  flex-shrink: 0;
+  animation: routePulseDot 1.6s infinite;
+}
+
+@keyframes routePulseDot {
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+  70% { transform: scale(1); box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
+.tracker-map-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rider-route-layer-group {
+  display: inline-flex;
+  align-items: center;
+  background: #E5E7EB;
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.tracker-map-layer-btn {
+  border: none;
+  background: transparent;
+  color: #4B5563;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tracker-map-layer-btn.active {
+  background: #FFFFFF;
+  color: #191817;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.tracker-map-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid #E5E7EB;
+  background: #FFFFFF;
+  color: #1F2937;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.tracker-map-viewport-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.tracker-map-viewport {
+  width: 100%;
+  height: 260px;
+  background-color: #F8FAFC;
+  position: relative;
+  z-index: 1;
+}
+
+.tracker-map-loading-indicator {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 1000;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(15, 23, 42, 0.88);
+  color: #FFFFFF;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 9999px;
+  pointer-events: none;
+}
+
+.tracker-map-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  background: #FAFAFA;
+  border-top: 1px solid #F3F4F6;
+  font-size: 0.74rem;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tracker-map-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #6B7280;
+  font-weight: 600;
+}
+
+.tracker-map-legend .legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tracker-map-distance-badge {
+  font-family: var(--font-heading);
+  font-weight: 800;
+  color: #E66B50;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tracker-custom-marker-wrap {
+  background: none !important;
+  border: none !important;
+}
+
+.tracker-pin-marker {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+}
+
+.tracker-pin-marker.rider {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 3px solid #FF5A26;
+  box-shadow: 0 4px 12px rgba(255, 90, 38, 0.45);
+  justify-content: center;
+  font-size: 1.15rem;
+}
+
+.tracker-pin-marker.rest {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: #FFFFFF;
+  border: 2px solid #F59E0B;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+  justify-content: center;
+  font-size: 1.05rem;
+}
+
+.tracker-pin-marker.home {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: #FFFFFF;
+  border: 2px solid #10B981;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+  justify-content: center;
+  font-size: 1.05rem;
+}
+
+.tracker-pin-marker .marker-tooltip {
+  position: absolute;
+  top: -21px;
+  white-space: nowrap;
+  background: rgba(17, 24, 39, 0.9);
+  color: #FFFFFF;
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.rider-pulse-ring {
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 90, 38, 0.6);
+  animation: routePulseDot 1.8s infinite;
+  pointer-events: none;
+}
+
+.rider-route-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--fb-ivory, #FAF7F2);
+  border: 1px solid var(--fb-border, #E6DDD3);
+  margin-bottom: 12px;
+}
+
+.rider-route-address-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--fb-ink, #2B2826);
+  line-height: 1.35;
+  flex: 1;
+  min-width: 0;
+}
+
+.rider-route-address-line i {
+  color: var(--fb-coral, #E66B50);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.rider-route-payout-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #ECFDF5;
+  color: #047857;
+  border: 1px solid #A7F3D0;
+  font-size: 0.82rem;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rider-route-single-action {
+  width: 100%;
+}
+
+.btn-rider-route-action {
+  width: 100%;
+  min-height: 50px;
+  border-radius: 9999px;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--font-heading);
+  font-size: 0.96rem;
+  font-weight: 800;
+  cursor: pointer;
+  background: linear-gradient(135deg, var(--fb-coral, #E66B50), var(--fb-coral-hover, #D4583D));
+  color: #FFFFFF;
+  box-shadow: 0 12px 24px -10px rgba(230, 107, 80, 0.7);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.btn-rider-route-action.needs-gps-sync {
+  background: var(--fb-charcoal, #191817);
+  color: #FFFFFF;
+  box-shadow: 0 12px 24px -12px rgba(25, 24, 23, 0.55);
+}
+
+.btn-rider-route-action.is-preparing {
+  background: #FEF3C7;
+  color: #92400E;
+  border: 1.5px solid #FCD34D;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.btn-rider-route-action.is-locked {
+  background: #FEF3C7;
+  color: #92400E;
+  border: 1.5px solid #F59E0B;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.btn-rider-route-action.is-claimed {
+  background: #FEE2E2;
+  color: #991B1B;
+  border: 1.5px solid #F87171;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.btn-rider-route-action:disabled:not(.is-preparing):not(.is-locked):not(.is-claimed) {
+  opacity: 0.75;
+  cursor: wait;
+}
+
+@media (max-width: 480px) {
+  .tracker-map-viewport {
+    height: 230px;
+  }
+  .tracker-map-header {
+    padding: 6px 8px;
+  }
+  .tracker-map-status-pill {
+    max-width: 145px;
+    font-size: 0.68rem;
+  }
+  .tracker-map-layer-btn {
+    padding: 3px 6px;
+    font-size: 0.65rem;
+  }
+  .tracker-map-btn {
+    width: 25px;
+    height: 25px;
+    font-size: 0.68rem;
+  }
 }
 
 .btn-action-pill.btn-action-return-kitchen:hover {
