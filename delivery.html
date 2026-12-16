@@ -931,30 +931,27 @@
     </div>
   </div>
 
-  <!-- Modal: Cached Order Route Preview (Live-Tracker-Style Map + Single Status/Accept CTA) -->
+  <!-- Modal: Cached Order Route Preview (Full-Bleed Live-Tracker-Style Map + Single Status/Accept CTA) -->
   <div class="rider-modal-backdrop" id="modal-rider-route-backdrop" role="dialog" aria-modal="true" aria-labelledby="rider-route-modal-title">
     <div class="rider-modal-card rider-route-modal-card">
-      <button type="button" class="rider-modal-close" id="btn-close-rider-route" aria-label="Close route preview">✕</button>
-
-      <div class="rider-route-header">
-        <div class="rider-route-title-row">
-          <span class="rider-route-order-badge" id="rider-route-order-badge">#QB-0000</span>
-          <h3 id="rider-route-modal-title">Order Route</h3>
-        </div>
-        <p class="rider-route-pickup-sub" id="rider-route-pickup-sub">Savera Main • Cash / Payout</p>
-      </div>
-
       <div class="tracker-live-map-card" id="rider-route-map-card">
-        <div class="tracker-map-header">
-          <span class="tracker-map-status-pill" id="rider-route-status-pill">
-            <span class="live-pulse-dot" id="rider-route-status-dot"></span>
-            <span id="rider-route-status-text">Ready for Pickup</span>
-          </span>
-          <div class="tracker-map-header-actions">
+        <div class="tracker-map-viewport-wrap">
+          <div class="tracker-map-viewport" id="rider-route-leaflet-map"></div>
+
+          <div class="rider-route-floating-top-left">
+            <span class="tracker-map-status-pill" id="rider-route-status-pill">
+              <span class="live-pulse-dot" id="rider-route-status-dot"></span>
+              <span id="rider-route-status-text">Ready for Pickup</span>
+            </span>
             <div class="rider-route-layer-group" role="group" aria-label="Map layer toggle">
               <button type="button" class="tracker-map-layer-btn active" id="btn-rider-layer-street">Street</button>
               <button type="button" class="tracker-map-layer-btn" id="btn-rider-layer-sat">Satellite</button>
             </div>
+          </div>
+
+          <button type="button" class="rider-modal-close rider-route-floating-close" id="btn-close-rider-route" aria-label="Close route preview">✕</button>
+
+          <div class="tracker-map-floating-controls">
             <button type="button" class="tracker-map-btn" id="btn-rider-map-zoom-in" title="Zoom In (+)" aria-label="Zoom In">
               <i class="fa-solid fa-plus"></i>
             </button>
@@ -965,10 +962,7 @@
               <i class="fa-solid fa-location-crosshairs"></i>
             </button>
           </div>
-        </div>
 
-        <div class="tracker-map-viewport-wrap">
-          <div class="tracker-map-viewport" id="rider-route-leaflet-map"></div>
           <div class="tracker-map-loading-indicator" id="rider-route-map-loading" style="display: none;">
             <i class="fa-solid fa-route fa-spin"></i>
             <span>Loading street route...</span>
@@ -987,19 +981,29 @@
         </div>
       </div>
 
-      <div class="rider-route-summary-bar">
-        <div class="rider-route-address-line">
-          <i class="fa-solid fa-location-dot"></i>
-          <span id="rider-route-address-text">Customer Delivery Address</span>
+      <div class="rider-route-body">
+        <div class="rider-route-header">
+          <div class="rider-route-title-row">
+            <span class="rider-route-order-badge" id="rider-route-order-badge">#QB-0000</span>
+            <h3 id="rider-route-modal-title">Order Route</h3>
+          </div>
+          <p class="rider-route-pickup-sub" id="rider-route-pickup-sub">Savera Main • Cash / Payout</p>
         </div>
-        <span class="rider-route-payout-chip" id="rider-route-payout-chip">+₹0.00</span>
-      </div>
 
-      <div class="rider-route-single-action">
-        <button type="button" class="btn-rider-route-action" id="btn-rider-route-action">
-          <i class="fa-solid fa-bolt"></i>
-          <span>Take Order</span>
-        </button>
+        <div class="rider-route-summary-bar">
+          <div class="rider-route-address-line">
+            <i class="fa-solid fa-location-dot"></i>
+            <span id="rider-route-address-text">Customer Delivery Address</span>
+          </div>
+          <span class="rider-route-payout-chip" id="rider-route-payout-chip">+₹0.00</span>
+        </div>
+
+        <div class="rider-route-single-action">
+          <button type="button" class="btn-rider-route-action" id="btn-rider-route-action">
+            <i class="fa-solid fa-bolt"></i>
+            <span>Take Order</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>

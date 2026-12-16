@@ -7474,7 +7474,12 @@ const initDeliveryApp = () => {
       return;
     }
     const bounds = L.latLngBounds(routePreviewFitPoints);
-    routePreviewMap.fitBounds(bounds, { padding: [38, 38], maxZoom: 17, animate });
+    routePreviewMap.fitBounds(bounds, {
+      paddingTopLeft: [26, 56],
+      paddingBottomRight: [48, 26],
+      maxZoom: 17,
+      animate
+    });
   }
 
   function updateRiderRouteModalLivePosition() {

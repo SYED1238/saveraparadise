@@ -408,20 +408,25 @@ test('1. delivery.html contains the Customer-Live-Tracker-style Route Preview mo
     assert.equal(matches.length, 1, `Expected unique id="${id}" in delivery.html (found ${matches.length})`);
   }
 
-  // Ensure the popup has only ONE action button inside .rider-route-single-action
+  // Ensure the popup places the full-bleed map at the top before .rider-route-body with ONE action button inside .rider-route-single-action
   const modalStart = html.indexOf('id="modal-rider-route-backdrop"');
   const modalEnd = html.indexOf('id="modal-rider-drop-backdrop"');
   const modalSlice = html.slice(modalStart, modalEnd);
-  assert.match(modalSlice, /class="rider-route-single-action"[\s\S]*id="btn-rider-route-action"/);
+  assert.match(modalSlice, /id="rider-route-map-card"[\s\S]*class="rider-route-body"[\s\S]*class="rider-route-single-action"[\s\S]*id="btn-rider-route-action"/);
+  assert.match(modalSlice, /class="tracker-map-floating-controls"/);
+  assert.match(modalSlice, /class="rider-route-floating-top-left"/);
+  assert.match(modalSlice, /class="rider-modal-close rider-route-floating-close"/);
 });
 
-test('2. delivery.css styles side-by-side Pending buttons cleanly on mobile without overflow', () => {
+test('2. delivery.css styles side-by-side Pending buttons and full-bleed Live-Tracker upper-border map cleanly', () => {
   const css = readText('delivery.css');
   assert.match(css, /\.row-kitchen-action\s*\{[\s\S]*display:\s*flex;/);
   assert.match(css, /\.btn-row-see-route\s*\{[\s\S]*min-height:\s*48px;/);
   assert.match(css, /\.row-kitchen-action\s+\.btn-row-pickup\s*\{[\s\S]*white-space:\s*normal;/);
-  assert.match(css, /\.rider-route-modal-card\s*\{/);
-  assert.match(css, /\.tracker-live-map-card\s*\{/);
+  assert.match(css, /\.rider-route-modal-card\s*\{[\s\S]*padding:\s*0;/);
+  assert.match(css, /\.tracker-live-map-card\s*\{[\s\S]*border-radius:\s*22px\s+22px\s+0\s+0;/);
+  assert.match(css, /\.tracker-map-floating-controls\s*\{/);
+  assert.match(css, /\.rider-modal-close\.rider-route-floating-close\s*\{/);
   assert.match(css, /\.btn-rider-route-action\.needs-gps-sync\s*\{/);
   assert.match(css, /\.btn-rider-route-action\.is-preparing\s*\{/);
   assert.match(css, /\.btn-rider-route-action\.is-locked\s*\{/);
