@@ -4472,31 +4472,59 @@
 
   <!-- SHOPPING CART SLIDE-OUT DRAWER -->
   <div class="cart-drawer-backdrop" id="cart-drawer-backdrop"></div>
-  <aside class="cart-drawer" id="cart-drawer" aria-label="Your Basket">
+  <aside class="cart-drawer is-empty" id="cart-drawer" aria-label="Your Basket">
     <div class="cart-drawer-header">
       <div class="header-title-wrap">
-        <h2 class="cart-title">Your Basket</h2>
-        <span class="cart-items-count" id="cart-items-count">(0 items)</span>
+        <span class="cart-header-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 8h12l-1 12H7L6 8Z"/>
+            <path d="M9 8V6a3 3 0 0 1 6 0v2"/>
+          </svg>
+        </span>
+        <div class="cart-header-copy">
+          <div class="cart-header-title-row">
+            <h2 class="cart-title">Your Basket</h2>
+            <span class="cart-items-count" id="cart-items-count">(0 items)</span>
+          </div>
+          <span class="cart-header-subtitle">Savera Paradise Kitchen • Fresh &amp; Hot</span>
+        </div>
       </div>
-      <button class="cart-close-btn" id="cart-close-btn" aria-label="Close Basket">✕</button>
-    </div>
-
-    <!-- Free Delivery Progress Bar -->
-    <div class="free-shipping-meter">
-      <div class="meter-text" id="meter-text">Add <strong>₹150</strong> more for FREE priority delivery!</div>
-      <div class="meter-track">
-        <div class="meter-fill" id="meter-fill" style="width: 0%;"></div>
-      </div>
+      <button type="button" class="cart-close-btn" id="cart-close-btn" aria-label="Close Basket">✕</button>
     </div>
 
     <!-- Cart Items Scroll Area -->
     <div class="cart-items-list" id="cart-items-list">
       <!-- Empty state shown by default -->
       <div class="cart-empty-state" id="cart-empty-state">
-        <div class="empty-icon">🛒</div>
+        <div class="empty-illustration-ring" aria-hidden="true">
+          <div class="empty-icon">
+            <svg viewBox="0 0 64 64" fill="none">
+              <circle cx="32" cy="32" r="28" fill="url(#emptyBasketGlow)" opacity="0.16"/>
+              <path d="M14 42h36a2 2 0 0 1 0 4H14a2 2 0 0 1 0-4Z" fill="#FF5A26"/>
+              <path d="M18 40c0-8.284 6.268-15 14-15s14 6.716 14 15H18Z" fill="url(#emptyClocheGrad)"/>
+              <circle cx="32" cy="22" r="3" fill="#FF5A26"/>
+              <path d="M25 16c0-2 1.5-3 1.5-4.5M32 14c0-2 1.5-3 1.5-4.5M39 16c0-2 1.5-3 1.5-4.5" stroke="#F59E0B" stroke-width="2.2" stroke-linecap="round"/>
+              <defs>
+                <linearGradient id="emptyBasketGlow" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#FF6B35"/><stop offset="1" stop-color="#F59E0B"/>
+                </linearGradient>
+                <linearGradient id="emptyClocheGrad" x1="18" y1="25" x2="46" y2="40" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#FF7849"/><stop offset="1" stop-color="#FA4D1A"/>
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
+        </div>
         <h3>Your basket is empty</h3>
-        <p>Your belly doesn't have to be! Add delicious crispy items from our menu.</p>
-        <button class="btn btn-primary" id="btn-start-order">Explore Delicious Food</button>
+        <p>Fresh biryani, smoky tandoori kebabs &amp; house specials are waiting for you.</p>
+        <div class="cart-empty-perks" aria-hidden="true">
+          <span class="cart-empty-perk-chip"><i class="fa-solid fa-fire-flame-curved"></i> Cooked Fresh</span>
+          <span class="cart-empty-perk-chip"><i class="fa-solid fa-bolt"></i> Fast Delivery</span>
+        </div>
+        <button class="btn btn-primary cart-empty-cta" id="btn-start-order">
+          <span>Explore Delicious Food</span>
+          <span class="checkout-arrow" aria-hidden="true">→</span>
+        </button>
       </div>
     </div>
 
@@ -4504,6 +4532,7 @@
     <div class="cart-drawer-footer" id="cart-drawer-footer">
       <!-- Promo code input -->
       <div class="promo-input-row">
+        <span class="promo-input-icon" aria-hidden="true"><i class="fa-solid fa-ticket"></i></span>
         <input type="text" id="cart-promo-input" placeholder="Promo code (try SAVERA20)" class="promo-input"/>
         <button class="btn-apply-promo" id="btn-apply-promo">Apply</button>
       </div>
@@ -4511,25 +4540,26 @@
 
       <!-- Pricing calculation -->
       <div class="cart-summary-lines">
+        <div class="cart-bill-heading">Bill Details</div>
         <div class="summary-line">
-          <span>Subtotal</span>
-          <span id="summary-subtotal">₹0</span>
+          <span>Item Total</span>
+          <span id="summary-subtotal" class="summary-val-num">₹0</span>
         </div>
         <div class="summary-line discount-line" id="discount-line" style="display: none;">
           <span id="summary-discount-label">Discount (SAVERA20)</span>
-          <span id="summary-discount" class="text-green">-₹0</span>
+          <span id="summary-discount" class="text-green summary-val-num">-₹0</span>
         </div>
         <div class="summary-line" id="summary-platform-fee-row" style="display: none;">
           <span id="summary-platform-fee-label">Packaging &amp; Platform Fee</span>
-          <span id="summary-platform-fee">₹0</span>
+          <span id="summary-platform-fee" class="summary-val-num">₹0</span>
         </div>
         <div class="summary-line">
           <span>Delivery Fee<small id="summary-delivery-detail" style="display:none; font-size:0.74rem; color:#6B7280; margin-left:6px; font-weight:600;"></small></span>
-          <span id="summary-delivery">₹0</span>
+          <span id="summary-delivery" class="summary-val-num">₹0</span>
         </div>
         <div class="summary-line total-line">
-          <span>Total</span>
-          <span id="summary-total" class="total-amount">₹0</span>
+          <span>To Pay</span>
+          <span id="summary-total" class="total-amount summary-val-num">₹0</span>
         </div>
       </div>
 
@@ -5668,9 +5698,14 @@
 
       <div class="checkout-modal-header">
         <div class="checkout-title-group">
-          <div class="checkout-badge-pill"><i class="fa-solid fa-shield-halved"></i> Fast & Secure Checkout</div>
+          <div class="checkout-badge-pill"><i class="fa-solid fa-shield-halved"></i> Fast &amp; Secure Checkout</div>
           <h3 class="checkout-modal-title">Complete Your Order</h3>
           <p class="checkout-modal-sub">Confirm your delivery address and payment method</p>
+        </div>
+        <div class="checkout-progress-rail" aria-hidden="true">
+          <span class="checkout-rail-step is-done"><i class="fa-solid fa-check"></i> Basket</span>
+          <span class="checkout-rail-sep"></span>
+          <span class="checkout-rail-step is-current">2. Confirm &amp; Pay</span>
         </div>
       </div>
 

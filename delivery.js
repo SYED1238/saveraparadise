@@ -422,6 +422,7 @@ const initDeliveryApp = () => {
   let doorstepPollTimer = null;
   let isSubmittingDelivery = false;
   let isInitialRiderBalanceSyncing = false;
+  const inFlightPickupOrderIds = new Set();
 
   // Cash Summary Modal Elements
   const modalCashBackdrop = document.getElementById('modal-cash-summary-backdrop');
@@ -761,6 +762,7 @@ const initDeliveryApp = () => {
       dataService._lastOrdersSyncTime = 0;
       dataService.ordersCache = null;
       if (typeof knownDeliveryIds !== 'undefined') knownDeliveryIds.clear();
+      inFlightPickupOrderIds.clear();
     }
     if (activeGpsWatchId !== null && 'geolocation' in navigator) {
       try { navigator.geolocation.clearWatch(activeGpsWatchId); } catch {}
@@ -2941,7 +2943,7 @@ const initDeliveryApp = () => {
       const targetConfirmId = normOrdId(activeConfirmOrder.id);
       const freshConfirm = orders.find(o => o && normOrdId(o.id) === targetConfirmId);
       const assignedPin = String(freshConfirm?.assignedRiderPin || freshConfirm?.assigned_rider_pin || '').trim();
-      if (!freshConfirm || ['delivered', 'undelivered', 'cancelled'].includes(freshConfirm.status) || (assignedPin && assignedPin !== String(currentRider.pin || '').trim())) {
+      if (!freshConfirm || ['delivered', 'undelivered', 'cancelled', 'ready_for_pickup'].includes(freshConfirm.status) || (assignedPin && assignedPin !== String(currentRider.pin || '').trim())) {
         closeConfirmModal();
         if (freshConfirm && freshConfirm.status === 'delivered') {
           showToast(`✅ Order #${targetConfirmId} was already completed.`, 'info');
@@ -3409,7 +3411,8 @@ const initDeliveryApp = () => {
         const orderPayout = dataService.calculateOrderPayout(order, successfulDeliveredCount + 1 + orderIdx, payoutCfg);
 
         // Stage 1: Rider accepted order and is heading to Savera Paradise (or Outside Corner) to pick up parcel
-        if (dataService.isOrderGoingToRestaurant(order)) {
+        const isConfirmingThisPickup = inFlightPickupOrderIds.has(normOrdId(order.id));
+        if (dataService.isOrderGoingToRestaurant(order) || isConfirmingThisPickup) {
           const pickupTargets = getOrderPickupTargets(order);
           const pickupTarget = getNearestOrderPickupTarget(order, riderLiveLocation);
           const isMultiStopPickup = pickupTargets.length > 1;
@@ -3493,13 +3496,14 @@ const initDeliveryApp = () => {
                   ${extraStopNavLinks}
                 </div>
                 <div class="row-actions-resolution">
-                  <button type="button" class="btn-action-pill btn-action-deliver" data-action="pickup-parcel" data-id="${safeId}" title="Tap once you collect food bag #${bagCode} from ${escapeHtml(pickupTarget.name)}">
-                    <i class="fa-solid fa-bag-shopping" style="margin-right: 6px; pointer-events: none;"></i>
-                    <span style="pointer-events: none;">Pick Up Parcel (Bag #${bagCode})</span>
+                  <button type="button" class="btn-action-pill btn-action-deliver" data-action="pickup-parcel" data-id="${safeId}" ${isConfirmingThisPickup ? 'disabled' : ''} title="Tap once you collect food bag #${bagCode} from ${escapeHtml(pickupTarget.name)}">
+                    ${isConfirmingThisPickup
+                      ? '<i class="fa-solid fa-spinner fa-spin" style="margin-right: 6px; pointer-events: none;"></i><span style="pointer-events: none;">Confirming Pickup...</span>'
+                      : `<i class="fa-solid fa-bag-shopping" style="margin-right: 6px; pointer-events: none;"></i><span style="pointer-events: none;">Pick Up Parcel (Bag #${bagCode})</span>`}
                   </button>
                 </div>
                 <div class="row-actions-release" style="width: 100%; margin-top: 8px;">
-                  <button type="button" class="btn-rider-drop-order" data-id="${safeId}" title="Unable to reach pickup point? Tap to release order back to available list">
+                  <button type="button" class="btn-rider-drop-order" data-id="${safeId}" ${isConfirmingThisPickup ? 'disabled' : ''} title="Unable to reach pickup point? Tap to release order back to available list">
                     <i class="fa-solid fa-triangle-exclamation"></i>
                     <span>Unable to Pick Up (Release Order)</span>
                   </button>
@@ -3968,6 +3972,7 @@ const initDeliveryApp = () => {
     stopRiderAlarm();
     if (triggerBtn && triggerBtn.disabled) return;
     const cleanId = String(orderId).trim().replace(/^#/, '');
+    if (inFlightPickupOrderIds.has(cleanId)) return;
     const allOrders = dataService.getOrders();
     const order = dataService.getOrderById(orderId) ||
       allOrders.find(o => o && String(o.id || '').trim().replace(/^#/, '') === cleanId);
@@ -4006,6 +4011,7 @@ const initDeliveryApp = () => {
     const currentRider = dataService.getActiveRider() || { pin: '0000', name: 'Delivery Partner' };
     const code = order.pickupCode || String(order.id).replace(/\D/g, '').slice(-4) || cleanId.slice(-4);
     const origBtnHtml = triggerBtn ? triggerBtn.innerHTML : null;
+    inFlightPickupOrderIds.add(cleanId);
     if (triggerBtn) {
       triggerBtn.disabled = true;
       triggerBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Confirming Pickup...';
@@ -4024,6 +4030,7 @@ const initDeliveryApp = () => {
         finalResult = res.serverPromise ? await res.serverPromise : res;
       }
     } finally {
+      inFlightPickupOrderIds.delete(cleanId);
       if (triggerBtn && origBtnHtml !== null) {
         triggerBtn.disabled = false;
         triggerBtn.innerHTML = origBtnHtml;
@@ -4063,6 +4070,20 @@ const initDeliveryApp = () => {
     if (!order) {
       console.warn('[Delivery] Order not found for delivery confirmation:', orderId);
       showToast('❌ Order details not found. Please refresh.', 'error');
+      return;
+    }
+
+    if (order.status !== 'on_the_way') {
+      if (order.status === 'ready_for_pickup') {
+        showToast('📦 Please tap "Pick Up Parcel" at the kitchen first before marking this order delivered.', 'warning');
+      } else {
+        showToast(`⚠️ Order ${order.id} cannot be marked delivered (status: ${order.status}).`, 'warning');
+      }
+      dataService._lastOrdersSyncVersion = 0;
+      if (typeof dataService.syncOrdersFromSupabase === 'function') {
+        dataService.syncOrdersFromSupabase(true).then(() => renderPortal()).catch(() => {});
+      }
+      renderPortal();
       return;
     }
 
@@ -4835,6 +4856,21 @@ const initDeliveryApp = () => {
           btnSubmitDelivered.disabled = false;
         }
         showToast(`❌ Could not complete delivery: ${actionErr?.message || 'Server error'}`, 'error');
+        const errMsgLower = String(actionErr?.message || '').toLowerCase();
+        const errStatusCode = Number(actionErr?.status || actionErr?.data?.status || 0);
+        if (
+          errMsgLower.includes('claim_order') ||
+          errMsgLower.includes('terminal state') ||
+          errMsgLower.includes('another rider') ||
+          errStatusCode === 404 ||
+          errStatusCode === 409
+        ) {
+          closeConfirmModal();
+          dataService._lastOrdersSyncVersion = 0;
+          if (typeof dataService.syncOrdersFromSupabase === 'function') {
+            await dataService.syncOrdersFromSupabase(true).catch(() => {});
+          }
+        }
         renderPortal();
         return;
       }
@@ -5809,6 +5845,7 @@ const initDeliveryApp = () => {
     btnRefreshEarnings.addEventListener('click', async () => {
       btnRefreshEarnings.classList.add('spinning');
       try {
+        dataService._lastOrdersSyncVersion = 0;
         await syncRiderPortalDataWithHistory(true);
       } catch {}
       renderPortal();
@@ -5862,6 +5899,7 @@ const initDeliveryApp = () => {
           dataService.syncPendingRiderDutyStatus(),
           dataService.syncPendingRiderAvatar()
         ]);
+        dataService._lastOrdersSyncVersion = 0;
         await syncRiderPortalDataWithHistory(true);
       } catch {}
       syncDutyStateFromRiderProfile(dataService.getActiveRider());
@@ -6816,8 +6854,13 @@ const initDeliveryApp = () => {
     if (entity === 'orders') {
       if (detail?.action === 'claim_rejected') {
         showToast(`⚠️ ${detail.message || 'Order could not be claimed. Refreshing queue...'}`, 'warning');
-        activeTab = 'ready';
-        persistRiderTab('ready');
+        if (detail?.stillAssignedToRider) {
+          activeTab = 'active';
+          persistRiderTab('active');
+        } else {
+          activeTab = 'ready';
+          persistRiderTab('ready');
+        }
         updateActiveTabUI();
         renderPortal();
       } else if (detail?.action === 'new_order' && detail.order) {

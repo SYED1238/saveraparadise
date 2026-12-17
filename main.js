@@ -683,8 +683,6 @@ function initStorefrontApp() {
   const summaryTotal = document.getElementById('summary-total');
   const checkoutBillDelivery = document.getElementById('checkout-bill-delivery');
   const discountLine = document.getElementById('discount-line');
-  const meterFill = document.getElementById('meter-fill');
-  const meterText = document.getElementById('meter-text');
   const cartPromoInput = document.getElementById('cart-promo-input');
   const btnApplyPromo = document.getElementById('btn-apply-promo');
   const promoStatusMsg = document.getElementById('promo-status-msg');
@@ -2747,6 +2745,8 @@ function initStorefrontApp() {
     }
 
     // Empty state handling
+    if (cartDrawer) cartDrawer.classList.toggle('is-empty', cart.length === 0);
+
     if (cart.length === 0) {
       // Clean up promo state on empty cart so badges/messages do not linger
       setAppliedPromo(null);
@@ -2760,24 +2760,22 @@ function initStorefrontApp() {
 
       cartItemsList.innerHTML = '';
       cartItemsList.appendChild(cartEmptyState);
-      cartEmptyState.style.display = 'block';
+      cartEmptyState.style.display = 'flex';
       summarySubtotal.textContent = '₹0';
       summaryTotal.textContent = '₹0';
       const settings = dataService.getSettings();
-      const minOrderVal = Number(settings.minOrderValue !== undefined ? settings.minOrderValue : (settings.minOrder !== undefined ? settings.minOrder : 0));
-      const currentThreshold = Number(settings.freeDeliveryThreshold !== undefined ? settings.freeDeliveryThreshold : 250);
       summaryDelivery.textContent = '₹0';
+      summaryDelivery.classList.remove('is-free-badge');
       if (summaryDeliveryDetail) {
         summaryDeliveryDetail.style.display = 'none';
         summaryDeliveryDetail.textContent = '';
       }
       const emptyBillDelivEl = checkoutBillDelivery || document.getElementById('checkout-bill-delivery');
-      if (emptyBillDelivEl) emptyBillDelivEl.textContent = '₹0';
+      if (emptyBillDelivEl) {
+        emptyBillDelivEl.textContent = '₹0';
+        emptyBillDelivEl.classList.remove('is-free-badge');
+      }
       discountLine.style.display = 'none';
-      meterFill.style.width = '0%';
-      meterText.innerHTML = minOrderVal > 0
-        ? `Min order <strong>₹${minOrderVal}</strong> • FREE delivery above <strong>₹${Math.round(currentThreshold)}</strong>!`
-        : `FREE delivery on orders above <strong>₹${Math.round(currentThreshold)}</strong>!`;
       if (btnCheckout) {
         btnCheckout.classList.remove('disabled-min-order', 'disabled-sold-out');
         if (!btnCheckout.classList.contains('disabled-limit') && !btnCheckout.classList.contains('disabled-closed')) {
@@ -2804,6 +2802,11 @@ function initStorefrontApp() {
 
     cartEmptyState.style.display = 'none';
     cartItemsList.innerHTML = '';
+
+    const itemsEyebrow = document.createElement('div');
+    itemsEyebrow.className = 'cart-items-eyebrow';
+    itemsEyebrow.innerHTML = `<span>🍽️ Order Items</span><span class="cart-eyebrow-tag">Freshly Prepared</span>`;
+    cartItemsList.appendChild(itemsEyebrow);
 
     // Calculations & Dynamic Offer Settings
     const settings = dataService.getSettings();
@@ -2877,18 +2880,24 @@ function initStorefrontApp() {
         <div class="cart-item-img-wrap is-img-loading">
           <img src="${safeImage}" alt="${safeName}" class="cart-item-img" loading="eager" decoding="async"/>
         </div>
-        <div class="cart-item-info">
-          <div class="cart-item-title">${safeName}${statusBadge}</div>
-          ${customHtml}
-          ${cartComboHtml}
-          <div class="cart-item-price">${priceHTML}</div>
+        <div class="cart-item-content">
+          <div class="cart-item-top-row">
+            <div class="cart-item-info">
+              <div class="cart-item-title">${safeName}${statusBadge}</div>
+              ${customHtml}
+              ${cartComboHtml}
+            </div>
+            <button class="cart-item-del" data-id="${safeId}" title="Remove item" aria-label="Remove ${safeName}">✕</button>
+          </div>
+          <div class="cart-item-bottom-row">
+            <div class="cart-item-price">${priceHTML}</div>
+            <div class="cart-qty-ctrl">
+              <button class="qty-btn btn-minus" data-id="${safeId}" aria-label="Decrease quantity of ${safeName}">−</button>
+              <span class="qty-val">${parseInt(item.quantity) || 1}</span>
+              <button class="qty-btn btn-plus" data-id="${safeId}" aria-label="Increase quantity of ${safeName}">+</button>
+            </div>
+          </div>
         </div>
-        <div class="cart-qty-ctrl">
-          <button class="qty-btn btn-minus" data-id="${safeId}">-</button>
-          <span class="qty-val">${parseInt(item.quantity) || 1}</span>
-          <button class="qty-btn btn-plus" data-id="${safeId}">+</button>
-        </div>
-        <button class="cart-item-del" data-id="${safeId}" title="Remove item">✕</button>
       `;
 
       // Set up skeleton loader for the cart item image
@@ -2903,6 +2912,17 @@ function initStorefrontApp() {
 
       cartItemsList.appendChild(el);
     });
+
+    const addMoreBtn = document.createElement('button');
+    addMoreBtn.type = 'button';
+    addMoreBtn.className = 'cart-add-more-card';
+    addMoreBtn.innerHTML = `<span class="cart-add-more-left"><i class="fa-solid fa-plus"></i><span>Add more delicious items</span></span><i class="fa-solid fa-chevron-right cart-add-more-arrow" aria-hidden="true"></i>`;
+    addMoreBtn.addEventListener('click', () => {
+      closeCartDrawer();
+      const menuSec = document.getElementById('menu-section');
+      if (menuSec) menuSec.scrollIntoView({ behavior: 'smooth' });
+    });
+    cartItemsList.appendChild(addMoreBtn);
 
     // Dynamic Offer Sync (strictly separate Main Kitchen & Corner offer bases)
     const activeCode = (settings.offerCode || 'SAVERA20').trim().toUpperCase();
@@ -2957,74 +2977,17 @@ function initStorefrontApp() {
     const previewBaseRadiusKm = preview?.distanceEval?.feeBaseRadiusKm ?? preview?.distanceEval?.baseRadiusKm ?? null;
     const previewExtraPerKmFee = preview?.distanceEval?.feeExtraPerKmFee ?? preview?.distanceEval?.extraPerKmFee ?? 0;
 
-    // Minimum Order & Free Delivery Meter
+    // Minimum Order Check
     const minOrderValue = Number(settings.minOrderValue !== undefined ? settings.minOrderValue : (settings.minOrder !== undefined ? settings.minOrder : 0));
-    const safeActiveCode = escapeHtml(mainPromoEval ? mainPromoEval.code : activeCode);
 
     if (minOrderValue > 0 && subtotal < minOrderValue) {
-      // Step 1: Customer needs to reach Minimum Order Value first
       const neededForMin = Math.round(minOrderValue - subtotal);
-      const minPct = Math.min(100, Math.max(0, Math.round((subtotal / minOrderValue) * 100)));
-      meterFill.style.width = `${minPct}%`;
-      meterFill.style.background = 'linear-gradient(90deg, #F59E0B, #EF4444)';
-      meterText.innerHTML = `🛒 Minimum order is <strong>₹${minOrderValue}</strong>. Add <strong>₹${neededForMin}</strong> more to checkout!`;
       if (btnCheckout) btnCheckout.classList.add('disabled-min-order');
       if (btnCheckoutLabel) btnCheckoutLabel.textContent = `Min Order ₹${minOrderValue} (Add ₹${neededForMin})`;
     } else {
-      // Step 2: Minimum order satisfied! Enable checkout and show delivery progress
       if (btnCheckout) btnCheckout.classList.remove('disabled-min-order');
       if (btnCheckoutLabel && !btnCheckout.classList.contains('disabled-limit')) {
         btnCheckoutLabel.textContent = 'Proceed to Checkout';
-      }
-
-      if (offerBreakdown.orderScope === 'outside_only') {
-        if (deliveryFee <= 0) {
-          meterFill.style.width = '100%';
-          meterFill.style.background = '#10B981';
-          meterText.innerHTML = '🎉 <strong>FREE Partner Corner Delivery</strong> on this order!';
-        } else if (extendedDistanceFee > 0 && baseDeliveryFee === 0) {
-          meterFill.style.width = '100%';
-          meterFill.style.background = '#F59E0B';
-          meterText.innerHTML = `🛵 Corner base free • Extended distance fee: <strong>₹${Math.round(extendedDistanceFee)}</strong>`;
-        } else {
-          meterFill.style.width = '100%';
-          meterFill.style.background = 'var(--brand-primary)';
-          meterText.innerHTML = `Corner delivery fee: <strong>₹${Math.round(deliveryFee)}</strong>`;
-        }
-      } else if (isFreeDeliveryEnabled && freeDeliveryThreshold === 0) {
-        meterFill.style.width = '100%';
-        meterFill.style.background = extendedDistanceFee > 0 ? '#F59E0B' : '#10B981';
-        meterText.innerHTML = extendedDistanceFee > 0
-          ? `🎉 Base delivery FREE! Extended distance (${previewDistKm} km): <strong>₹${Math.round(extendedDistanceFee)}</strong>`
-          : '🎉 <strong>FREE Priority Delivery</strong> on ALL orders!';
-      } else if (isFreeDeliveryEnabled && freeDeliveryThreshold > 0) {
-        const remainingForFree = freeDeliveryThreshold - subtotal;
-        if (freeDeliveryUnlocked) {
-          meterFill.style.width = '100%';
-          meterFill.style.background = extendedDistanceFee > 0 ? '#F59E0B' : '#10B981';
-          if (extendedDistanceFee > 0) {
-            meterText.innerHTML = `🎉 Base delivery FREE! Extended distance (${previewDistKm} km): <strong>₹${Math.round(extendedDistanceFee)}</strong>`;
-          } else if (promoUnlockedFreeDelivery && !thresholdUnlockedFreeDelivery) {
-            meterText.innerHTML = `🎉 Coupon <strong>${safeActiveCode}</strong> unlocked <strong>FREE Priority Delivery</strong>!`;
-          } else {
-            meterText.innerHTML = `🎉 You unlocked <strong>FREE Priority Delivery</strong> (Orders over ₹${Math.round(freeDeliveryThreshold)})!`;
-          }
-        } else {
-          const pct = Math.min(100, Math.max(0, Math.round((subtotal / freeDeliveryThreshold) * 100)));
-          meterFill.style.width = `${pct}%`;
-          meterFill.style.background = 'var(--brand-primary)';
-          meterText.innerHTML = `Add <strong>₹${Math.round(remainingForFree)}</strong> more for <strong>FREE Base Delivery</strong>${extendedDistanceFee > 0 ? ` (+₹${Math.round(extendedDistanceFee)} ext. dist)` : ''}!`;
-        }
-      } else if (promoUnlockedFreeDelivery) {
-        meterFill.style.width = '100%';
-        meterFill.style.background = extendedDistanceFee > 0 ? '#F59E0B' : '#10B981';
-        meterText.innerHTML = extendedDistanceFee > 0
-          ? `🎉 Base delivery FREE via <strong>${safeActiveCode}</strong>! Extended distance: <strong>₹${Math.round(extendedDistanceFee)}</strong>`
-          : `🎉 Coupon <strong>${safeActiveCode}</strong> unlocked <strong>FREE Priority Delivery</strong>!`;
-      } else {
-        meterFill.style.width = '100%';
-        meterFill.style.background = '#10B981';
-        meterText.textContent = '✓ Minimum Order Reached';
       }
     }
 
@@ -3146,6 +3109,7 @@ function initStorefrontApp() {
 
     summarySubtotal.textContent = `₹${Math.round(subtotal)}`;
     summaryDelivery.textContent = deliveryFee === 0 ? 'FREE' : `₹${Math.round(deliveryFee)}`;
+    summaryDelivery.classList.toggle('is-free-badge', deliveryFee === 0);
     if (summaryDeliveryDetail) {
       if (extendedDistanceFee > 0 && previewDistKm !== null && previewBaseRadiusKm !== null) {
         const extraDistRounded = Math.max(0.1, Math.round((previewDistKm - previewBaseRadiusKm) * 10) / 10);
@@ -3165,6 +3129,7 @@ function initStorefrontApp() {
     }
     const billDelivEl = checkoutBillDelivery || document.getElementById('checkout-bill-delivery');
     if (billDelivEl) {
+      billDelivEl.classList.toggle('is-free-badge', deliveryFee === 0);
       if (deliveryFee === 0) {
         billDelivEl.textContent = 'FREE';
       } else if (extendedDistanceFee > 0 && baseDeliveryFee > 0) {
@@ -10314,12 +10279,6 @@ function initStorefrontApp() {
       if (minOrderVal > 0 && currentCartSubtotal < minOrderVal) {
         const needed = Math.round(minOrderVal - currentCartSubtotal);
         showToast(`🛒 Minimum order value is ₹${minOrderVal}. Please add ₹${needed} more to proceed to checkout!`, 'warning');
-        const meter = document.querySelector('.free-shipping-meter');
-        if (meter) {
-          meter.classList.remove('meter-shake');
-          void meter.offsetWidth;
-          meter.classList.add('meter-shake');
-        }
         return;
       }
 

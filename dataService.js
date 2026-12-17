@@ -3976,6 +3976,7 @@ class QuickBiteDataService {
             } catch {}
           }
           let hasChanges = false;
+          let preservedAnyOptimisticOverride = false;
           const newOrdersToNotify = [];
           const updatedOrdersToNotify = [];
 
@@ -4041,6 +4042,9 @@ class QuickBiteDataService {
               !remote.assigned_rider_pin &&
               effectiveStatus !== 'on_the_way' && effectiveStatus !== 'delivered' && effectiveStatus !== 'undelivered' && effectiveStatus !== 'cancelled'
             );
+            if ((preserveLocalStatus && effectiveStatus !== remote.status) || isOptimisticStage1) {
+              preservedAnyOptimisticOverride = true;
+            }
             const remotePickupStage = remote.address_details?.riderPickupStage ||
               (effectiveStatus === 'on_the_way' ? 'picked_up' : (remote.assigned_rider_pin && effectiveStatus === 'ready_for_pickup' ? 'going_to_restaurant' : null));
             const effectivePickupStage = isLocalCancelOverride
@@ -4218,6 +4222,10 @@ class QuickBiteDataService {
             } catch {}
           }
 
+          if (preservedAnyOptimisticOverride && syncMode !== 'history') {
+            this._lastOrdersSyncVersion = 0;
+          }
+
           // Clean up any stale ghost orders that no longer exist in Supabase
           const remoteCleanIds = new Set(data.map(r => normalizeId(r.id)));
           const prunedList = localList.filter(o => {
@@ -4240,6 +4248,7 @@ class QuickBiteDataService {
               if (this.portalType === 'delivery' && fromAuthoritativeApi && !o.pendingRemoteSync && !o.pendingStatusSync) {
                 const isOptimisticRecent = Boolean(o._optimisticTimestamp && (Date.now() - o._optimisticTimestamp < 15000));
                 if (!isOptimisticRecent) return false;
+                if (syncMode !== 'history') this._lastOrdersSyncVersion = 0;
               }
               const activeAge = Date.now() - (Number(o.createdAt) || 0);
               if (activeAge < 24 * 60 * 60 * 1000) return true;
@@ -5051,6 +5060,9 @@ class QuickBiteDataService {
       const preserveLocalStatus = ((hasPendingStatus || isOptimistic) && canOverride) && remote.status !== 'cancelled';
 
       const effectiveStatus = preserveLocalStatus ? local.status : (remote.status || local?.status || 'accepted');
+      if (preserveLocalStatus && effectiveStatus !== remote.status) {
+        this._lastOrdersSyncVersion = 0;
+      }
       const effectiveStepIndex = (preserveLocalStatus && local && typeof local.stepIndex === 'number')
         ? local.stepIndex
         : (STATUS_TO_STEP_INDEX[effectiveStatus] !== undefined ? STATUS_TO_STEP_INDEX[effectiveStatus] : (typeof remote.step_index === 'number' ? remote.step_index : 0));
@@ -10206,6 +10218,7 @@ class QuickBiteDataService {
             if (prevCash_collected !== undefined) order.cash_collected = prevCash_collected;
             else delete order.cash_collected;
             this.saveOrders(list);
+            this._lastOrdersSyncVersion = 0;
             this.syncOrdersFromSupabase(true).catch(() => {});
             throw actionErr;
           }
@@ -12589,7 +12602,7 @@ class QuickBiteDataService {
       try {
         const list = this.getOrders();
         const rIdx = list.findIndex(o => o && normalizeId(o.id) === cleanOrderNorm);
-        if (rIdx >= 0 && list[rIdx].assignedRiderPin === rider.pin) {
+        if (rIdx >= 0 && String(list[rIdx].assignedRiderPin || '').trim() === String(rider.pin || '').trim()) {
           Object.assign(list[rIdx], prevStateSnapshot);
           delete list[rIdx]._optimisticTimestamp;
           delete list[rIdx].pendingStatusSync;
@@ -12598,6 +12611,8 @@ class QuickBiteDataService {
         if (actionErr && [400, 401, 403, 409].includes(Number(actionErr.status))) {
           this._lastOrdersSyncVersion = 0;
           await this.syncOrdersFromSupabase(true);
+        } else {
+          this._lastOrdersSyncVersion = 0;
         }
       } catch {}
       this.notifyChange('orders', { action: 'claim_rejected', orderId: order.id, claimedBy: claimedBy || null, message: errMsg });
@@ -12698,6 +12713,11 @@ class QuickBiteDataService {
       stepIndex: order.stepIndex,
       statusLabel: order.statusLabel,
       eta: order.eta,
+      assignedRiderPin: order.assignedRiderPin || null,
+      assignedRiderName: order.assignedRiderName || null,
+      assignedRiderPhone: order.assignedRiderPhone || null,
+      assignedRiderVehicle: order.assignedRiderVehicle || null,
+      claimedAt: order.claimedAt || null,
       riderPickupStage: order.riderPickupStage || null,
       pickedUpAt: order.pickedUpAt || null,
       addressDetails: order.addressDetails ? { ...order.addressDetails } : null
@@ -12741,9 +12761,6 @@ class QuickBiteDataService {
       source: 'rider',
       timestamp: Date.now()
     };
-    try {
-      localStorage.setItem('quickbite_order_status_sync', JSON.stringify(syncPayload));
-    } catch {}
 
     const serverPromise = this._orderAction('claim_order', {
       orderId: order.id,
@@ -12756,6 +12773,37 @@ class QuickBiteDataService {
       riderLat: rawLat,
       riderLng: rawLng
     }).then((serverRes) => {
+      try {
+        const list = this.getOrders();
+        const cIdx = list.findIndex(o => o && normalizeId(o.id) === cleanOrderNorm);
+        const srvOrder = serverRes?.order && typeof serverRes.order === 'object' ? serverRes.order : null;
+        if (cIdx >= 0) {
+          delete list[cIdx]._optimisticTimestamp;
+          delete list[cIdx].pendingStatusSync;
+          if (srvOrder) {
+            if (srvOrder.status) list[cIdx].status = srvOrder.status;
+            if (srvOrder.status_label || srvOrder.statusLabel) list[cIdx].statusLabel = srvOrder.status_label || srvOrder.statusLabel;
+            if (typeof srvOrder.step_index === 'number') list[cIdx].stepIndex = srvOrder.step_index;
+            if (srvOrder.eta) list[cIdx].eta = srvOrder.eta;
+            if (srvOrder.assigned_rider_pin !== undefined) list[cIdx].assignedRiderPin = srvOrder.assigned_rider_pin;
+            if (srvOrder.assigned_rider_name !== undefined) list[cIdx].assignedRiderName = srvOrder.assigned_rider_name;
+            if (srvOrder.assigned_rider_phone !== undefined) list[cIdx].assignedRiderPhone = srvOrder.assigned_rider_phone;
+            if (srvOrder.assigned_rider_vehicle !== undefined) list[cIdx].assignedRiderVehicle = srvOrder.assigned_rider_vehicle;
+            const srvDetails = srvOrder.address_details && typeof srvOrder.address_details === 'object' ? srvOrder.address_details : null;
+            if (srvDetails) {
+              list[cIdx].addressDetails = { ...(list[cIdx].addressDetails || {}), ...srvDetails };
+              list[cIdx].address_details = list[cIdx].addressDetails;
+              if (srvDetails.riderPickupStage) list[cIdx].riderPickupStage = srvDetails.riderPickupStage;
+              if (srvDetails.pickedUpAt) list[cIdx].pickedUpAt = srvDetails.pickedUpAt;
+            }
+          }
+          syncPayload.order = list[cIdx];
+          this.saveOrders(list, { action: 'rider_claimed_confirmed', orderId: order.id, riderPin: rider.pin, timestamp: Date.now() });
+        }
+      } catch {}
+      try {
+        localStorage.setItem('quickbite_order_status_sync', JSON.stringify(syncPayload));
+      } catch {}
       try {
         if (this.sharedBroadcastChannel) {
           this.sharedBroadcastChannel.send({
@@ -12774,7 +12822,7 @@ class QuickBiteDataService {
       try {
         const list = this.getOrders();
         const rIdx = list.findIndex(o => o && normalizeId(o.id) === cleanOrderNorm);
-        if (rIdx >= 0 && list[rIdx].assignedRiderPin === rider.pin) {
+        if (rIdx >= 0 && String(list[rIdx].assignedRiderPin || '').trim() === String(rider.pin || '').trim()) {
           Object.assign(list[rIdx], prevStateSnapshot);
           delete list[rIdx]._optimisticTimestamp;
           delete list[rIdx].pendingStatusSync;
@@ -12783,9 +12831,15 @@ class QuickBiteDataService {
         if (actionErr && [400, 401, 403, 409].includes(Number(actionErr.status))) {
           this._lastOrdersSyncVersion = 0;
           await this.syncOrdersFromSupabase(true);
+        } else {
+          this._lastOrdersSyncVersion = 0;
         }
       } catch {}
-      this.notifyChange('orders', { action: 'claim_rejected', orderId: order.id, claimedBy: claimedBy || null, message: errMsg });
+      const stillAssignedToRider = Boolean(
+        prevStateSnapshot.assignedRiderPin &&
+        String(prevStateSnapshot.assignedRiderPin).trim() === String(rider.pin || '').trim()
+      );
+      this.notifyChange('orders', { action: 'claim_rejected', orderId: order.id, claimedBy: claimedBy || null, stillAssignedToRider, message: errMsg });
       return {
         success: false,
         status: Number(actionErr?.status) || 0,
