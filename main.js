@@ -4921,7 +4921,6 @@ function initStorefrontApp() {
   if (cartDrawerBackdrop) cartDrawerBackdrop.addEventListener('click', closeCartDrawer);
 
   // Floating Glass Bottom Navigation Listeners (Tailored for Web Food Ordering)
-  const navBtnHome = document.getElementById('nav-btn-home');
   const navBtnMenu = document.getElementById('nav-btn-menu');
   const navBtnCorners = document.getElementById('nav-btn-corners');
   const mobileNavCorners = document.getElementById('mobile-nav-corners');
@@ -4983,7 +4982,7 @@ function initStorefrontApp() {
     if (cachedMenuSectionOffset && scrollPos >= cachedMenuSectionOffset - 100) {
       setActiveCapsuleBtn(navBtnMenu);
     } else {
-      setActiveCapsuleBtn(navBtnHome);
+      setActiveCapsuleBtn(null);
     }
   }
 
@@ -6443,18 +6442,6 @@ function initStorefrontApp() {
       closeOffersModalInternal();
       backNav.removeStepDirect('offers-modal');
     }
-  }
-
-  if (navBtnHome) {
-    navBtnHome.addEventListener('click', () => {
-      if (cornerPageView && cornerPageView.classList.contains('open')) closeCornerPage();
-      if (cornersModalBackdrop && cornersModalBackdrop.classList.contains('open')) closeCornersModal();
-      if (offersModalBackdrop && offersModalBackdrop.classList.contains('open')) closeOffersModal();
-      if (orderModalBackdrop && orderModalBackdrop.classList.contains('open')) closeOrderModal();
-      if (typeof closeCategoryModal === 'function') closeCategoryModal();
-      setActiveCapsuleBtn(navBtnHome);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    });
   }
 
   if (navBtnMenu) {
